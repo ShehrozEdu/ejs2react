@@ -138,3 +138,10 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** tsup 9 / tsdown (both need Node >= 22.18, but dev Node is 22.14); plain esbuild scripts; reading `package.json` at runtime with `createRequire` (returns `any`); letting tsup generate `.d.ts`.
 - **Why:** tsup 8.5 is maintained (updated Oct 2026) and runs on the current dev Node. Upgrade to tsup 9 once dev Node is >= 22.18 (recommended: Node 24 LTS). A build-time constant keeps the version typed and means no file reads at startup.
 - **Bugs found while setting this up:** (1) `tsc` kept its build info next to the tsconfig, so after tsup cleaned `dist/`, `tsc -b` said "up to date" and skipped writing `.d.ts` files. (2) After moving it into `dist/` as `.tsbuildinfo`, tsup's clean skipped it because it is a dotfile. Both were verified fixed by building twice in a row.
+
+## ADR-017: IR locations, attribute values, and a throwing `assertNever`
+
+- **Date:** 2026-11-16
+- **Decision:** (1) `Loc = { line, column, start, end }`: 1-based line/column for humans, 0-based offsets (end exclusive) for slicing the source. (2) `Attr.value` is `AttrPart[] | null`: `null` is a boolean attribute (`<input disabled>`), and a list of `text`/`expr` parts covers `class="btn <%= size %>"` (task 1.13). (3) `assertNever` throws.
+- **Alternatives:** (1) `{ start: Position; end: Position }` like acorn/Babel (more nesting for no current need); line only (can't slice source for error frames). (2) A separate `static`/`dynamic` attr union (two shapes where one list covers both); `value: string` with raw EJS inside (pushes parsing into the generator). (3) Return an `Issue` from `assertNever`.
+- **Why:** Flat `Loc` is easy to build and read. One attr shape keeps the generator simple. `assertNever` can only fire on a programmer bug or corrupt data, never on user input, so it is not a user-facing error. Throwing is the honest signal, and it is the only exception to "errors are values" in core.

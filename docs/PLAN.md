@@ -185,15 +185,15 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] 0.3 Vitest in both packages + one trivial passing test; `npm test` and `npm run typecheck` at the root
 - [x] 0.4 ESLint (flat config, typescript-eslint) + Prettier; a rule that blocks Node built-ins in `packages/core`
 - [x] 0.5 tsup build for core + cli with a proper `exports` field; `bin` entry for the CLI
-- [ ] 0.6 GitHub Actions CI: install, lint, typecheck, test on Node 22 + 24
+- [x] 0.6 GitHub Actions CI: install, lint, typecheck, test on Node 22 + 24
 - [ ] 0.7 Check the npm name again (free on 2026-11-16), then publish a minimal working `ejs2react@0.0.1` (`--version`/`--help` only, ADR-010). Before publishing: get README + LICENSE into `packages/cli` (npm only includes them from the package folder), and check with `npm pack --dry-run -w ejs2react`.
-- **Gate:** `npm test` is green in CI.
+- **Gate:** `npm test` is green in CI. ✅ Passed 2026-11-16 (first push, Node 22 + 24 on ubuntu).
 
 ### Phase 1: Level 1 core (single template)
 
 **IR**
 
-- [ ] 1.1 `Loc`, `Attr`, `Node` union in `ir/types.ts`; `assertNever` helper
+- [x] 1.1 `Loc`, `Attr`, `Node` union in `ir/types.ts`; `assertNever` helper
 - [ ] 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union (`UNBALANCED_HTML`, `UNCLOSED_TAG`, …)
 - [ ] 1.3 Typed tree walker / visitor using a mapped type over `Node["kind"]` and `Extract`
 
