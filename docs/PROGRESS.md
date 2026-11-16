@@ -20,6 +20,14 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`catch (error: unknown)` + `instanceof` narrowing**: caught errors are `unknown`, so you must narrow before reading fields (`packages/cli/src/index.test.ts`)
 - **Inline object return types**: `function run(): { stdout: string; exitCode: number }` (`packages/cli/src/index.test.ts`)
 - **`as` type assertions**: `JSON.parse(...) as { version: string }` tells TypeScript the shape and is _not_ checked at runtime (`packages/cli/tsup.config.ts`)
+- **Discriminated unions**: `Node` is 7 shapes sharing a literal `kind` field (`packages/core/src/ir/types.ts`)
+- **Narrowing by discriminant**: in `case "loop":`, `node` is the loop shape, so `node.item` is allowed (`packages/core/src/ir/types.test.ts`)
+- **`never` + exhaustiveness checks**: `assertNever(value: never)` fails the build if a `switch` misses a kind (`packages/core/src/ir/types.ts`)
+- **Indexed access types**: `Node["kind"]` gives the union of all kind strings (`packages/core/src/ir/types.test.ts`)
+- **Recursive types**: `children: Node[]` inside `Node` (`packages/core/src/ir/types.ts`)
+- **Optional properties**: `else?: Node[]`, `index?: string` (`packages/core/src/ir/types.ts`)
+- **`@ts-expect-error`**: a test that a line _must_ be a type error (`packages/core/src/ir/types.test.ts`)
+- **`in` narrowing on `unknown`**: `"kind" in raw` lets you read `raw.kind` without a cast (`packages/core/src/ir/types.ts`)
 
 ---
 
@@ -33,6 +41,19 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-16: 1.1 IR types
+
+- **Done:** `packages/core/src/ir/types.ts`: `Loc`, `AttrPart`, `Attr`, the 7-kind `Node` union, and `assertNever`. Exported from `@ejs2react/core`. 7 tests (runtime + type-level), including one proving that a missing `switch` case fails `tsc`. `npm run check` passes (15 tests). Design choices in ADR-017.
+- **Lesson:** ESLint flagged a check on a `never` value as "unnecessary". Copying into `unknown` and narrowing with `in` was cleaner and removed an `as` cast.
+- **TS concepts learned:** discriminated unions, narrowing by discriminant, `never` exhaustiveness, indexed access types, recursive types, optional properties, `@ts-expect-error`, `in` narrowing.
+- **Open questions:** EJS in attribute _position_ (`<option <%= sel ? 'selected' : '' %>>`) has no IR shape yet. Decide in 1.13.
+- **Next task:** 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union.
+
+### 2026-11-16: 0.6 CI verified on GitHub
+
+- **Done:** Developer created the GitHub repo and pushed `main` (`54e4db8`). The first CI run passed on Node 22 + 24 (ubuntu). **Phase 0 gate passed.**
+- **Next task:** 1.1 IR types (`Loc`, `Attr`, `Node` union, `assertNever`).
 
 ### 2026-11-16: 0.6 GitHub Actions CI (written, not yet run on GitHub)
 
