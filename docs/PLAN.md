@@ -195,13 +195,13 @@ Each task ends with a passing test (or a green check) and a commit.
 
 - [x] 1.1 `Loc`, `Attr`, `Node` union in `ir/types.ts`; `assertNever` helper
 - [x] 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union (`UNBALANCED_HTML`, `UNCLOSED_TAG`, …)
-- [ ] 1.3 Typed tree walker / visitor using a mapped type over `Node["kind"]` and `Extract`
+- [x] 1.3 Typed tree walker / visitor using a mapped type over `Node["kind"]` and `Extract`
 
 **EJS tokenizer**
 
-- [ ] 1.4 Tokenize text + `<%= %>` / `<%- %>` / `<% %>` with line/column locations
-- [ ] 1.5 `<%#` comments, `<%%` literals, unclosed-tag issue
-- [ ] 1.6 Whitespace trimming: `-%>`, `<%_`, `_%>`
+- [x] 1.4 Tokenize text + `<%= %>` / `<%- %>` / `<% %>` with line/column locations
+- [x] 1.5 `<%#` comments, `<%%` literals, unclosed-tag issue
+- [x] 1.6 Whitespace trimming: `-%>`, `<%_`, `_%>`
 
 **Block structure**
 
