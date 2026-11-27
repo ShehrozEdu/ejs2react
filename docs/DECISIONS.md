@@ -203,3 +203,17 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Date:** 2026-11-28
 - **Decision:** A value used with `Date` methods (`getFullYear`, `toLocaleDateString`…) or passed to `new Date(x)` is inferred as `Date`; test data makes real `Date` objects (fixed UTC times). If the same value is also printed or used as text, it's a `string` (an ISO string `new Date()` can parse).
 - **Why:** dates are in nearly every real page. Before this, the test data was text, `new Date("Tom & …").toISOString()` threw, and every dataset was skipped, so the page could never be verified.
+
+## ADR-025: App mode keeps the server code and adds one middleware
+
+- **Date:** 2026-11-28
+- **Decision:** `convert` copies the Express app unchanged into `apps/server` and adds one line after `const app = express()`: `require("./ejs2react/server.cjs")(app)`. That middleware, for `/api/<path>`, strips `/api` and runs the app's own routes, with `res.render(view, data)` answering `{ view, data }` and `res.redirect(url)` answering `{ redirect }`. Views are resolved with Express's own `View` class; data is merged like Express does (`app.locals` < `res.locals` < data) and then **picked by the template's inferred props**, so the API sends only what the page used to read (no password hashes, no settings). For other GET requests it serves the React build. The React app has one catch-all route: it fetches `/api` + the URL and renders the component registered for that template (`src/views.ts`); it handles same-origin links and forms itself (form posts go to `/api`, query strings kept, so `?_method=put` still works).
+- **Alternatives:** rewrite every handler's `res.render` to `res.json` in the source (fragile: callbacks, `res.format`, error handlers, middleware chains); re-create Express's routing in React Router (duplicates every path, breaks Express 5 path syntax and runtime routes).
+- **Why:** "move code, don't rewrite it" literally: every route, middleware, session and error handler keeps running, because it's still the app's code. The route scanner is still used, for the report and to know which templates are pages, but correctness doesn't depend on it.
+- **Limits:** helpers in `app.locals` (functions) can't travel as JSON; they're listed in the report. Inline `<script>`s don't run in React (`LEGACY_SCRIPT`). `res.send(html)` routes are shown as raw HTML.
+
+## ADR-026: Versions of the generated app; a small zip writer
+
+- **Date:** 2026-11-28
+- **Decision:** The generated app uses React 19.3, react-router 8.5, Vite 8.4 and TypeScript ~6.0.3 (the version ejs2react itself is tested with; TypeScript 7 is out but unverified here). Root `engines`: Node 22.22+ (react-router 8 requires it). Server packages the code uses but its `package.json` doesn't list are added as `latest` and flagged in the report. Zips come from a ~70-line writer on Node's built-in `zlib` (`deflateRawSync`, `crc32`), not archiver.
+- **Why:** these versions were installed, type-checked (`strict`, `noUncheckedIndexedAccess`) and built in a converted app. The zip writer has no dependency, is deterministic (fixed timestamps), and is tested by reading the zip back and by extracting it with the system `tar`.

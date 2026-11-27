@@ -4,7 +4,7 @@
 
 > Migrate Express + EJS apps to React, and **prove** the converted pages render the same.
 
-**Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Not published to npm yet. Whole-app mode (`convert`) is the next major version. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
+**Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Level 2 (`convert`, a whole app → React + Express API) works on the Express example apps; the browser-level comparison is still to come. Not published to npm yet. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## The idea
 
@@ -47,6 +47,15 @@ Verification (generated test data):
 
 Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
 
+### A whole app
+
+```bash
+node packages/cli/dist/cli.js convert path/to/express-app --out converted   # or --out app.zip
+cd converted && npm install && npm run dev
+```
+
+`convert` finds the Express app, converts and verifies every view, and writes a React + Express project with `MIGRATION_REPORT.html`. Your server code is copied unchanged plus one line: a middleware that answers `/api/<path>` with the data your route would have rendered (only the fields the template reads) and serves the React build. The React app asks `/api` for each URL and renders the converted page, so routes, sessions, middleware and error handlers keep working (ADR-025). Five Express example apps convert with every page verified.
+
 ### Playground
 
 `npm run dev -w @ejs2react/playground` opens a page where you paste EJS and see the TSX, the proof and both HTML outputs side by side. Everything (parser, generator, EJS, TypeScript, React) runs in the browser.
@@ -75,7 +84,7 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`), and so does `<%= a && b %>` when `a` is false. The verifier catches it when the data contains them.
 - Inline `onclick="…"` handlers are dropped with a warning. Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
-- Planned for v2: the whole-app `convert` (routes → JSON API, zip, Playwright checks). Server code that gets moved will be listed as "moved, please review".
+- App mode (`convert`) is new: verification is server-rendered, which can miss browser-only differences (one was found by hand: React ignores `defaultValue` on submit buttons in the browser). A browser comparison with Playwright is planned. Helper functions from `app.locals` aren't moved to the browser yet; the report lists them.
 
 ## Docs
 

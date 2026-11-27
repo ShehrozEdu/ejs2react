@@ -47,6 +47,12 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`Omit<T, K>`**: `Omit<Attr, "loc">`, an attribute before it gets a location (`parsers/html/build.ts`)
 - **`ReturnType<typeof f>`**: the type of acorn's expression node without importing it (`generate/attributes.ts`)
 - **`readonly` tuples from `as const`**: `[[node, cond], …] as const` keeps each pair's types when looping (`parsers/html/build.ts`)
+- **`Extract` on a big library union**: `Extract<AnyNode, { type: "FunctionDeclaration" | … }>` picks acorn's function nodes (`cli/src/app/scan.ts`)
+- **Tagged union for "what a name means"**: `Binding = { kind: "express" } | { kind: "module"; path } | …`, followed across files (`cli/src/app/scan.ts`)
+- **`keyof typeof` on an `as const` object**: `versions(keys: (keyof typeof VERSIONS)[])` only accepts known package names (`cli/src/app/generate.ts`)
+- **Labeled tuple parameters**: `Iterable<[path: string, data: Uint8Array]>` (`cli/src/app/zip.ts`)
+- **`Buffer` / `Uint8Array` and binary formats**: writing zip headers with `writeUInt32LE` (`cli/src/app/zip.ts`)
+- **Typing an untyped JS library in tests**: a small local `App`/`Res` type and `require(...) as () => App` (`cli/src/app/server-runtime.test.ts`)
 
 ---
 
@@ -60,6 +66,17 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-28: Phase 3, whole-app `convert` (first working version)
+
+- **Design (ADR-025):** the server code is copied unchanged plus one line: a middleware that answers `/api/<path>` by running the original route, with `res.render` → `{ view, data }` (only the fields the template reads) and `res.redirect` → `{ redirect }`, and serves the React build otherwise. The React app has one catch-all route that fetches `/api` + the URL and renders the converted page; links and forms are handled client-side.
+- **Done:** 3.1/3.2 scanner (app, settings, static folders, port, routes across modules and mounts, dynamic routes/views flagged) · core: `root` and `shell: "fragment"` options, `DOCUMENT_ATTRIBUTES` / `LEGACY_SCRIPT` warnings, `templates` in `ConvertResult` · server runtime (tested inside a real Express 5 app) · web runtime · generator (workspaces, server package.json with detected deps, `.env.example` names only, static → `public/`) · `MIGRATION_REPORT.html` · zip writer (ADR-026) · `ejs2react convert [dir] --out <dir|.zip>`.
+- **Verified by running it, not just tests:** route-separation converted → `npm install` → `tsc --noEmit` (strict) → `vite build` → started the server → `/api/users`, `/api/user/1`, `/api/posts` answer only the template's fields; a `PUT` via `?_method=put` saved data and answered `{ redirect }`; `/users` and `/user/1/edit` rendered by React in headless Edge, with the app's CSS. ejs, auth, error-pages and view-locals also convert with every page verified (not installed/run).
+- **Bug found only in the browser:** `<input type="submit" value="Save">` became `defaultValue`; server rendering printed it, but React in the browser ignores `defaultValue` on submit buttons, so it said "Submit". Fixed (button-like and hidden inputs keep `value`). Lesson: server-rendered proof isn't enough for app mode, so 3.10 (Playwright) matters.
+- **Tests:** 203, `npm run check` green. Snapshots: `npx vitest run … --update` (`npm test -- -u` didn't update file snapshots).
+- **Not done yet:** 3.0 React 18, 3.3 moving `app.locals` helpers to the client (listed in the report for now), 3.7 config file, 3.8 `init` wizard, 3.9 automated build step, 3.10 Playwright comparison. `express/mvc` isn't covered (no server files; dynamic controller loading).
+- **TS concepts learned:** `Extract` on library unions, tagged unions for bindings, `keyof typeof`, labeled tuple parameters, Buffers and binary formats, typing an untyped library in tests.
+- **Next task:** 3.10 Playwright: start old and new app, compare each GET route's DOM in a real browser (would have caught the submit-button bug automatically). Then 3.9, then 3.7/3.8.
 
 ### 2026-11-28: bug hunt, conditional attributes, playground fixes
 
