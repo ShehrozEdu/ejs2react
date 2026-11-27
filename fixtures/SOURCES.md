@@ -34,3 +34,5 @@ Every fixture is either written by us or copied from an open-source project. CLA
 | `express/view-locals`      | `views/index.ejs`                                                               | `<li>` outside a list, a no-op `<% user.age %>` scriptlet                    |
 
 That's 15 open-source pages; all convert, type-check and verify.
+
+For app mode (`ejs2react convert`), the server files of `route-separation`, `ejs`, `auth`, `error-pages` and `view-locals` (`*.js`, plus `public/` stylesheets) were added from the same commit, unchanged. They're input data for the scanner, not run by the tests. `express/mvc` has no server files (it loads controllers with `fs.readdirSync`, which a static scan can't follow).

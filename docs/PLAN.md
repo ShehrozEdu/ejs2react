@@ -263,18 +263,18 @@ Each task ends with a passing test (or a green check) and a commit.
 ### Phase 3: Level 2 app mode (= v2, see ADR-009)
 
 - [ ] 3.0 React 18 emitter + `react18` npm-alias renderer in the verifier (ADR-008)
-- [ ] 3.1 Route scanner: find `res.render` calls with acorn
-- [ ] 3.2 Mount-path resolution for `app.use('/prefix', router)`; flag dynamic routes
-- [ ] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list
-- [ ] 3.4 Lift server data into props; `res.render` → `res.json` under `/api`
-- [ ] 3.5 Router + layout generation (React Router)
-- [ ] 3.6 Vite proxy + Express serving the build
+- [x] 3.1 Route scanner: find `res.render` calls with acorn (follows handlers into other modules)
+- [x] 3.2 Mount-path resolution for `app.use('/prefix', router)`; flag dynamic routes
+- [ ] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list. Mostly replaced by ADR-025 (server code stays where it is); left: moving `app.locals` helpers to the client (today: listed in the report)
+- [x] 3.4 Lift server data into props; `res.render` → `res.json` under `/api` (runtime middleware, ADR-025)
+- [x] 3.5 Router + layout generation (React Router): one catch-all route, links and forms handled client-side; layouts stay spliced (ADR-021)
+- [x] 3.6 Vite proxy + Express serving the build
 - [ ] 3.7 Config: zod schema, `defineConfig()`, layering defaults → file → flags
 - [ ] 3.8 `init` wizard (questions 1–3) with @clack/prompts
-- [ ] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build`
+- [ ] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build` (done by hand on route-separation 2026-11-28; not automated yet)
 - [ ] 3.10 Playwright route comparison (DOM + screenshot)
-- [ ] 3.11 `MIGRATION_REPORT.html`
-- [ ] 3.12 Zip with archiver (exclude `.env`, `.git`, `node_modules`)
+- [x] 3.11 `MIGRATION_REPORT.html` (routes, pages with per-dataset results, server changes, scanner notes)
+- [x] 3.12 Zip (own small writer instead of archiver, ADR-026; excludes `.env`, `.git`, `node_modules`)
 - **Gate:** one real open-source Express + EJS app migrates and runs, and its report shows which routes passed.
 
 ### Phase 4: later
