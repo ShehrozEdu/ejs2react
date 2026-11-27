@@ -3,7 +3,7 @@
 import type { Issue } from "../issue";
 import type { Dataset } from "../testdata/make";
 import { diffTrees, type DomDiff } from "./diff";
-import { isDocument, normalizeHtml } from "./normalize";
+import { dropInjectedPreloads, isDocument, normalizeHtml } from "./normalize";
 import { renderEjs, type TemplateFiles } from "./render-ejs";
 import { renderReact, type ComponentModules } from "./render-react";
 
@@ -56,10 +56,12 @@ export function verify(input: VerifyInput): VerifyReport {
       };
 
     const asDocument = isDocument(old.value) || isDocument(neu.value.html);
-    const diffs = diffTrees(
-      normalizeHtml(old.value, asDocument),
+    const ejsTree = normalizeHtml(old.value, asDocument);
+    const reactTree = dropInjectedPreloads(
       normalizeHtml(neu.value.html, asDocument),
+      ejsTree,
     );
+    const diffs = diffTrees(ejsTree, reactTree);
     const common = {
       name: d.name,
       ejsHtml: old.value,

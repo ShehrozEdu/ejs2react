@@ -51,7 +51,7 @@ function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
       out.push({
         type: "element",
         tag: n.tagName,
-        attrs: normalizeAttrs(n.attrs),
+        attrs: normalizeAttrs(n.tagName, n.attrs),
         children: convert(kids),
       });
     }
@@ -61,12 +61,17 @@ function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
 }
 
 function normalizeAttrs(
+  tag: string,
   attrs: readonly { name: string; value: string }[],
 ): [string, string][] {
   const out: [string, string][] = [];
   for (const { name, value } of attrs) {
     const lower = name.toLowerCase();
     if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
+    // React 19 leaves out an empty src (and href, except on <a>); a browser
+    // loads nothing for either, so src="" and no src look the same.
+    if (value === "" && (lower === "src" || (lower === "href" && tag !== "a")))
+      continue;
     if (BOOLEAN_ATTRIBUTES.has(lower)) out.push([lower, ""]);
     else if (lower === "class")
       out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);
@@ -134,6 +139,50 @@ function cleanChildren(
     if (value !== "") out.push({ type: "text", value });
   });
   return out;
+}
+
+/**
+ * React 19's server renderer adds `<link rel="preload" as="image">` for every
+ * `<img>`: a loading hint, not page content. Remove the ones in the React
+ * tree that the EJS tree doesn't have itself.
+ */
+export function dropInjectedPreloads(
+  react: readonly NormNode[],
+  ejs: readonly NormNode[],
+): NormNode[] {
+  const own = new Map<string, number>();
+  const visit = (nodes: readonly NormNode[]) => {
+    for (const n of nodes) {
+      if (n.type !== "element") continue;
+      if (isImagePreload(n)) {
+        const key = JSON.stringify(n.attrs);
+        own.set(key, (own.get(key) ?? 0) + 1);
+      }
+      visit(n.children);
+    }
+  };
+  visit(ejs);
+  const strip = (nodes: readonly NormNode[]): NormNode[] =>
+    nodes.flatMap((n): NormNode[] => {
+      if (n.type !== "element") return [n];
+      if (isImagePreload(n)) {
+        const key = JSON.stringify(n.attrs);
+        const left = own.get(key) ?? 0;
+        if (left > 0) own.set(key, left - 1);
+        else return [];
+      }
+      return [{ ...n, children: strip(n.children) }];
+    });
+  // Removing a node can leave two texts side by side, so clean again
+  // (cleaning an already clean tree changes nothing).
+  return cleanChildren(strip(react), false);
+}
+
+function isImagePreload(n: Extract<NormNode, { type: "element" }>): boolean {
+  const attr = (name: string) => n.attrs.find(([k]) => k === name)?.[1];
+  return (
+    n.tag === "link" && attr("rel") === "preload" && attr("as") === "image"
+  );
 }
 
 /** Rank of each <head> child kind, in the order React 19 emits them. */

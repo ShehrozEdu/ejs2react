@@ -4,7 +4,7 @@ import { inferProps } from "../infer/infer";
 import { parseTemplate } from "../parsers/parse";
 import { makeDatasets, TRICKY_STRING, type Dataset } from "../testdata/make";
 import { diffTrees, formatDiff } from "./diff";
-import { normalizeHtml } from "./normalize";
+import { dropInjectedPreloads, normalizeHtml } from "./normalize";
 import { renderEjs } from "./render-ejs";
 import { renderReact } from "./render-react";
 import { verify, type VerifyReport } from "./verify";
@@ -113,6 +113,23 @@ describe("normalize + diff", () => {
       'ul > li[2]: attribute class (absent) became "x"',
       'ul > li[2] > text(): text "b" became "c"',
     ]);
+  });
+
+  it("ignores the image preloads React adds, and empty src", () => {
+    const ejs = normalizeHtml('<p><img src="a.png"><img src=""></p>');
+    const react = dropInjectedPreloads(
+      normalizeHtml(
+        '<link rel="preload" as="image" href="a.png"/><p><img src="a.png"/><img/></p>',
+      ),
+      ejs,
+    );
+    expect(diffTrees(ejs, react)).toEqual([]);
+  });
+
+  it("keeps preload links the template wrote itself", () => {
+    const html = '<link rel="preload" as="image" href="hero.png"><p>x</p>';
+    const ejs = normalizeHtml(html);
+    expect(dropInjectedPreloads(normalizeHtml(html), ejs)).toEqual(ejs);
   });
 
   it("aligns children, so one extra element is one diff", () => {
