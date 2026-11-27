@@ -153,3 +153,11 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** Keep the ADR-005 loop (one task per session); big batches with one question per batch.
 - **Why:** The developer's choice: they want a working tool sooner. The risk is code they can't explain in an interview. To counter it: tests and doc comments in every module, the TS concepts log kept up to date, and a planned walkthrough phase (logged as open work in `PROGRESS.md`).
 - **Not included:** outward-facing steps (npm publish 0.7, Vercel deploy 2.4) still wait for the developer.
+
+## ADR-019: Recover block structure with marker chunks + acorn
+
+- **Date:** 2026-11-27
+- **Decision:** Replace each text/output token with `__chunk(i);`, join it with the scriptlet code into one JS program, parse that with acorn, and walk the AST. A statement with no marker inside stays a `code` node. Supported blocks with HTML inside: `if`/`else if`/`else`, `for…of`, `for…in` (→ `Object.keys`), `.forEach`/`.map` with a function body, and counted `for (let i = 0; i < xs.length; i++)`. Anything else wrapping HTML (`while`, `switch`, template functions) is an `UNSUPPORTED_BLOCK` error.
+- **Alternatives:** A hand-written brace matcher over the scriptlets.
+- **Why:** Braces inside strings, regexes, template literals and comments break a brace matcher; acorn already handles all of them. The real JS parser also gives proper syntax errors, which we map back to the template line through a segment table.
+- **Also:** typescript-eslint's `switch-exhaustiveness-check` now has `considerDefaultExhaustiveForUnions: true`, so switches over acorn's big unions can use `default:`. IR switches stay exhaustive through `assertNever`, which `tsc` checks.

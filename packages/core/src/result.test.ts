@@ -62,9 +62,18 @@ describe("narrowing on ok", () => {
 
 describe("Issue", () => {
   it("has a fixed set of codes", () => {
-    // New codes are added by the task that first needs them (1.8, 1.10, …).
+    // New codes are added by the task that first needs them.
     expectTypeOf<IssueCode>().toEqualTypeOf<
-      "UNCLOSED_TAG" | "UNBALANCED_HTML"
+      | "UNCLOSED_TAG"
+      | "UNBALANCED_HTML"
+      | "JS_SYNTAX_ERROR"
+      | "UNSUPPORTED_BLOCK"
+      | "UNSUPPORTED_EJS_POSITION"
+      | "RAW_HTML"
+      | "INLINE_EVENT_HANDLER"
+      | "KEPT_CODE"
+      | "EJS_RENDER_FAILED"
+      | "REACT_RENDER_FAILED"
     >();
   });
 

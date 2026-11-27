@@ -205,10 +205,10 @@ Each task ends with a passing test (or a green check) and a commit.
 
 **Block structure**
 
-- [ ] 1.7 Design spike: marker-chunk + acorn vs. hand-written brace matcher; write an ADR
-- [ ] 1.8 Build the marker JS source and parse it with acorn; map errors back to EJS locations
-- [ ] 1.9 `if` / `else if` / `else` → `if` nodes
-- [ ] 1.10 `for…of`, `forEach(function…)`, arrow `forEach`, `for (let i…)` → `loop` nodes; others → `code` + issue
+- [x] 1.7 Design spike: marker-chunk + acorn vs. hand-written brace matcher; write an ADR
+- [x] 1.8 Build the marker JS source and parse it with acorn; map errors back to EJS locations
+- [x] 1.9 `if` / `else if` / `else` → `if` nodes
+- [x] 1.10 `for…of`, `forEach(function…)`, arrow `forEach`, `for (let i…)` → `loop` nodes; others → `code` + issue
 
 **HTML across chunks**
 

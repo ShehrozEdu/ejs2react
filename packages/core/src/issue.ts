@@ -5,10 +5,29 @@ import type { Loc } from "./ir/types";
  * tests can match on it. New codes are added by the task that first needs them.
  */
 export type IssueCode =
+  // ── parse errors (the template can't be converted) ──
   /** An EJS tag (`<%`, `<%=`, `<%-`) is never closed with `%>`. */
   | "UNCLOSED_TAG"
   /** An HTML element opens in one control-flow branch and closes outside it. */
-  | "UNBALANCED_HTML";
+  | "UNBALANCED_HTML"
+  /** The JavaScript inside the scriptlets doesn't parse. */
+  | "JS_SYNTAX_ERROR"
+  /** A block (while, switch, function…) wraps HTML; no JSX form for it yet. */
+  | "UNSUPPORTED_BLOCK"
+  /** EJS where JSX can't follow: a tag name, an attribute name, inside <script>… */
+  | "UNSUPPORTED_EJS_POSITION"
+  // ── generator warnings (converted, but a human should look) ──
+  /** `<%- %>` raw HTML became dangerouslySetInnerHTML. */
+  | "RAW_HTML"
+  /** An inline `onclick="…"` handler was dropped (React can't take strings). */
+  | "INLINE_EVENT_HANDLER"
+  /** A scriptlet with no HTML inside was kept as plain code. */
+  | "KEPT_CODE"
+  // ── verifier ──
+  /** The original EJS template threw while rendering. */
+  | "EJS_RENDER_FAILED"
+  /** The generated component failed to compile or threw while rendering. */
+  | "REACT_RENDER_FAILED";
 
 /** A problem found in a template. Returned as a value, never thrown. */
 export type Issue = {
