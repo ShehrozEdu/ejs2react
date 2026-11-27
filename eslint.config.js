@@ -29,7 +29,14 @@ export default defineConfig([
     },
     rules: {
       // Every `switch` over a union (like IR `kind`) must handle every case.
-      "@typescript-eslint/switch-exhaustiveness-check": "error",
+      // A `default:` counts as handling the rest, so switches over big foreign
+      // unions (acorn's ~30 statement types) can pick a few. IR switches are
+      // still exhaustive: their `default: assertNever(node)` fails `tsc`
+      // if a kind is missing.
+      "@typescript-eslint/switch-exhaustiveness-check": [
+        "error",
+        { considerDefaultExhaustiveForUnions: true },
+      ],
       // Numbers in template strings are fine: `line ${loc.line}`
       "@typescript-eslint/restrict-template-expressions": [
         "error",

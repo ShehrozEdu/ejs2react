@@ -102,7 +102,6 @@ describe("narrowing on kind", () => {
 
   it("fails to compile when a case is forgotten", () => {
     function incomplete(node: Node): string {
-      // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- the missing case is the point of this test
       switch (node.kind) {
         case "element":
         case "text":
