@@ -1,0 +1,136 @@
+// Normalize rendered HTML so that only differences a user could see remain.
+// Both sides (EJS output and React output) go through exactly the same steps:
+// parse5 parses them like a browser would, then we clean up the tree.
+
+import {
+  parse,
+  parseFragment,
+  type DefaultTreeAdapterTypes as P5,
+} from "parse5";
+import {
+  BLOCK_ELEMENTS,
+  BOOLEAN_ATTRIBUTES,
+  PRESERVE_WHITESPACE,
+} from "../html/elements";
+import { RAW_WRAPPER_ATTR } from "../generate/jsx";
+
+export type NormNode =
+  | {
+      type: "element";
+      tag: string;
+      attrs: [name: string, value: string][];
+      children: NormNode[];
+    }
+  | { type: "text"; value: string };
+
+/** Full documents when either side has <html>/<head>/<body>, else fragments. */
+export function isDocument(html: string): boolean {
+  return /<(!doctype|html|head|body)[\s>]/i.test(html);
+}
+
+export function normalizeHtml(
+  html: string,
+  asDocument = isDocument(html),
+): NormNode[] {
+  const root = asDocument ? parse(html) : parseFragment(html);
+  return cleanChildren(convert(root.childNodes), false);
+}
+
+/** parse5 tree → NormNode, dropping comments/doctypes, unwrapping raw wrappers. */
+function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
+  const out: NormNode[] = [];
+  for (const n of nodes) {
+    if (n.nodeName === "#text" && "value" in n) {
+      out.push({ type: "text", value: n.value });
+    } else if ("tagName" in n) {
+      const kids = "content" in n ? n.content.childNodes : n.childNodes;
+      if (n.attrs.some((a) => a.name === RAW_WRAPPER_ATTR)) {
+        out.push(...convert(kids)); // our own <span> around raw HTML: not real
+        continue;
+      }
+      out.push({
+        type: "element",
+        tag: n.tagName,
+        attrs: normalizeAttrs(n.attrs),
+        children: convert(kids),
+      });
+    }
+    // comments and doctypes: React never renders them
+  }
+  return out;
+}
+
+function normalizeAttrs(
+  attrs: readonly { name: string; value: string }[],
+): [string, string][] {
+  const out: [string, string][] = [];
+  for (const { name, value } of attrs) {
+    const lower = name.toLowerCase();
+    if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
+    if (BOOLEAN_ATTRIBUTES.has(lower)) out.push([lower, ""]);
+    else if (lower === "class")
+      out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);
+    else if (lower === "style") out.push([lower, normalizeStyle(value)]);
+    else out.push([lower, value]);
+  }
+  return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** "font-size:12px;color: red;" and "font-size: 12px; color: red" are equal. */
+function normalizeStyle(css: string): string {
+  return css
+    .split(";")
+    .map((d) => {
+      const i = d.indexOf(":");
+      if (i < 0) return "";
+      return `${d.slice(0, i).trim().toLowerCase()}: ${d
+        .slice(i + 1)
+        .trim()
+        .replace(/\s+/g, " ")}`;
+    })
+    .filter((d) => d !== "")
+    .join("; ");
+}
+
+const isBlock = (n: NormNode | undefined): boolean =>
+  n?.type === "element" && BLOCK_ELEMENTS.has(n.tag);
+
+/**
+ * Merge neighboring text, collapse whitespace, and trim it where a browser
+ * wouldn't show it: at element edges and next to block elements.
+ */
+function cleanChildren(
+  nodes: readonly NormNode[],
+  preserve: boolean,
+): NormNode[] {
+  const merged: NormNode[] = [];
+  for (const n of nodes) {
+    const last = merged.at(-1);
+    if (n.type === "text" && last?.type === "text") last.value += n.value;
+    else merged.push(n.type === "element" ? { ...n } : { ...n });
+  }
+
+  const out: NormNode[] = [];
+  merged.forEach((n, i) => {
+    if (n.type === "element") {
+      out.push({
+        ...n,
+        children: cleanChildren(
+          n.children,
+          preserve || PRESERVE_WHITESPACE.has(n.tag),
+        ),
+      });
+      return;
+    }
+    if (preserve) {
+      out.push(n);
+      return;
+    }
+    let value = n.value.replace(/\s+/g, " ");
+    if (i === 0 || isBlock(merged[i - 1])) value = value.trimStart();
+    if (i === merged.length - 1 || isBlock(merged[i + 1]))
+      value = value.trimEnd();
+    if (value !== "") out.push({ type: "text", value });
+  });
+  return out;
+}
