@@ -35,6 +35,12 @@ export type NormalizeOptions = {
    * (DOCUMENT_ATTRIBUTES), so they aren't a difference to prove.
    */
   ignoreShellAttributes?: boolean;
+  /**
+   * Leave out these elements, at any depth, before whitespace is cleaned (so
+   * `a <script></script> b` still reads "a b"). The browser check compares
+   * <title> and stylesheets on their own and doesn't compare scripts.
+   */
+  dropTags?: ReadonlySet<string>;
 };
 
 export function normalizeHtml(
@@ -43,8 +49,25 @@ export function normalizeHtml(
   options: NormalizeOptions = {},
 ): NormNode[] {
   const root = asDocument ? parse(html) : parseFragment(html);
-  const tree = cleanChildren(convert(root.childNodes), false);
+  const converted = convert(root.childNodes);
+  const tree = cleanChildren(
+    options.dropTags ? dropTags(converted, options.dropTags) : converted,
+    false,
+  );
   return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
+}
+
+function dropTags(
+  nodes: readonly NormNode[],
+  tags: ReadonlySet<string>,
+): NormNode[] {
+  return nodes.flatMap((n): NormNode[] =>
+    n.type !== "element"
+      ? [n]
+      : tags.has(n.tag)
+        ? []
+        : [{ ...n, children: dropTags(n.children, tags) }],
+  );
 }
 
 const SHELL = new Set(["html", "head", "body"]);
