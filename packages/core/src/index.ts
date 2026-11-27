@@ -46,3 +46,12 @@ export type { DomDiff } from "./verify/diff";
 export { makeDatasets, TRICKY_STRING } from "./testdata/make";
 export type { Dataset } from "./testdata/make";
 export { dirname, joinPath, normalizePath, resolveIncludePath } from "./paths";
+export { convertTemplate } from "./convert";
+export type {
+  ConvertedFile,
+  ConvertInput,
+  ConvertResult,
+  LoadTemplate,
+} from "./convert";
+export { combineShapes } from "./infer/types";
+export { relativePath } from "./paths";

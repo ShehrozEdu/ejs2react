@@ -69,12 +69,14 @@ describe("Issue", () => {
       | "JS_SYNTAX_ERROR"
       | "UNSUPPORTED_BLOCK"
       | "UNSUPPORTED_EJS_POSITION"
+      | "INCLUDE_NOT_FOUND"
       | "RAW_HTML"
       | "INLINE_EVENT_HANDLER"
       | "KEPT_CODE"
       | "GENERATE_FAILED"
       | "EJS_RENDER_FAILED"
       | "REACT_RENDER_FAILED"
+      | "TYPE_ERROR"
     >();
   });
 

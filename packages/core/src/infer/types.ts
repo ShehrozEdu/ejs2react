@@ -58,6 +58,25 @@ export function mergeShapes(a: Shape, b: Shape): Shape {
   return out;
 }
 
+/**
+ * Combine the data needs of several templates that get the SAME data (a page
+ * and its partials). Unlike `mergeShapes`, a key missing on one side is not
+ * made optional: that side just doesn't use it.
+ */
+export function combineShapes(a: Shape, b: Shape): Shape {
+  const out: Shape = { ...a };
+  for (const [key, y] of Object.entries(b)) {
+    const x = out[key];
+    out[key] = x
+      ? {
+          type: mergeInferred(x.type, y.type),
+          optional: x.optional && y.optional,
+        }
+      : y;
+  }
+  return out;
+}
+
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
 /** Inferred → TypeScript type source, e.g. `{ name: string }[]`. */

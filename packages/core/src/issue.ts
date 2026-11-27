@@ -16,6 +16,8 @@ export type IssueCode =
   | "UNSUPPORTED_BLOCK"
   /** EJS where JSX can't follow: a tag name, an attribute name, inside <script>… */
   | "UNSUPPORTED_EJS_POSITION"
+  /** `include("x")` points at a file that doesn't exist. */
+  | "INCLUDE_NOT_FOUND"
   // ── generator warnings (converted, but a human should look) ──
   /** `<%- %>` raw HTML became dangerouslySetInnerHTML. */
   | "RAW_HTML"
@@ -29,7 +31,9 @@ export type IssueCode =
   /** The original EJS template threw while rendering. */
   | "EJS_RENDER_FAILED"
   /** The generated component failed to compile or threw while rendering. */
-  | "REACT_RENDER_FAILED";
+  | "REACT_RENDER_FAILED"
+  /** `tsc` found a type error in the generated TSX (cli). */
+  | "TYPE_ERROR";
 
 /** A problem found in a template. Returned as a value, never thrown. */
 export type Issue = {
@@ -38,4 +42,6 @@ export type Issue = {
   message: string;
   /** Where in the template. Optional: some problems have no position. */
   loc?: Loc;
+  /** Which template, when more than one is involved (page + partials). */
+  file?: string;
 };
