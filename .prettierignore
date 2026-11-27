@@ -1,3 +1,8 @@
 dist/
 coverage/
 package-lock.json
+
+# generated output kept as snapshots
+fixtures/**/expected/
+ejs2react-out/
+.tmp-out/

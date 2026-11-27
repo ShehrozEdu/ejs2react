@@ -1,0 +1,20 @@
+<form class="signup" action="/signup" method="post" novalidate>
+  <% if (errors.length > 0) { %>
+    <div class="alert alert-danger" role="alert">
+      <ul>
+        <% errors.forEach(function (e) { %><li><%= e.msg %></li><% }) %>
+      </ul>
+    </div>
+  <% } %>
+  <label for="email">Email</label>
+  <input type="email" id="email" name="email" value="<%= form.email %>" required autofocus>
+  <label for="plan">Plan</label>
+  <select id="plan" name="plan">
+    <% plans.forEach(function (p) { %>
+      <option value="<%= p.id %>"><%= p.name %> (<%= p.price %>)</option>
+    <% }) %>
+  </select>
+  <label><input type="checkbox" name="terms" checked> I accept the terms</label>
+  <textarea name="about" rows="3"><%= form.about %></textarea>
+  <button type="submit" class="btn btn-primary" tabindex="1">Create account</button>
+</form>

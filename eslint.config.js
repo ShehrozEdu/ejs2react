@@ -9,7 +9,14 @@ const CORE_IS_BROWSER_SAFE =
   "packages/core must run in the browser (ADR-002). Move Node-only code to packages/cli, or pass the data in.";
 
 export default defineConfig([
-  globalIgnores(["**/dist/", "**/coverage/"]),
+  // fixtures/**/expected: generated output kept as snapshots, not our source
+  globalIgnores([
+    "**/dist/",
+    "**/coverage/",
+    "fixtures/**/expected/",
+    "**/ejs2react-out/",
+    ".tmp-out/",
+  ]),
 
   // Base rules for every JS/TS file
   js.configs.recommended,
