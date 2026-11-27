@@ -205,10 +205,17 @@ export class JsxPrinter {
       preserve: outer.preserve || PRESERVE_WHITESPACE.has(lower),
     };
 
+    const typeAttr = n.attrs.find((a) => a.name.toLowerCase() === "type");
+    const [typePart] = typeAttr?.value ?? [];
+    const inputType =
+      typeAttr?.value?.length === 1 && typePart?.kind === "text"
+        ? typePart.value.trim().toLowerCase()
+        : undefined;
     const attrs = n.attrs
       .map((a) =>
         printAttribute(a, {
           tag: lower,
+          ...(inputType !== undefined ? { inputType } : {}),
           inSvg,
           warn: (issue) => this.warnings.push(issue),
           needHelper: (h) => this.helpers.add(h),

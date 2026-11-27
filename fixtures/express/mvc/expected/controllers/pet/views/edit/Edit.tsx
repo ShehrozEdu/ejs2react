@@ -22,7 +22,7 @@ export default function Edit(props: EditProps) {
           <label>
             Name: <input type="text" name="pet[name]" defaultValue={pet.name} />
           </label>{" "}
-          <input type="submit" defaultValue="Update" />
+          <input type="submit" value="Update" />
         </form>
       </body>
     </html>

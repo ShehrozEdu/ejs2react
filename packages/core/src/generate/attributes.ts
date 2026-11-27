@@ -70,6 +70,8 @@ const JSX_NAME = /^[A-Za-z_][\w.-]*(:[\w.-]+)?$/;
 
 export type AttrContext = {
   tag: string;
+  /** The element's static `type` attribute, lowercased (for <input>). */
+  inputType?: string;
   inSvg: boolean;
   warn: (issue: Issue) => void;
   needHelper: (name: "styleToObject") => void;
@@ -109,9 +111,26 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
     : `{...{ ${JSON.stringify(name)}: ${unbrace(printed)} }}`;
 }
 
+/**
+ * Inputs whose value is a label or data, not something the user edits. React
+ * (in the browser) doesn't apply `defaultValue` to submit/reset buttons, so a
+ * `value="Save"` must stay `value`. Hidden inputs never change either.
+ */
+const FIXED_VALUE_INPUTS = new Set([
+  "submit",
+  "reset",
+  "button",
+  "image",
+  "hidden",
+]);
+
 function propName(name: string, ctx: AttrContext): string {
   const lower = name.toLowerCase();
-  const uncontrolled = UNCONTROLLED[ctx.tag]?.[lower];
+  const fixed =
+    ctx.tag === "input" &&
+    lower === "value" &&
+    FIXED_VALUE_INPUTS.has(ctx.inputType ?? "");
+  const uncontrolled = fixed ? undefined : UNCONTROLLED[ctx.tag]?.[lower];
   if (uncontrolled) return uncontrolled;
   const renamed = RENAMED[lower];
   if (renamed) return renamed;

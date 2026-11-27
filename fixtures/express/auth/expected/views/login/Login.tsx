@@ -47,7 +47,7 @@ export default function Login(props: LoginProps) {
             <input type="text" name="password" id="password" />
           </p>
           <p>
-            <input type="submit" defaultValue="Login" />
+            <input type="submit" value="Login" />
           </p>
         </form>
       </body>
