@@ -132,6 +132,15 @@ describe("normalize + diff", () => {
     expect(dropInjectedPreloads(normalizeHtml(html), ejs)).toEqual(ejs);
   });
 
+  it("dropTags leaves out elements at any depth, before whitespace is cleaned", () => {
+    const tree = normalizeHtml(
+      '<div>a <script src="x.js"></script> b<title>T</title></div><style>p{}</style>',
+      false,
+      { dropTags: new Set(["script", "title", "style"]) },
+    );
+    expect(tree).toEqual(normalizeHtml("<div>a b</div>"));
+  });
+
   it("aligns children, so one extra element is one diff", () => {
     const a = normalizeHtml("<p>1</p><p>2</p><p>3</p>");
     const b = normalizeHtml("<p>1</p><div>new</div><p>2</p><p>3</p>");
