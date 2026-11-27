@@ -6,6 +6,8 @@
 // one chunk to the next. Each control-flow branch gets its own element stack:
 // an element must open and close inside the same branch (UNBALANCED_HTML).
 
+import { parseExpressionAt } from "acorn";
+import { decodeHTMLAttribute } from "entities";
 import type { Attr, AttrPart, Loc, Node } from "../../ir/types";
 import type { NodeOf } from "../../ir/walk";
 import type { Issue } from "../../issue";
@@ -117,6 +119,12 @@ type State =
 
 type Element = NodeOf<"element">;
 type OutputToken = Extract<EjsToken, { kind: "output" }>;
+type IfFlow = Extract<Flow, { kind: "if" }>;
+/**
+ * One way an if/else chain can go: its full condition and its text.
+ * `otherwise` marks the final plain `else` (taken when nothing else is).
+ */
+type Branch = { when: string; text: string; otherwise: boolean };
 
 const isLetter = (c: string | undefined): boolean =>
   c !== undefined && /[A-Za-z]/.test(c);
@@ -147,6 +155,11 @@ function buildSequence(
         break;
       }
       case "if": {
+        // `<input <% if (on) { %>checked<% } %>>` or `class="<% if… %>"`
+        if (b.inTag() || b.inAttrValue()) {
+          b.conditional(f, ifBranches(f, tokens));
+          break;
+        }
         const placed = b.beforeBlock(f.loc);
         if (!placed) break;
         const then = buildSequence(f.then, tokens, locate, b.inSvg(), false);
@@ -219,6 +232,75 @@ class SequenceBuilder {
 
   inSvg(): boolean {
     return this.svgBase || this.stack.some((e) => e.tag === "svg");
+  }
+
+  /** Between the attributes of an open tag, where a whole attribute can go. */
+  inTag(): boolean {
+    return this.state === "beforeAttrName" || this.state === "afterAttrName";
+  }
+
+  inAttrValue(): boolean {
+    return (
+      this.state === "beforeAttrValue" ||
+      this.state === "attrValueDouble" ||
+      this.state === "attrValueSingle" ||
+      this.state === "attrValueUnquoted"
+    );
+  }
+
+  /**
+   * An if/else inside a tag whose branches are plain text. Between attributes
+   * each branch's text must be fixed attributes (they become conditional
+   * attributes); inside an attribute value it becomes a ternary.
+   */
+  conditional(f: IfFlow, branches: Branch[] | undefined): void {
+    const unsupported = (): void => {
+      this.fail(
+        "UNSUPPORTED_EJS_POSITION",
+        "An if inside an HTML tag can only hold fixed attributes, like `<% if (on) { %>checked<% } %>`. Output tags and loops there can't become JSX yet.",
+        f.loc,
+      );
+    };
+    if (!branches) {
+      unsupported();
+      return;
+    }
+    if (this.inTag()) {
+      const attrs: Attr[] = [];
+      for (const b of branches) {
+        if (b.text.trim() === "") continue;
+        const parsed = staticAttrs(b.text);
+        if (!parsed) {
+          unsupported();
+          return;
+        }
+        for (const a of parsed) attrs.push({ ...a, when: b.when, loc: f.loc });
+      }
+      this.addConditionalAttrs(attrs, f.loc.start);
+      return;
+    }
+    const quote = this.state === "attrValueSingle" ? "'" : '"';
+    if (branches.some((b) => b.text.includes(quote))) {
+      unsupported();
+      return;
+    }
+    // if (a) X else if (b) Y  →  a ? "X" : b ? "Y" : ""
+    // if (a) X else Y          →  a ? "X" : "Y"
+    const literal = (b: Branch) => JSON.stringify(decodeHTMLAttribute(b.text));
+    const last = branches.at(-1);
+    const conditional = last?.otherwise ? branches.slice(0, -1) : branches;
+    const code = conditional.reduceRight(
+      (rest, b) => `${b.when} ? ${literal(b)} : ${rest}`,
+      last?.otherwise ? literal(last) : '""',
+    );
+    if (this.state === "beforeAttrValue") this.state = "attrValueUnquoted";
+    this.pushPart({ kind: "expr", code, escaped: true });
+  }
+
+  private addConditionalAttrs(attrs: readonly Attr[], at: number): void {
+    if (this.state === "afterAttrName") this.endAttr(at);
+    this.attrs.push(...attrs);
+    this.state = "beforeAttrName";
   }
 
   // ── input ────────────────────────────────────────────────────────────────
@@ -374,6 +456,14 @@ class SequenceBuilder {
     };
     switch (this.state) {
       case "data":
+        if (this.text_.endsWith("<")) {
+          this.fail(
+            "UNSUPPORTED_EJS_POSITION",
+            "A tag name written by EJS (like `<<%= tag %>>`) can't become JSX yet.",
+            t.loc,
+          );
+          return;
+        }
         this.flushText(t.loc.start);
         this.append(
           includeNode(t) ?? {
@@ -405,12 +495,25 @@ class SequenceBuilder {
       case "comment":
       case "bogus":
         return; // inside an HTML comment: dropped with the comment
+      case "beforeAttrName":
+      case "afterAttrName": {
+        // `<option <%= sel ? "selected" : "" %>>`
+        const attrs = ternaryAttrs(t);
+        if (attrs) {
+          this.addConditionalAttrs(attrs, t.loc.start);
+          return;
+        }
+        this.fail(
+          "UNSUPPORTED_EJS_POSITION",
+          'EJS output between attributes must be a ternary of fixed attributes, like <%= on ? "checked" : "" %>. Other attributes written by EJS can\'t become JSX yet.',
+          t.loc,
+        );
+        return;
+      }
       case "tagName":
       case "endTagName":
       case "afterEndTagName":
-      case "beforeAttrName":
       case "attrName":
-      case "afterAttrName":
       case "selfClosing":
         this.fail(
           "UNSUPPORTED_EJS_POSITION",
@@ -621,6 +724,104 @@ class SequenceBuilder {
   private fail(code: Issue["code"], message: string, loc: Loc): void {
     this.error ??= { code, message, loc };
   }
+}
+
+/**
+ * The branches of an if / else-if / else chain whose bodies are plain text,
+ * each with its full condition: [a, X], [!(a) && (b), Y], [!(a) && !(b), Z].
+ * Undefined when a body holds anything else (output tags, loops, code).
+ */
+function ifBranches(
+  f: IfFlow,
+  tokens: readonly EjsToken[],
+  before: readonly string[] = [],
+): Branch[] | undefined {
+  const textOf = (flows: readonly Flow[]): string | undefined => {
+    let text = "";
+    for (const fl of flows) {
+      const t = fl.kind === "chunk" ? tokens[fl.token] : undefined;
+      if (t?.kind !== "text") return undefined;
+      text += t.value;
+    }
+    return text;
+  };
+  const thenText = textOf(f.then);
+  if (thenText === undefined) return undefined;
+  const negated = [...before, `!(${f.test})`];
+  const branches: Branch[] = [
+    { when: allOf([...before, f.test]), text: thenText, otherwise: false },
+  ];
+  const [only, ...more] = f.else ?? [];
+  if (only?.kind === "if" && more.length === 0) {
+    const rest = ifBranches(only, tokens, negated);
+    if (!rest) return undefined;
+    branches.push(...rest);
+  } else if (f.else) {
+    const elseText = textOf(f.else);
+    if (elseText === undefined) return undefined;
+    branches.push({ when: allOf(negated), text: elseText, otherwise: true });
+  }
+  return branches;
+}
+
+/** ["a"] → "a"; ["!(a)", "b"] → "!(a) && (b)" */
+function allOf(conditions: readonly string[]): string {
+  const [first, ...rest] = conditions;
+  return [first ?? "true", ...rest.map((c) => `(${c})`)].join(" && ");
+}
+
+/**
+ * `<%= c ? "checked" : "" %>` between attributes → [checked when c].
+ * Both branches must be string literals holding fixed attributes (or "").
+ */
+function ternaryAttrs(t: OutputToken): Attr[] | undefined {
+  const code = t.code.trim();
+  let ast;
+  try {
+    ast = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
+  } catch {
+    return undefined;
+  }
+  if (ast.end !== code.length || ast.type !== "ConditionalExpression")
+    return undefined;
+  const test = code.slice(ast.test.start, ast.test.end);
+  const out: Attr[] = [];
+  const branches = [
+    [ast.consequent, test],
+    [ast.alternate, `!(${test})`],
+  ] as const;
+  for (const [branch, when] of branches) {
+    if (branch.type !== "Literal" || typeof branch.value !== "string")
+      return undefined;
+    // <%= escapes its output: a quote in it would reach the page as &#34;
+    if (t.escaped && /[&<>"']/.test(branch.value)) return undefined;
+    const attrs = staticAttrs(branch.value);
+    if (!attrs) return undefined;
+    for (const a of attrs) out.push({ ...a, when, loc: t.loc });
+  }
+  return out;
+}
+
+/** One attribute with an optional double-, single- or unquoted value. */
+const STATIC_ATTR =
+  /^\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/;
+
+/** `checked title="x"` → attributes without EJS in them, or undefined. */
+function staticAttrs(text: string): Omit<Attr, "loc">[] | undefined {
+  const out: Omit<Attr, "loc">[] = [];
+  let rest = text;
+  while (rest.trim() !== "") {
+    const m = STATIC_ATTR.exec(rest);
+    if (!m) return undefined;
+    const [all, name = "", dq, sq, bare] = m;
+    const value = dq ?? sq ?? bare;
+    out.push({
+      name,
+      value: value === undefined ? null : [{ kind: "text", value }],
+    });
+    rest = rest.slice(all.length);
+  }
+  return out;
 }
 
 /** `<%- include("header", { title }) %>` → an include node. */
