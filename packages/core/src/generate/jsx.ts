@@ -17,6 +17,15 @@ export type IncludeTarget = { name: string; importPath: string };
 type Ctx = { inSvg: boolean; preserve: boolean };
 const ROOT: Ctx = { inSvg: false, preserve: false };
 
+/**
+ * Is the content just outside a list's start/end "layout" (where line-break
+ * whitespace is invisible)? True at an element's edges. For an if branch it
+ * depends on the if's own neighbors; between loop iterations it never is.
+ */
+type Edges = { start: boolean; end: boolean };
+const ELEMENT_EDGES: Edges = { start: true, end: true };
+const LOOP_EDGES: Edges = { start: false, end: false };
+
 const VOID = new Set([
   "area",
   "base",
@@ -52,17 +61,29 @@ export class JsxPrinter {
   body(nodes: readonly Node[]): { statements: string[]; jsx: string } {
     const cleaned = clean(nodes, ROOT);
     const statements = this.hoisted(cleaned);
-    return { statements, jsx: this.single(cleaned, ROOT) ?? "null" };
+    return {
+      statements,
+      jsx: this.single(cleaned, ROOT, ELEMENT_EDGES) ?? "null",
+    };
   }
 
   // ── lists of nodes ───────────────────────────────────────────────────────
 
   /** JSX children for a list of (already cleaned) nodes. */
-  private children(nodes: readonly Node[], ctx: Ctx): string {
-    return nodes.map((n) => this.child(n, ctx)).join("");
+  private children(nodes: readonly Node[], ctx: Ctx, edges: Edges): string {
+    return nodes
+      .map((n, i) => {
+        const prev = nodes[i - 1];
+        const next = nodes[i + 1];
+        return this.child(n, ctx, {
+          start: prev === undefined ? edges.start : isLayout(prev),
+          end: next === undefined ? edges.end : isLayout(next),
+        });
+      })
+      .join("");
   }
 
-  private child(n: Node, ctx: Ctx): string {
+  private child(n: Node, ctx: Ctx, edges: Edges): string {
     switch (n.kind) {
       case "element":
         return this.element(n, ctx);
@@ -73,7 +94,7 @@ export class JsxPrinter {
       case "expr":
         return n.escaped ? `{${n.code}}` : this.rawWrapper(n);
       case "if":
-        return `{${this.ternary(n, ctx)}}`;
+        return `{${this.ternary(n, ctx, edges)}}`;
       case "loop":
         return `{${this.loop(n, ctx)}}`;
       case "include":
@@ -89,17 +110,21 @@ export class JsxPrinter {
    * One expression for a list of nodes: a lone element/ternary/map as-is,
    * anything else in a fragment. `undefined` when there's nothing to render.
    */
-  private single(nodes: readonly Node[], ctx: Ctx): string | undefined {
+  private single(
+    nodes: readonly Node[],
+    ctx: Ctx,
+    edges: Edges,
+  ): string | undefined {
     const visible = nodes.filter((n) => n.kind !== "code");
     const [only] = visible;
     if (only === undefined) return undefined;
     if (visible.length === 1) {
       if (only.kind === "element") return this.element(only, ctx);
-      if (only.kind === "if") return this.ternary(only, ctx);
+      if (only.kind === "if") return this.ternary(only, ctx, edges);
       if (only.kind === "loop") return this.loop(only, ctx);
       if (only.kind === "include") return this.include(only);
     }
-    return `<>${this.children(visible, ctx)}</>`;
+    return `<>${this.children(visible, ctx, edges)}</>`;
   }
 
   /** Code nodes reachable through elements (not through if/loop) in `nodes`. */
@@ -123,10 +148,10 @@ export class JsxPrinter {
   }
 
   /** A branch or loop body as an expression, with hoisted code in an IIFE. */
-  private branch(nodes: readonly Node[], ctx: Ctx): string {
-    const cleaned = clean(nodes, ctx);
+  private branch(nodes: readonly Node[], ctx: Ctx, edges: Edges): string {
+    const cleaned = clean(nodes, ctx, edges);
     const statements = this.hoisted(cleaned);
-    const value = this.single(cleaned, ctx) ?? "null";
+    const value = this.single(cleaned, ctx, edges) ?? "null";
     if (statements.length === 0) return value;
     return `(() => { ${statements.join("\n")}\nreturn ${value}; })()`;
   }
@@ -134,16 +159,16 @@ export class JsxPrinter {
   // ── control flow ─────────────────────────────────────────────────────────
 
   /** `if` → `test ? then : else`. Never `&&`: `0 && …` would print "0". */
-  private ternary(n: NodeOf<"if">, ctx: Ctx): string {
-    const then = this.branch(n.then, ctx);
-    const otherwise = n.else ? this.branch(n.else, ctx) : "null";
+  private ternary(n: NodeOf<"if">, ctx: Ctx, edges: Edges): string {
+    const then = this.branch(n.then, ctx, edges);
+    const otherwise = n.else ? this.branch(n.else, ctx, edges) : "null";
     return `${paren(n.test)} ? ${then} : ${otherwise}`;
   }
 
   /** loop → `list.map((item, index) => …)` with a `key` on the root. */
   private loop(n: NodeOf<"loop">, ctx: Ctx): string {
     const index = n.index ?? freeName("index", n);
-    const cleaned = clean(n.body, ctx);
+    const cleaned = clean(n.body, ctx, LOOP_EDGES);
     const statements = this.hoisted(cleaned);
     const visible = cleaned.filter((c) => c.kind !== "code");
     const [only] = visible;
@@ -155,7 +180,7 @@ export class JsxPrinter {
       value = "null";
     } else {
       this.usesFragment = true;
-      value = `<Fragment key={${index}}>${this.children(visible, ctx)}</Fragment>`;
+      value = `<Fragment key={${index}}>${this.children(visible, ctx, LOOP_EDGES)}</Fragment>`;
     }
     const params = `(${n.item}, ${index})`;
     const body =
@@ -229,7 +254,7 @@ export class JsxPrinter {
 
     if (VOID.has(lower) || visible.length === 0)
       return `<${tag}${spaced(attrs)} />`;
-    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx)}</${tag}>`;
+    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx, ELEMENT_EDGES)}</${tag}>`;
   }
 
   private rawWrapper(n: NodeOf<"expr">): string {
@@ -333,18 +358,23 @@ function includeArgs(args: string): string {
  * Neighbors where line-break whitespace is layout, not content: block
  * elements, and EJS blocks/includes (they usually render whole lines).
  */
-const isLayout = (n: Node | undefined): boolean =>
-  n === undefined ||
-  (n.kind === "element"
+const isLayout = (n: Node): boolean =>
+  n.kind === "element"
     ? BLOCK_ELEMENTS.has(n.tag.toLowerCase())
-    : n.kind !== "text" && n.kind !== "expr");
+    : n.kind !== "text" && n.kind !== "expr";
 
 /**
  * Whitespace the browser wouldn't show is dropped, the rest collapses to one
  * space (ADR-020). Whitespace with a line break next to a layout neighbor
  * (or at the start/end of a child list) is dropped, like JSX itself does.
  */
-function clean(nodes: readonly Node[], ctx: Ctx): Node[] {
+function clean(
+  nodes: readonly Node[],
+  ctx: Ctx,
+  edges: Edges = ELEMENT_EDGES,
+): Node[] {
+  const layout = (m: Node | undefined, edge: boolean): boolean =>
+    m === undefined ? edge : isLayout(m);
   if (ctx.preserve) return [...nodes];
   const out: Node[] = [];
   nodes.forEach((n, i) => {
@@ -352,8 +382,8 @@ function clean(nodes: readonly Node[], ctx: Ctx): Node[] {
       out.push(n);
       return;
     }
-    const dropStart = isLayout(nodes[i - 1]);
-    const dropEnd = isLayout(nodes[i + 1]);
+    const dropStart = layout(nodes[i - 1], edges.start);
+    const dropEnd = layout(nodes[i + 1], edges.end);
     let value = n.value;
     if (/^\s*$/.test(value)) {
       if (!(value.includes("\n") && (dropStart || dropEnd)))
