@@ -27,10 +27,13 @@ export type AttrPart =
  * - `<input disabled>`            → value: null (boolean attribute)
  * - `class="list"`                → value: [text "list"]
  * - `class="btn <%= size %>"`     → value: [text "btn ", expr "size"]
+ * - `<%= on ? "checked" : "" %>`    → name "checked", value: null, when: "on"
  */
 export type Attr = {
   name: string;
   value: AttrPart[] | null;
+  /** JS condition: the attribute is only there when it's truthy. */
+  when?: string;
   loc: Loc;
 };
 

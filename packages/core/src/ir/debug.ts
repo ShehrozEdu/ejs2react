@@ -9,13 +9,14 @@ export function debugPrint(nodes: readonly Node[]): string {
 }
 
 function printAttr(a: Attr): string {
-  if (a.value === null) return ` ${a.name}`;
+  const when = a.when !== undefined ? `?{${a.when}}` : "";
+  if (a.value === null) return ` ${a.name}${when}`;
   const value = a.value
     .map((p) =>
       p.kind === "text" ? p.value : `{${p.escaped ? "=" : "-"} ${p.code}}`,
     )
     .join("");
-  return ` ${a.name}="${value}"`;
+  return ` ${a.name}="${value}"${when}`;
 }
 
 function printNode(n: Node): string {

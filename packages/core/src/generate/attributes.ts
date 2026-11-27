@@ -1,6 +1,7 @@
 // HTML attributes → JSX props.
 //   class → className, for → htmlFor, style="a: b" → style={{ a: "b" }}, …
 
+import { parseExpressionAt } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
@@ -90,15 +91,19 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
   const name = propName(a.name, ctx);
 
   // Boolean attributes: presence means true, whatever the value says.
-  if (BOOLEAN_ATTRIBUTES.has(lower)) return name;
-
-  if (lower === "style" && a.value !== null)
-    return `style=${styleValue(a.value, ctx)}`;
+  if (BOOLEAN_ATTRIBUTES.has(lower))
+    return a.when === undefined ? name : `${name}={${asBoolean(a.when)}}`;
 
   const value = a.value ?? [];
-  const printed = NUMERIC_PROPS.has(name)
-    ? numericValue(value)
-    : printValue(value);
+  let printed =
+    lower === "style" && a.value !== null
+      ? styleValue(a.value, ctx)
+      : NUMERIC_PROPS.has(name)
+        ? numericValue(value)
+        : printValue(value);
+  // Only there when the condition holds: React leaves out `undefined` props.
+  if (a.when !== undefined)
+    printed = `{${a.when} ? ${unbrace(printed)} : undefined}`;
   return JSX_NAME.test(name)
     ? `${name}=${printed}`
     : `{...{ ${JSON.stringify(name)}: ${unbrace(printed)} }}`;
@@ -174,6 +179,49 @@ export function templateLiteral(parts: readonly AttrPart[]): string {
 
 export function escapeTemplate(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${");
+}
+
+const BOOLEAN_OPERATORS = new Set([
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "<",
+  ">",
+  "<=",
+  ">=",
+  "in",
+  "instanceof",
+]);
+
+/**
+ * A condition as a boolean prop value. `a === b` and `!x` already are
+ * booleans; anything else (`user`, `items.length`) gets `Boolean(…)`, so
+ * the prop type-checks whatever the value's type is.
+ */
+function asBoolean(code: string): string {
+  try {
+    const ast = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
+    if (ast.end === code.length && isBooleanExpression(ast)) return code;
+  } catch {
+    // not parseable alone: wrap it
+  }
+  return `Boolean(${code})`;
+}
+
+function isBooleanExpression(n: ReturnType<typeof parseExpressionAt>): boolean {
+  switch (n.type) {
+    case "BinaryExpression":
+      return BOOLEAN_OPERATORS.has(n.operator);
+    case "UnaryExpression":
+      return n.operator === "!";
+    case "Literal":
+      return typeof n.value === "boolean";
+    case "LogicalExpression":
+      return isBooleanExpression(n.left) && isBooleanExpression(n.right);
+    default:
+      return false;
+  }
 }
 
 function unbrace(printed: string): string {

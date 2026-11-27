@@ -90,6 +90,39 @@ describe("parseTemplate: EJS inside HTML", () => {
     );
   });
 
+  it("a ternary that writes a whole attribute becomes a conditional attribute", () => {
+    expect(
+      print('<option value="1" <%= sel ? "selected" : "" %>>x</option>'),
+    ).toBe('<option value="1" selected?{sel}>x</option>');
+    expect(print("<input <%= off ? '' : 'disabled' %>>")).toBe(
+      "<input disabled?{!(off)}></input>",
+    );
+  });
+
+  it("an if inside a tag becomes conditional attributes", () => {
+    expect(
+      print(
+        '<input type="checkbox" <% if (done) { %>checked<% } else { %>title="todo"<% } %>>',
+      ),
+    ).toBe(
+      '<input type="checkbox" checked?{done} title="todo"?{!(done)}></input>',
+    );
+  });
+
+  it("else-if chains inside a tag", () => {
+    expect(
+      print("<b <% if (a) { %>hidden<% } else if (b) { %>inert<% } %>>x</b>"),
+    ).toBe("<b hidden?{a} inert?{!(a) && (b)}>x</b>");
+  });
+
+  it("an if inside an attribute value becomes a ternary", () => {
+    expect(
+      print(
+        '<li class="item <% if (on) { %>on<% } else { %>off<% } %>">x</li>',
+      ),
+    ).toBe('<li class="item {= on ? "on" : "off"}">x</li>');
+  });
+
   it("drops EJS inside HTML comments", () => {
     expect(print("<!-- <%= secret %> -->ok")).toBe("ok");
   });
@@ -129,14 +162,21 @@ describe("parseTemplate: errors", () => {
     expect(errorOf("<b><i>x</b></i>")).toBe("UNBALANCED_HTML");
   });
 
-  it("EJS in an attribute-name position", () => {
-    expect(errorOf('<option value="1" <%= sel ? "selected" : "" %>>')).toBe(
+  it("EJS that writes something other than a fixed attribute", () => {
+    expect(errorOf("<option <%= attrs %>>x</option>")).toBe(
+      "UNSUPPORTED_EJS_POSITION",
+    );
+    expect(errorOf("<<%= tag %>>x")).toBe("UNSUPPORTED_EJS_POSITION");
+  });
+
+  it("an if inside a tag with EJS output in it", () => {
+    expect(errorOf('<a <% if (on) { %>href="<%= url %>"<% } %>>x</a>')).toBe(
       "UNSUPPORTED_EJS_POSITION",
     );
   });
 
-  it("an if inside a tag", () => {
-    expect(errorOf("<option <% if (on) { %>selected<% } %>>x</option>")).toBe(
+  it("a loop inside a tag", () => {
+    expect(errorOf("<div <% for (const a of xs) { %>x<% } %>>y</div>")).toBe(
       "UNSUPPORTED_EJS_POSITION",
     );
   });
