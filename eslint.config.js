@@ -14,6 +14,8 @@ export default defineConfig([
     "**/dist/",
     "**/coverage/",
     "fixtures/**/expected/",
+    // third-party example apps (input data for the scanner), not our source
+    "fixtures/express/**/*.js",
     "**/ejs2react-out/",
     ".tmp-out/",
   ]),
