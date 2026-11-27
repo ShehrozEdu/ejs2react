@@ -28,12 +28,33 @@ export function isDocument(html: string): boolean {
   return /<(!doctype|html|head|body)[\s>]/i.test(html);
 }
 
+export type NormalizeOptions = {
+  /**
+   * Drop attributes of <html>, <head> and <body>. App mode renders pages
+   * without the document shell and reports those attributes separately
+   * (DOCUMENT_ATTRIBUTES), so they aren't a difference to prove.
+   */
+  ignoreShellAttributes?: boolean;
+};
+
 export function normalizeHtml(
   html: string,
   asDocument = isDocument(html),
+  options: NormalizeOptions = {},
 ): NormNode[] {
   const root = asDocument ? parse(html) : parseFragment(html);
-  return cleanChildren(convert(root.childNodes), false);
+  const tree = cleanChildren(convert(root.childNodes), false);
+  return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
+}
+
+const SHELL = new Set(["html", "head", "body"]);
+
+function withoutShellAttributes(nodes: NormNode[]): NormNode[] {
+  return nodes.map((n) =>
+    n.type === "element" && SHELL.has(n.tag)
+      ? { ...n, attrs: [], children: withoutShellAttributes(n.children) }
+      : n,
+  );
 }
 
 /** parse5 tree → NormNode, dropping comments/doctypes, unwrapping raw wrappers. */

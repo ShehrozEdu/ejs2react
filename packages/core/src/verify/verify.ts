@@ -3,7 +3,12 @@
 import type { Issue } from "../issue";
 import type { Dataset } from "../testdata/make";
 import { diffTrees, type DomDiff } from "./diff";
-import { dropInjectedPreloads, isDocument, normalizeHtml } from "./normalize";
+import {
+  dropInjectedPreloads,
+  isDocument,
+  normalizeHtml,
+  type NormalizeOptions,
+} from "./normalize";
 import { renderEjs, type TemplateFiles } from "./render-ejs";
 import { renderReact, type ComponentModules } from "./render-react";
 
@@ -11,6 +16,8 @@ export type VerifyInput = {
   ejs: { entry: string; files: TemplateFiles };
   react: { entry: string; modules: ComponentModules };
   datasets: readonly Dataset[];
+  /** Passed to the normalizer for both sides. */
+  normalize?: NormalizeOptions;
 };
 
 export type DatasetResult =
@@ -56,9 +63,9 @@ export function verify(input: VerifyInput): VerifyReport {
       };
 
     const asDocument = isDocument(old.value) || isDocument(neu.value.html);
-    const ejsTree = normalizeHtml(old.value, asDocument);
+    const ejsTree = normalizeHtml(old.value, asDocument, input.normalize);
     const reactTree = dropInjectedPreloads(
-      normalizeHtml(neu.value.html, asDocument),
+      normalizeHtml(neu.value.html, asDocument, input.normalize),
       ejsTree,
     );
     const diffs = diffTrees(ejsTree, reactTree);

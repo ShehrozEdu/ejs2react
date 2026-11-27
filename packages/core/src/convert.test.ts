@@ -82,6 +82,48 @@ describe("convertTemplate", () => {
     );
   });
 
+  it("root: module paths relative to a folder (app mode: the views root)", async () => {
+    const r = await convertTemplate({
+      entry: "views/users/list.ejs",
+      root: "views",
+      load: loader({
+        "views/users/list.ejs": "<%- include('../nav') %><p><%= n %></p>",
+        "views/nav.ejs": "<nav>x</nav>",
+      }),
+      verify: false,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files.map((f) => f.module)).toEqual(["users/List", "Nav"]);
+    expect(r.value.files[0]?.component.code).toContain(
+      'import Nav from "../Nav";',
+    );
+  });
+
+  it("shell: fragment renders a full document as head + body content", async () => {
+    const r = await convertTemplate({
+      entry: "views/index.ejs",
+      shell: "fragment",
+      load: loader({
+        "views/index.ejs": `<%- include('head') %><main><%= msg %></main>
+<script>console.log(1)</script>
+<%- include('foot') %>`,
+        "views/head.ejs":
+          '<!DOCTYPE html><html lang="en"><head><title><%= title %></title><link rel="stylesheet" href="/s.css"></head><body class="page">',
+        "views/foot.ejs": "</body></html>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const code = r.value.files[0]?.component.code ?? "";
+    expect(code).not.toMatch(/<(html|head|body)\b/);
+    expect(code).toContain("<title>{title}</title>");
+    expect(r.value.warnings.map((w) => w.code).sort()).toEqual([
+      "DOCUMENT_ATTRIBUTES", // <html lang>
+      "DOCUMENT_ATTRIBUTES", // <body class>
+      "LEGACY_SCRIPT",
+    ]);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
   it("reports a missing partial with its location", async () => {
     const r = await convertTemplate({
       entry: "a.ejs",

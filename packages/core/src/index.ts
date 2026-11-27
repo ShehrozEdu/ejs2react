@@ -4,6 +4,7 @@
 export const VERSION = "0.0.0";
 
 export { assertNever } from "./ir/types";
+export { unwrapDocument, type Unwrapped } from "./ir/document";
 export type { Attr, AttrPart, Loc, Node } from "./ir/types";
 export { err, ok } from "./result";
 export type { Result } from "./result";

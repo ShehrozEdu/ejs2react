@@ -10,6 +10,7 @@ import {
 import type { IncludeTarget } from "./generate/jsx";
 import { inferProps } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
+import { unwrapDocument } from "./ir/document";
 import type { Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
@@ -38,12 +39,22 @@ export type ConvertInput = {
   datasets?: readonly Dataset[];
   /** Set to false to skip rendering and diffing. */
   verify?: boolean;
+  /**
+   * Folder that module paths are relative to. Default: the page's folder.
+   * App mode passes the views root, so every page shares one tree.
+   */
+  root?: string;
+  /**
+   * "document" (default) keeps <html>/<head>/<body>. "fragment" unwraps them,
+   * for pages mounted inside an app (see ir/document.ts).
+   */
+  shell?: "document" | "fragment";
 };
 
 export type ConvertedFile = {
   /** The template it came from, e.g. "views/partials/header.ejs". */
   template: string;
-  /** Output module path without extension, relative to the page's folder. */
+  /** Output module path without extension, relative to `root` (default: the page's folder). */
   module: string;
   component: GeneratedComponent;
 };
@@ -70,7 +81,8 @@ export async function convertTemplate(
   input: ConvertInput,
 ): Promise<Result<ConvertResult, Issue>> {
   const entry = normalizePath(input.entry);
-  const root = dirname(entry);
+  const root =
+    input.root !== undefined ? normalizePath(input.root) : dirname(entry);
 
   // 1. Parse the page and every partial it includes. Layout partials (a
   //    header that opens <body>, a footer that closes it) can't stand alone
@@ -125,7 +137,7 @@ export async function convertTemplate(
 
   // 3. Generate one component per template.
   const moduleOf = (template: string): string => {
-    const rel = relativePath(root, template).replace(/\.ejs$/, "");
+    const rel = relativePath(root, template).replace(/\.[^./]+$/, "");
     const dir = dirname(rel);
     return joinPath(dir, componentName(rel));
   };
@@ -147,7 +159,15 @@ export async function convertTemplate(
         importPath: rel.startsWith(".") ? rel : `./${rel}`,
       });
     }
-    const generated = await generateComponent(file.nodes, {
+    let nodes = file.nodes;
+    if (input.shell === "fragment") {
+      const unwrapped = unwrapDocument(nodes);
+      nodes = unwrapped.nodes;
+      warnings.push(
+        ...unwrapped.warnings.map((w) => ({ ...w, file: file.path })),
+      );
+    }
+    const generated = await generateComponent(nodes, {
       name: componentName(file.path),
       props: propsOf(file.path, new Set()),
       resolveInclude: (p) =>
@@ -182,6 +202,7 @@ export async function convertTemplate(
             ),
           },
           datasets,
+          normalize: { ignoreShellAttributes: input.shell === "fragment" },
         });
 
   return ok({ files, warnings, props, datasets, report });

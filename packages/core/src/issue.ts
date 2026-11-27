@@ -25,6 +25,10 @@ export type IssueCode =
   | "INLINE_EVENT_HANDLER"
   /** A scriptlet with no HTML inside was kept as plain code. */
   | "KEPT_CODE"
+  /** App mode: attributes on <html>/<body> can't be rendered by a component. */
+  | "DOCUMENT_ATTRIBUTES"
+  /** App mode: an inline <script> won't run when React renders it in the browser. */
+  | "LEGACY_SCRIPT"
   /** The generated TSX didn't parse (a bug, or an expression we can't handle). */
   | "GENERATE_FAILED"
   // ── verifier ──
