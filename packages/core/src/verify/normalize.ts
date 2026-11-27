@@ -113,12 +113,13 @@ function cleanChildren(
   const out: NormNode[] = [];
   merged.forEach((n, i) => {
     if (n.type === "element") {
+      const children = cleanChildren(
+        n.children,
+        preserve || PRESERVE_WHITESPACE.has(n.tag),
+      );
       out.push({
         ...n,
-        children: cleanChildren(
-          n.children,
-          preserve || PRESERVE_WHITESPACE.has(n.tag),
-        ),
+        children: n.tag === "head" ? orderHead(children) : children,
       });
       return;
     }
@@ -133,4 +134,23 @@ function cleanChildren(
     if (value !== "") out.push({ type: "text", value });
   });
   return out;
+}
+
+/** Rank of each <head> child kind, in the order React 19 emits them. */
+const HEAD_ORDER = ["meta", "title", "base", "link", "style", "script"];
+
+/**
+ * React 19 manages <head> itself: it emits <meta>/<title> before stylesheet
+ * <link>s and scripts, whatever order the JSX used. Head order doesn't change
+ * the page, except stylesheet/script order, which a *stable* sort keeps.
+ */
+function orderHead(children: NormNode[]): NormNode[] {
+  const rank = (n: NormNode): number => {
+    const i = n.type === "element" ? HEAD_ORDER.indexOf(n.tag) : -1;
+    return i < 0 ? HEAD_ORDER.length : i;
+  };
+  return children
+    .map((n, i) => ({ n, i }))
+    .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)
+    .map(({ n }) => n);
 }
