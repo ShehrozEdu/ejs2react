@@ -43,6 +43,15 @@
     "@types/node": "^22.20.5"
   },
   "dependencies": {
-    "commander": "^15.1.0"
+    "@types/react": "^19.3.3",
+    "acorn": "^8.19.0",
+    "commander": "^15.1.0",
+    "ejs": "^7.0.2",
+    "entities": "^9.0.0",
+    "parse5": "^8.1.1",
+    "prettier": "^3.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^6.0.3"
   }
 }

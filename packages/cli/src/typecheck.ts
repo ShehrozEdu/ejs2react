@@ -1,0 +1,72 @@
+// Type-check generated TSX with the TypeScript compiler API (ts.createProgram).
+// A second layer of proof next to the verifier: the code must also compile.
+
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import type { Issue } from "@ejs2react/core";
+import ts from "typescript";
+
+/**
+ * Where @types/react lives (installed with the CLI), so the check works even
+ * when the user's project has no React yet.
+ */
+function findReactTypes(): string | undefined {
+  const require = createRequire(import.meta.url);
+  for (const dir of require.resolve.paths("@types/react") ?? []) {
+    const index = join(dir, "@types", "react", "index.d.ts");
+    if (existsSync(index)) return dirname(index);
+  }
+  return undefined;
+}
+
+/** Type-check .tsx files already written to disk. Returns one issue per error. */
+export function typecheckFiles(paths: readonly string[]): Issue[] {
+  const reactTypes = findReactTypes();
+  if (!reactTypes) {
+    return [
+      {
+        code: "TYPE_ERROR",
+        message: "Skipped the type check: @types/react is not installed.",
+      },
+    ];
+  }
+  const options: ts.CompilerOptions = {
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.ReactJSX,
+    lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
+    types: [],
+    // Absolute paths, so "react" resolves to the CLI's copy of the types.
+    paths: {
+      react: [join(reactTypes, "index.d.ts")],
+      "react/jsx-runtime": [join(reactTypes, "jsx-runtime.d.ts")],
+    },
+  };
+  const program = ts.createProgram(paths, options);
+  const issues: Issue[] = [];
+  for (const d of ts.getPreEmitDiagnostics(program)) {
+    const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+    if (!d.file || d.start === undefined) {
+      issues.push({ code: "TYPE_ERROR", message });
+      continue;
+    }
+    const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
+    issues.push({
+      code: "TYPE_ERROR",
+      message: `TS${d.code}: ${message}`,
+      file: d.file.fileName,
+      loc: {
+        line: line + 1,
+        column: character + 1,
+        start: d.start,
+        end: d.start + (d.length ?? 0),
+      },
+    });
+  }
+  return issues;
+}
