@@ -1,0 +1,79 @@
+// The verify stage: same data in, old EJS vs new React out, DOM diff.
+
+import type { Issue } from "../issue";
+import type { Dataset } from "../testdata/make";
+import { diffTrees, type DomDiff } from "./diff";
+import { isDocument, normalizeHtml } from "./normalize";
+import { renderEjs, type TemplateFiles } from "./render-ejs";
+import { renderReact, type ComponentModules } from "./render-react";
+
+export type VerifyInput = {
+  ejs: { entry: string; files: TemplateFiles };
+  react: { entry: string; modules: ComponentModules };
+  datasets: readonly Dataset[];
+};
+
+export type DatasetResult =
+  /** Both rendered and the normalized DOMs are equal. */
+  | {
+      name: string;
+      status: "equal";
+      ejsHtml: string;
+      reactHtml: string;
+      reactWarnings: string[];
+    }
+  /** Both rendered, but they differ. */
+  | {
+      name: string;
+      status: "different";
+      diffs: DomDiff[];
+      ejsHtml: string;
+      reactHtml: string;
+      reactWarnings: string[];
+    }
+  /** The new component threw (the old one rendered fine). */
+  | { name: string; status: "react-failed"; issue: Issue; ejsHtml: string }
+  /** The old template itself threw with this data: nothing to compare. */
+  | { name: string; status: "skipped"; issue: Issue };
+
+export type VerifyReport = {
+  /** True when at least one dataset was compared and none failed. */
+  verified: boolean;
+  results: DatasetResult[];
+};
+
+export function verify(input: VerifyInput): VerifyReport {
+  const results = input.datasets.map((d): DatasetResult => {
+    const old = renderEjs(input.ejs.entry, input.ejs.files, d.data);
+    if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
+    const neu = renderReact(input.react.entry, input.react.modules, d.data);
+    if (!neu.ok)
+      return {
+        name: d.name,
+        status: "react-failed",
+        issue: neu.error,
+        ejsHtml: old.value,
+      };
+
+    const asDocument = isDocument(old.value) || isDocument(neu.value.html);
+    const diffs = diffTrees(
+      normalizeHtml(old.value, asDocument),
+      normalizeHtml(neu.value.html, asDocument),
+    );
+    const common = {
+      name: d.name,
+      ejsHtml: old.value,
+      reactHtml: neu.value.html,
+      reactWarnings: neu.value.warnings,
+    };
+    return diffs.length === 0
+      ? { ...common, status: "equal" }
+      : { ...common, status: "different", diffs };
+  });
+  const compared = results.filter((r) => r.status !== "skipped");
+  return {
+    verified:
+      compared.length > 0 && compared.every((r) => r.status === "equal"),
+    results,
+  };
+}

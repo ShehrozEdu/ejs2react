@@ -237,14 +237,14 @@ Each task ends with a passing test (or a green check) and a commit.
 
 **Verifier**
 
-- [ ] 1.24 Render the old template with `ejs.render` (custom include resolver, browser-safe)
-- [ ] 1.25 Render the new component: transpile the TSX in memory → `renderToStaticMarkup`
-- [ ] 1.26 Normalizer: whitespace, attribute order, entities, boolean attrs, self-closing
-- [ ] 1.27 parse5 DOM diff node by node, with readable diff output
+- [x] 1.24 Render the old template with `ejs.render` (custom include resolver, browser-safe)
+- [x] 1.25 Render the new component: transpile the TSX in memory → `renderToStaticMarkup`
+- [x] 1.26 Normalizer: whitespace, attribute order, entities, boolean attrs, self-closing
+- [x] 1.27 parse5 DOM diff node by node, with readable diff output
 
 **Test-data maker**
 
-- [ ] 1.28 Generate inputs from `Inferred` that hit every branch (empty/non-empty, null, `<&'"`)
+- [x] 1.28 Generate inputs from `Inferred` that hit every branch (empty/non-empty, null, `<&'"`)
 
 **CLI**
 

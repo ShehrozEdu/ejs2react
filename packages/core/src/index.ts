@@ -33,3 +33,16 @@ export type {
   ReactVersion,
 } from "./generate/component";
 export type { IncludeTarget } from "./generate/jsx";
+export { verify } from "./verify/verify";
+export type { DatasetResult, VerifyInput, VerifyReport } from "./verify/verify";
+export { renderEjs } from "./verify/render-ejs";
+export type { TemplateFiles } from "./verify/render-ejs";
+export { renderReact } from "./verify/render-react";
+export type { ComponentModules, ReactRender } from "./verify/render-react";
+export { normalizeHtml } from "./verify/normalize";
+export type { NormNode } from "./verify/normalize";
+export { diffTrees, formatDiff } from "./verify/diff";
+export type { DomDiff } from "./verify/diff";
+export { makeDatasets, TRICKY_STRING } from "./testdata/make";
+export type { Dataset } from "./testdata/make";
+export { dirname, joinPath, normalizePath, resolveIncludePath } from "./paths";
