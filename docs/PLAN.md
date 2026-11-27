@@ -271,8 +271,8 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] 3.6 Vite proxy + Express serving the build
 - [ ] 3.7 Config: zod schema, `defineConfig()`, layering defaults → file → flags
 - [ ] 3.8 `init` wizard (questions 1–3) with @clack/prompts
-- [ ] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build` (done by hand on route-separation 2026-11-28; not automated yet)
-- [ ] 3.10 Playwright route comparison (DOM + screenshot)
+- [x] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build` (`ejs2react check`, `convert --check`)
+- [x] 3.10 Playwright route comparison (DOM + screenshot): old and new app side by side, GET routes + links crawled (ADR-027)
 - [x] 3.11 `MIGRATION_REPORT.html` (routes, pages with per-dataset results, server changes, scanner notes)
 - [x] 3.12 Zip (own small writer instead of archiver, ADR-026; excludes `.env`, `.git`, `node_modules`)
 - **Gate:** one real open-source Express + EJS app migrates and runs, and its report shows which routes passed.

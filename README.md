@@ -4,7 +4,7 @@
 
 > Migrate Express + EJS apps to React, and **prove** the converted pages render the same.
 
-**Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Level 2 (`convert`, a whole app → React + Express API) works on the Express example apps; the browser-level comparison is still to come. Not published to npm yet. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
+**Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Level 2 (`convert`, a whole app → React + Express API) works on the Express example apps, checked page by page in a real browser. Not published to npm yet. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## The idea
 
@@ -54,7 +54,9 @@ node packages/cli/dist/cli.js convert path/to/express-app --out converted   # or
 cd converted && npm install && npm run dev
 ```
 
-`convert` finds the Express app, converts and verifies every view, and writes a React + Express project with `MIGRATION_REPORT.html`. Your server code is copied unchanged plus one line: a middleware that answers `/api/<path>` with the data your route would have rendered (only the fields the template reads) and serves the React build. The React app asks `/api` for each URL and renders the converted page, so routes, sessions, middleware and error handlers keep working (ADR-025). Five Express example apps convert with every page verified.
+`convert` finds the Express app, converts and verifies every view, and writes a React + Express project with `MIGRATION_REPORT.html`. Your server code is copied unchanged plus one line: a middleware that answers `/api/<path>` with the data your route would have rendered (only the fields the template reads) and serves the React build. The React app asks `/api` for each URL and renders the converted page, so routes, sessions, middleware and error handlers keep working (ADR-025).
+
+Add `--check` (or run `ejs2react check` in the new folder) to install, type-check and build it, then run the old and the new app side by side and compare every page in Chrome or Edge: content, title, stylesheets, redirects and a pixel-exact screenshot (ADR-027). Five Express example apps pass, 19 pages in all.
 
 ### Playground
 
@@ -84,7 +86,7 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`), and so does `<%= a && b %>` when `a` is false. The verifier catches it when the data contains them.
 - Inline `onclick="…"` handlers are dropped with a warning. Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
-- App mode (`convert`) is new: verification is server-rendered, which can miss browser-only differences (one was found by hand: React ignores `defaultValue` on submit buttons in the browser). A browser comparison with Playwright is planned. Helper functions from `app.locals` aren't moved to the browser yet; the report lists them.
+- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted. Helper functions from `app.locals` aren't moved to the browser yet; the report lists them.
 
 ## Docs
 

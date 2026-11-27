@@ -53,6 +53,11 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Labeled tuple parameters**: `Iterable<[path: string, data: Uint8Array]>` (`cli/src/app/zip.ts`)
 - **`Buffer` / `Uint8Array` and binary formats**: writing zip headers with `writeUInt32LE` (`cli/src/app/zip.ts`)
 - **Typing an untyped JS library in tests**: a small local `App`/`Res` type and `require(...) as () => App` (`cli/src/app/server-runtime.test.ts`)
+- **`import type` + dynamic `import()`**: types from playwright-core at compile time, the module loaded only when `check` runs (`cli/src/app/browser-check.ts`)
+- **`satisfies`**: `json({...} satisfies CheckConfig)` checks an object literal against a type without changing its type (`cli/src/app/generate.ts`)
+- **`NodeJS.ProcessEnv` and `delete` on an index signature**: building a child process's environment (`cli/src/app/browser-check.ts`)
+- **Injecting a dependency for tests**: `buildApp(dir, steps, onDone, run = runCommand)`, a fake `run` in the test (`cli/src/app/build.ts`)
+- **Promises around callback APIs**: `new Promise` around `spawn` and `server.listen`; `once(child, "exit")` from `node:events` (`cli/src/app/build.ts`, `browser-check.ts`)
 
 ---
 
@@ -66,6 +71,15 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-28: 3.9 build step + 3.10 browser check
+
+- **What:** `ejs2react check [dir]` (and `convert --check`): `npm install` (if needed), `npm run typecheck`, `npm run build`, then the converted server runs twice: `EJS2REACT_MODE=original` (the middleware steps aside: the old EJS app) and normal (the React build). A preload script (`runtime/check/listen.cjs`) moves the app's own `listen()` to a free port. Chrome/Edge via playwright-core (no browser download) visits the GET routes without parameters plus every link found on the old pages (max 30), same order on both sides, and compares content (same normalizer as verify; `<title>`/`<link>`/`<script>` left out of the content), title, stylesheets, URL after redirects, and a full-page screenshot. Report + screenshots of differing pages in `ejs2react-check/` (ADR-027).
+- **Verified by running it:** all five example apps (route-separation 7 pages, auth 4, error-pages 4, view-locals 3, ejs 1): every page the same, pixel for pixel. Re-introducing the submit-button bug: caught on both edit pages, by the DOM (`value "Save" became (absent)`) and the screenshot (281 pixels).
+- **Found on the way:** with an identical DOM, two pages differed by ~40 pixels: React renders `Email: {email}` as two text nodes and Chrome places some glyphs a sub-pixel apart. Fixed by `document.body.normalize()` before the screenshot. A first tolerance of 0.1% hid the "Save"/"Submit" difference (0.03%), so the tolerance is now 0 pixels. Also: `dropTags` must run before whitespace cleaning (a test caught "a b" becoming "ab").
+- **Tests:** 216 (+13), `npm run check` green. One test drives a real browser (skipped, with the reason, when no Chrome/Edge is installed).
+- **TS concepts learned:** `import type` + dynamic `import()`, `satisfies`, `NodeJS.ProcessEnv`, dependency injection for tests, promises around callback APIs.
+- **Next task:** 3.7 config file (`ejs2react.config.ts`, zod) + 3.8 `init` (questions 1–3 only). Then 3.0 React 18 emitter, 3.3 `app.locals` helpers.
 
 ### 2026-11-28: Phase 3, whole-app `convert` (first working version)
 
