@@ -28,6 +28,21 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Optional properties**: `else?: Node[]`, `index?: string` (`packages/core/src/ir/types.ts`)
 - **`@ts-expect-error`**: a test that a line _must_ be a type error (`packages/core/src/ir/types.test.ts`)
 - **`in` narrowing on `unknown`**: `"kind" in raw` lets you read `raw.kind` without a cast (`packages/core/src/ir/types.ts`)
+- **Generics**: `Result<T, E>`, `ok<T>(value: T)` (`packages/core/src/result.ts`)
+- **`never` as the empty type**: `ok()` returns `Result<T, never>`, so it fits any error type (`packages/core/src/result.ts`)
+- **Boolean discriminants**: `Result` narrows on `ok: true | false` (`packages/core/src/result.ts`)
+- **Mapped types + `Extract`**: `Visitor<R> = { [K in NodeKind]: (node: NodeOf<K>) => R }` (`packages/core/src/ir/walk.ts`)
+- **Correlated unions**: why `visitor[node.kind](node)` needs one cast (`packages/core/src/ir/walk.ts`)
+- **Type predicates**: `isStatement(n): n is Statement`, `isAstNode(v): v is AnyNode` (`parsers/ejs/blocks.ts`, `infer/infer.ts`)
+- **Inferred type predicates (TS 5.5+)**: `parts.every((p) => p.kind === "text")` narrows `parts` (`generate/attributes.ts`)
+- **`declare module` / ambient declarations**: types for EJS 7, and `console` without the DOM lib (`packages/core/src/vendor/`)
+- **Parameter properties**: `constructor(private readonly locate: Locator)` (`parsers/html/build.ts`)
+- **`Readonly`, `ReadonlySet`, `ReadonlyMap`, `readonly T[]`**: inputs functions promise not to change (everywhere)
+- **Labeled tuples**: `[name: string, value: string][]` (`verify/normalize.ts`)
+- **`as const` tuples**: `(["full", "empty", "single"] as const).map(...)` (`testdata/make.ts`)
+- **`Record<K, V>` as an exhaustive table**: `EMITTERS: Record<ReactVersion, Emitter>` (`generate/component.ts`)
+- **Function type aliases**: `type Emitter = (parts: ComponentParts) => string`, `LoadTemplate` (`generate/component.ts`, `convert.ts`)
+- **The TypeScript compiler API**: `ts.transpileModule` (verifier, browser) and `ts.createProgram` (CLI type check)
 
 ---
 
@@ -41,6 +56,17 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-27: v1 built (Phase 1 complete, playground working), explain-later mode
+
+- **Mode change:** the developer asked to build everything first and learn it afterwards (ADR-018, CLAUDE.md updated).
+- **Done (one commit per task):** 1.2 `Result`/`Issue` · 1.3 typed visitor · 1.4–1.6 EJS tokenizer (differential-tested against real EJS) · 1.7–1.10 block structure with marker chunks + acorn (ADR-019) · 1.11–1.14 HTML across chunks, dynamic attributes, includes · 1.21–1.23 props inference + `ts.createProgram` type check · 1.15–1.20 TSX generator (ADR-020) · 1.24–1.28 verifier (EJS + React render, parse5 normalizer, LCS DOM diff) and test-data maker · `convertTemplate` (page + partials) · 1.29 `ejs2react file` · 1.30 fixtures · layout-partial splicing (ADR-021) · React 19 `<head>` order (ADR-022) · 2.1–2.3 playground.
+- **Phase 1 gate: passed.** 15 pages from the official Express examples (MIT) plus 7 of our own fixtures convert, type-check and verify; `own/broken-branch` fails with `UNBALANCED_HTML` on purpose. 154 tests, `npm run check` green on Windows / Node 22.14.
+- **Verified by running it, not just tests:** the built CLI on every fixture; the built playground loaded in headless Edge, converting and verifying in the browser.
+- **Bugs found by real files:** EJS's includer never gets the parent path (fixed by rewriting include paths); `with(locals)` throws on absent keys (optional test data is now `undefined`); loop-body whitespace between inline links; React 19 reorders `<head>`; empty props type broke prop spreading; header/footer layout partials (now spliced in).
+- **Not verified yet:** CI on Linux with all of this (push needed). Not done on purpose: 0.7 npm publish and 2.4 Vercel deploy (outward-facing, the developer's call).
+- **Open questions:** EJS that writes a whole attribute (`<option <%= sel ? 'selected' : '' %>>`) is still an error; worth supporting with a spread? Layout partials could become a `<Layout>` component instead of being spliced. `npm audit` still reports the dev-only minimatch issue from ADR-015.
+- **Next task: the walkthrough.** One module per session, in pipeline order: (1) `ir/` + `result.ts`, (2) `parsers/ejs/tokenize.ts`, (3) `parsers/ejs/blocks.ts`, (4) `parsers/html/build.ts` + `parsers/include.ts`, (5) `infer/`, (6) `generate/`, (7) `verify/` + `testdata/`, (8) `convert.ts` + CLI, (9) playground. Each: concept with a tiny example → key lines → 1–2 questions.
 
 ### 2026-11-16: 1.1 IR types
 

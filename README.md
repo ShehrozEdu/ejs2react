@@ -4,31 +4,72 @@
 
 > Migrate Express + EJS apps to React, and **prove** the converted pages render the same.
 
-**Status: early development. Nothing works yet.** Follow progress in [docs/PROGRESS.md](docs/PROGRESS.md).
+**Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Not published to npm yet. Whole-app mode (`convert`) is the next major version. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## The idea
 
 Tools that turn HTML into JSX only fix syntax. They don't understand EJS logic (`<% if %>`, loops, includes), and they can't tell you whether the result is correct.
 
-ejs2react converts each EJS template into a typed React component. It then **verifies** the result: it renders the old template and the new component with the same test data, normalizes both HTML outputs and diffs the DOM trees.
+ejs2react converts each EJS template into a typed React component. Then it **verifies** the result: it renders the old template (with the real EJS engine) and the new component (with `react-dom/server`) using the same data, normalizes both HTML outputs, and diffs the DOM trees.
 
-_AI rewrites it, the tool proves it._
+_AI rewrites it, the tool proves it._ (v1 converts with rules only; the AI fixer comes later.)
 
-## Planned usage
+## Usage
 
 ```bash
-npx ejs2react file views/page.ejs --data sample.json   # one template
-npx ejs2react init                                     # scan an app, choose options
-npx ejs2react convert --out app.zip                    # whole app → runnable React + Express zip
-npx ejs2react verify ./converted-app                   # re-run the checks
+# from a clone of this repo, until it's on npm:
+npm install && npm run build
+cd fixtures/express/route-separation
+node ../../../packages/cli/dist/cli.js file views/users/index.ejs
 ```
+
+Real output (the page uses `header`/`footer` layout partials from the Express examples):
+
+```text
+✔ views/users/index.ejs → ejs2react-out\Index.tsx
+
+✔ Type check passed (tsc, strict).
+
+Verification (generated test data):
+  ✔ full: same DOM
+  ✔ empty: same DOM
+  ✔ single: same DOM
+
+✔ Verified: the React output matches the EJS output for every dataset that rendered.
+```
+
+| Option              | Meaning                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------- |
+| `-d, --data <json>` | Your own sample data: a JSON object, or an array of objects. Default: generated data. |
+| `-o, --out <dir>`   | Where to write the `.tsx` files (default `ejs2react-out`).                            |
+| `--no-verify`       | Only convert.                                                                         |
+| `--no-typecheck`    | Skip type-checking the output.                                                        |
+
+Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
+
+### Playground
+
+`npm run dev -w @ejs2react/playground` opens a page where you paste EJS and see the TSX, the proof and both HTML outputs side by side. Everything (parser, generator, EJS, TypeScript, React) runs in the browser.
+
+## What it handles
+
+- `<%= %>`, `<%- %>`, `<% %>`, comments, `<%%` literals, `-%>` / `<%_ _%>` trimming (tested against real EJS output)
+- `if / else if / else`, `for…of`, `for…in`, `.forEach` / `.map`, counted `for (let i…)` loops → ternaries and `.map` with keys
+- EJS inside attribute values, boolean attributes, `class`/`for`/`style`/`tabindex`… mapping, form fields as `defaultValue`
+- `include()` (and the old `<% include x %>`): balanced partials become components; header/footer _layout_ partials are spliced into the page
+- Props types inferred from how the template uses its data; generated code type-checks under `strict`
+- Test data that hits each branch: full, empty, single, with `& < > ' "` in strings
+
+The fixtures include 15 pages from the official Express examples (MIT). All of them convert, type-check and verify (see [fixtures/SOURCES.md](fixtures/SOURCES.md)).
 
 ## Honest limits
 
-- This is proof by testing, not mathematical proof: the pages are shown to match for the tested inputs.
-- The verifier proves the view. Server code that gets moved is listed as "moved, please review".
-- Some EJS can't become JSX, such as an element opened inside one `if` and closed in another. The tool flags these cases and never guesses.
-- Routes built at runtime can't be resolved statically, so they are flagged.
+- This is proof by testing, not mathematical proof: the pages match for the tested inputs.
+- Some EJS can't become JSX, such as an element opened inside one `if` and closed after it, or EJS that writes a whole attribute (`<option <%= sel ? 'selected' : '' %>>`). The tool reports these with file and line and never guesses.
+- `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`). The verifier catches it when the data contains them.
+- Inline `onclick="…"` handlers are dropped with a warning. Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
+- Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
+- Planned for v2: the whole-app `convert` (routes → JSON API, zip, Playwright checks). Server code that gets moved will be listed as "moved, please review".
 
 ## Docs
 
