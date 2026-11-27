@@ -51,6 +51,10 @@ Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
 
 `npm run dev -w @ejs2react/playground` opens a page where you paste EJS and see the TSX, the proof and both HTML outputs side by side. Everything (parser, generator, EJS, TypeScript, React) runs in the browser.
 
+![The playground: an EJS form on the left, verified on the right](docs/playground.png)
+
+A link like `…/#form` opens one of the examples directly.
+
 ## What it handles
 
 - `<%= %>`, `<%- %>`, `<% %>`, comments, `<%%` literals, `-%>` / `<%_ _%>` trimming (tested against real EJS output)
