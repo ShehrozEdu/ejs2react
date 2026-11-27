@@ -51,3 +51,10 @@ jobs:
 
       - name: Smoke-test the built CLI
         run: node packages/cli/dist/cli.js --version
+
+      - name: Smoke-test `ejs2react file` on an open-source fixture
+        working-directory: fixtures/express/route-separation
+        run: node ../../../packages/cli/dist/cli.js file views/users/index.ejs --out ${{ runner.temp }}/out
+
+      - name: Build the playground (proves core bundles for the browser)
+        run: npm run build -w @ejs2react/playground

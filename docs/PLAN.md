@@ -254,9 +254,9 @@ Each task ends with a passing test (or a green check) and a commit.
 
 ### Phase 2: playground
 
-- [ ] 2.1 Vite + React app in `apps/playground` importing `core`
-- [ ] 2.2 Editor (EJS + sample JSON) → TSX output pane
-- [ ] 2.3 Live HTML diff view
+- [x] 2.1 Vite + React app in `apps/playground` importing `core`
+- [x] 2.2 Editor (EJS + sample JSON) → TSX output pane
+- [x] 2.3 Live HTML diff view
 - [ ] 2.4 Deploy to Vercel; demo link + GIF in the README
 - **Gate:** a public demo link in the README, plus a GIF.
 
