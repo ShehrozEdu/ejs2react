@@ -222,18 +222,18 @@ Each task ends with a passing test (or a green check) and a commit.
 
 **Generator**
 
-- [ ] 1.15 IR → JSX string printer: elements, text escaping, `{expr}`
-- [ ] 1.16 Attribute mapping: `className`, `htmlFor`, event names, boolean attrs, style string → object
-- [ ] 1.17 `if` → ternary (never `&&`); `loop` → `.map` with `key`
-- [ ] 1.18 Raw `<%- %>` → `dangerouslySetInnerHTML` (v1 default) + flag
-- [ ] 1.19 Component wrapper, imports for includes, Prettier formatting
-- [ ] 1.20 `Record<ReactVersion, Emitter>` strategy type (React 19 emitter only; 18 comes in Phase 3, see ADR-008)
+- [x] 1.15 IR → JSX string printer: elements, text escaping, `{expr}`
+- [x] 1.16 Attribute mapping: `className`, `htmlFor`, event names, boolean attrs, style string → object
+- [x] 1.17 `if` → ternary (never `&&`); `loop` → `.map` with `key`
+- [x] 1.18 Raw `<%- %>` → `dangerouslySetInnerHTML` (v1 default) + flag
+- [x] 1.19 Component wrapper, imports for includes, Prettier formatting
+- [x] 1.20 `Record<ReactVersion, Emitter>` strategy type (React 19 emitter only; 18 comes in Phase 3, see ADR-008)
 
 **Type inference**
 
 - [x] 1.21 `Inferred` type as data; infer from member access, loops, comparisons
 - [x] 1.22 Merge rules (optional, unions, arrays of objects)
-- [ ] 1.23 Print `type Props`; type-check generated TSX with `ts.createProgram` (cli side)
+- [ ] 1.23 ✅ Print `type Props` (done); type-check generated TSX with `ts.createProgram` (cli side)
 
 **Verifier**
 

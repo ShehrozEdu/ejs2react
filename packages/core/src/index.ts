@@ -20,3 +20,16 @@ export {
   printType,
 } from "./infer/types";
 export type { Field, Inferred, Shape } from "./infer/types";
+export {
+  componentName,
+  EMITTERS,
+  generateComponent,
+} from "./generate/component";
+export type {
+  ComponentParts,
+  Emitter,
+  GeneratedComponent,
+  GenerateOptions,
+  ReactVersion,
+} from "./generate/component";
+export type { IncludeTarget } from "./generate/jsx";

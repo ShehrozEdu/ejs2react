@@ -1,0 +1,245 @@
+// HTML attributes → JSX props.
+//   class → className, for → htmlFor, style="a: b" → style={{ a: "b" }}, …
+
+import { decodeHTMLAttribute } from "entities";
+import type { Attr, AttrPart } from "../ir/types";
+import type { Issue } from "../issue";
+import { BOOLEAN_ATTRIBUTES } from "../html/elements";
+
+/** HTML names whose React prop name differs (lowercase HTML → React). */
+const RENAMED: Readonly<Record<string, string>> = {
+  class: "className",
+  for: "htmlFor",
+  "accept-charset": "acceptCharset",
+  accesskey: "accessKey",
+  allowfullscreen: "allowFullScreen",
+  autocapitalize: "autoCapitalize",
+  autocomplete: "autoComplete",
+  autofocus: "autoFocus",
+  autoplay: "autoPlay",
+  cellpadding: "cellPadding",
+  cellspacing: "cellSpacing",
+  charset: "charSet",
+  colspan: "colSpan",
+  contenteditable: "contentEditable",
+  crossorigin: "crossOrigin",
+  datetime: "dateTime",
+  enctype: "encType",
+  enterkeyhint: "enterKeyHint",
+  formaction: "formAction",
+  formenctype: "formEncType",
+  formmethod: "formMethod",
+  formnovalidate: "formNoValidate",
+  formtarget: "formTarget",
+  frameborder: "frameBorder",
+  "http-equiv": "httpEquiv",
+  inputmode: "inputMode",
+  itemprop: "itemProp",
+  itemscope: "itemScope",
+  itemtype: "itemType",
+  marginheight: "marginHeight",
+  marginwidth: "marginWidth",
+  maxlength: "maxLength",
+  minlength: "minLength",
+  nomodule: "noModule",
+  novalidate: "noValidate",
+  playsinline: "playsInline",
+  readonly: "readOnly",
+  referrerpolicy: "referrerPolicy",
+  rowspan: "rowSpan",
+  spellcheck: "spellCheck",
+  srcdoc: "srcDoc",
+  srclang: "srcLang",
+  srcset: "srcSet",
+  tabindex: "tabIndex",
+  usemap: "useMap",
+  "xlink:href": "xlinkHref",
+  "xml:lang": "xmlLang",
+  "xml:space": "xmlSpace",
+};
+
+/** Form fields: React wants `defaultValue` / `defaultChecked` for initial values. */
+const UNCONTROLLED: Readonly<Record<string, Readonly<Record<string, string>>>> =
+  {
+    input: { value: "defaultValue", checked: "defaultChecked" },
+    select: { value: "defaultValue" },
+  };
+
+const JSX_NAME = /^[A-Za-z_][\w.-]*(:[\w.-]+)?$/;
+
+export type AttrContext = {
+  tag: string;
+  inSvg: boolean;
+  warn: (issue: Issue) => void;
+  needHelper: (name: "styleToObject") => void;
+};
+
+/** One HTML attribute → JSX attribute source (or "" when dropped). */
+export function printAttribute(a: Attr, ctx: AttrContext): string {
+  const lower = a.name.toLowerCase();
+
+  if (/^on[a-z]+$/.test(lower)) {
+    ctx.warn({
+      code: "INLINE_EVENT_HANDLER",
+      message: `Dropped the inline handler ${a.name}="${a.value ? partsText(a.value) : ""}". React needs a function; wire it up in a useEffect or an onClick prop.`,
+      loc: a.loc,
+    });
+    return "";
+  }
+
+  const name = propName(a.name, ctx);
+
+  // Boolean attributes: presence means true, whatever the value says.
+  if (BOOLEAN_ATTRIBUTES.has(lower)) return name;
+
+  if (lower === "style" && a.value !== null)
+    return `style=${styleValue(a.value, ctx)}`;
+
+  const value = a.value ?? [];
+  const printed = NUMERIC_PROPS.has(name)
+    ? numericValue(value)
+    : printValue(value);
+  return JSX_NAME.test(name)
+    ? `${name}=${printed}`
+    : `{...{ ${JSON.stringify(name)}: ${unbrace(printed)} }}`;
+}
+
+function propName(name: string, ctx: AttrContext): string {
+  const lower = name.toLowerCase();
+  const uncontrolled = UNCONTROLLED[ctx.tag]?.[lower];
+  if (uncontrolled) return uncontrolled;
+  const renamed = RENAMED[lower];
+  if (renamed) return renamed;
+  if (lower.startsWith("data-") || lower.startsWith("aria-")) return lower;
+  // SVG presentation attributes: stroke-width → strokeWidth
+  if (ctx.inSvg && name.includes("-"))
+    return name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+  return ctx.inSvg ? name : lower;
+}
+
+/** React types these props as numbers, so `tabindex="1"` must become `{1}`. */
+const NUMERIC_PROPS = new Set([
+  "tabIndex",
+  "colSpan",
+  "rowSpan",
+  "maxLength",
+  "minLength",
+  "size",
+  "cols",
+  "rows",
+  "span",
+  "start",
+  "high",
+  "low",
+  "optimum",
+]);
+
+function numericValue(parts: readonly AttrPart[]): string {
+  const [only] = parts;
+  if (
+    parts.length === 1 &&
+    only?.kind === "text" &&
+    /^-?\d+(\.\d+)?$/.test(only.value.trim())
+  ) {
+    return `{${only.value.trim()}}`;
+  }
+  if (parts.length === 1 && only?.kind === "expr")
+    return `{Number(${only.code})}`;
+  return printValue(parts);
+}
+
+/** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
+function printValue(parts: readonly AttrPart[]): string {
+  const [only] = parts;
+  if (parts.length === 0) return '""';
+  if (parts.length === 1 && only?.kind === "text") {
+    // JSX attribute strings decode entities but can't hold a raw `"`.
+    return `"${only.value.replace(/"/g, "&quot;")}"`;
+  }
+  if (parts.length === 1 && only?.kind === "expr") return `{${only.code}}`;
+  return `{${templateLiteral(parts)}}`;
+}
+
+/** Parts → a JS template literal: [text "btn ", expr size] → `btn ${size}` */
+export function templateLiteral(parts: readonly AttrPart[]): string {
+  const body = parts
+    .map((p) =>
+      p.kind === "text"
+        ? escapeTemplate(decodeHTMLAttribute(p.value))
+        : `\${${p.code}}`,
+    )
+    .join("");
+  return `\`${body}\``;
+}
+
+export function escapeTemplate(s: string): string {
+  return s.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${");
+}
+
+function unbrace(printed: string): string {
+  return printed.startsWith("{") ? printed.slice(1, -1) : printed;
+}
+
+function partsText(parts: readonly AttrPart[]): string {
+  return parts
+    .map((p) => (p.kind === "text" ? p.value : `<%= ${p.code} %>`))
+    .join("");
+}
+
+// ── style ──────────────────────────────────────────────────────────────────
+
+function styleValue(parts: readonly AttrPart[], ctx: AttrContext): string {
+  if (parts.every((p) => p.kind === "text")) {
+    const css = decodeHTMLAttribute(
+      parts.map((p) => p.value).join(""), // `every` narrowed parts to text parts
+    );
+    const entries = Object.entries(styleToObject(css)).map(
+      ([k, v]) =>
+        `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${JSON.stringify(v)}`,
+    );
+    return `{{ ${entries.join(", ")} }}`;
+  }
+  ctx.needHelper("styleToObject");
+  return `{styleToObject(${templateLiteral(parts)})}`;
+}
+
+/**
+ * `"font-size: 12px; color: red"` → `{ fontSize: "12px", color: "red" }`.
+ * The same code is emitted into generated files that need it at runtime
+ * (see STYLE_TO_OBJECT_SOURCE), so keep them in sync.
+ */
+export function styleToObject(css: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const decl of css.split(";")) {
+    const i = decl.indexOf(":");
+    if (i < 0) continue;
+    const prop = decl.slice(0, i).trim();
+    const value = decl.slice(i + 1).trim();
+    if (prop === "" || value === "") continue;
+    const key = prop.startsWith("--")
+      ? prop
+      : prop
+          .toLowerCase()
+          .replace(/^-ms-/, "ms-")
+          .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+    out[key] = value;
+  }
+  return out;
+}
+
+export const STYLE_TO_OBJECT_SOURCE = `/** Turns a CSS string into a React style object (added by ejs2react). */
+function styleToObject(css: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const decl of css.split(";")) {
+    const i = decl.indexOf(":");
+    if (i < 0) continue;
+    const prop = decl.slice(0, i).trim();
+    const value = decl.slice(i + 1).trim();
+    if (prop === "" || value === "") continue;
+    const key = prop.startsWith("--")
+      ? prop
+      : prop.toLowerCase().replace(/^-ms-/, "ms-").replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+    out[key] = value;
+  }
+  return out;
+}`;

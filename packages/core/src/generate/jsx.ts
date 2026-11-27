@@ -1,0 +1,407 @@
+// IR → JSX source (a string printer, ADR-006). Prettier formats it afterwards,
+// so this file only has to be *correct*, not pretty.
+
+import { parseExpressionAt } from "acorn";
+import { decodeHTML } from "entities";
+import { assertNever, type AttrPart, type Node } from "../ir/types";
+import type { NodeOf } from "../ir/walk";
+import type { Issue } from "../issue";
+import { BLOCK_ELEMENTS, PRESERVE_WHITESPACE } from "../html/elements";
+import { escapeTemplate, printAttribute, templateLiteral } from "./attributes";
+
+export type Helper = "styleToObject" | "escapeHtml";
+
+/** Where an included partial lives as a component. */
+export type IncludeTarget = { name: string; importPath: string };
+
+type Ctx = { inSvg: boolean; preserve: boolean };
+const ROOT: Ctx = { inSvg: false, preserve: false };
+
+const VOID = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+/** Marks wrappers we add around raw HTML; the verifier unwraps them. */
+export const RAW_WRAPPER_ATTR = "data-ejs2react-raw";
+
+export class JsxPrinter {
+  readonly warnings: Issue[] = [];
+  readonly helpers = new Set<Helper>();
+  /** include path → component, in first-use order */
+  readonly includes = new Map<string, IncludeTarget>();
+  usesFragment = false;
+
+  constructor(
+    private readonly resolveInclude: (path: string) => IncludeTarget,
+  ) {}
+
+  /** The component body: statements to hoist, plus the JSX to return. */
+  body(nodes: readonly Node[]): { statements: string[]; jsx: string } {
+    const cleaned = clean(nodes, ROOT);
+    const statements = this.hoisted(cleaned);
+    return { statements, jsx: this.single(cleaned, ROOT) ?? "null" };
+  }
+
+  // ── lists of nodes ───────────────────────────────────────────────────────
+
+  /** JSX children for a list of (already cleaned) nodes. */
+  private children(nodes: readonly Node[], ctx: Ctx): string {
+    return nodes.map((n) => this.child(n, ctx)).join("");
+  }
+
+  private child(n: Node, ctx: Ctx): string {
+    switch (n.kind) {
+      case "element":
+        return this.element(n, ctx);
+      case "text":
+        return ctx.preserve
+          ? `{${JSON.stringify(decodeHTML(n.value))}}`
+          : escapeJsxText(n.value);
+      case "expr":
+        return n.escaped ? `{${n.code}}` : this.rawWrapper(n);
+      case "if":
+        return `{${this.ternary(n, ctx)}}`;
+      case "loop":
+        return `{${this.loop(n, ctx)}}`;
+      case "include":
+        return this.include(n);
+      case "code":
+        return ""; // hoisted into the enclosing function (see `hoisted`)
+      default:
+        return assertNever(n);
+    }
+  }
+
+  /**
+   * One expression for a list of nodes: a lone element/ternary/map as-is,
+   * anything else in a fragment. `undefined` when there's nothing to render.
+   */
+  private single(nodes: readonly Node[], ctx: Ctx): string | undefined {
+    const visible = nodes.filter((n) => n.kind !== "code");
+    const [only] = visible;
+    if (only === undefined) return undefined;
+    if (visible.length === 1) {
+      if (only.kind === "element") return this.element(only, ctx);
+      if (only.kind === "if") return this.ternary(only, ctx);
+      if (only.kind === "loop") return this.loop(only, ctx);
+      if (only.kind === "include") return this.include(only);
+    }
+    return `<>${this.children(visible, ctx)}</>`;
+  }
+
+  /** Code nodes reachable through elements (not through if/loop) in `nodes`. */
+  private hoisted(nodes: readonly Node[]): string[] {
+    const out: string[] = [];
+    for (const n of nodes) {
+      if (n.kind === "code") {
+        out.push(n.code.trim().replace(/;?$/, ";"));
+        if (!/^(const|let|var)\s/.test(n.code.trim())) {
+          this.warnings.push({
+            code: "KEPT_CODE",
+            message: `Kept this scriptlet as plain JavaScript: \`${n.code.trim()}\`. Check that it still makes sense inside a component.`,
+            loc: n.loc,
+          });
+        }
+      } else if (n.kind === "element") {
+        out.push(...this.hoisted(n.children));
+      }
+    }
+    return out;
+  }
+
+  /** A branch or loop body as an expression, with hoisted code in an IIFE. */
+  private branch(nodes: readonly Node[], ctx: Ctx): string {
+    const cleaned = clean(nodes, ctx);
+    const statements = this.hoisted(cleaned);
+    const value = this.single(cleaned, ctx) ?? "null";
+    if (statements.length === 0) return value;
+    return `(() => { ${statements.join("\n")}\nreturn ${value}; })()`;
+  }
+
+  // ── control flow ─────────────────────────────────────────────────────────
+
+  /** `if` → `test ? then : else`. Never `&&`: `0 && …` would print "0". */
+  private ternary(n: NodeOf<"if">, ctx: Ctx): string {
+    const then = this.branch(n.then, ctx);
+    const otherwise = n.else ? this.branch(n.else, ctx) : "null";
+    return `${paren(n.test)} ? ${then} : ${otherwise}`;
+  }
+
+  /** loop → `list.map((item, index) => …)` with a `key` on the root. */
+  private loop(n: NodeOf<"loop">, ctx: Ctx): string {
+    const index = n.index ?? freeName("index", n);
+    const cleaned = clean(n.body, ctx);
+    const statements = this.hoisted(cleaned);
+    const visible = cleaned.filter((c) => c.kind !== "code");
+    const [only] = visible;
+
+    let value: string;
+    if (visible.length === 1 && only?.kind === "element") {
+      value = this.element(only, ctx, `key={${index}}`);
+    } else if (visible.length === 0) {
+      value = "null";
+    } else {
+      this.usesFragment = true;
+      value = `<Fragment key={${index}}>${this.children(visible, ctx)}</Fragment>`;
+    }
+    const params = `(${n.item}, ${index})`;
+    const body =
+      statements.length === 0
+        ? `(${value})`
+        : `{ ${statements.join("\n")}\nreturn (${value}); }`;
+    return `${paren(n.list)}.map(${params} => ${body})`;
+  }
+
+  // ── elements ─────────────────────────────────────────────────────────────
+
+  private element(
+    n: NodeOf<"element">,
+    outer: Ctx,
+    extraAttr?: string,
+  ): string {
+    const tag = n.tag;
+    const lower = tag.toLowerCase();
+    const inSvg = outer.inSvg || lower === "svg";
+    const ctx: Ctx = {
+      inSvg,
+      preserve: outer.preserve || PRESERVE_WHITESPACE.has(lower),
+    };
+
+    const attrs = n.attrs
+      .map((a) =>
+        printAttribute(a, {
+          tag: lower,
+          inSvg,
+          warn: (issue) => this.warnings.push(issue),
+          needHelper: (h) => this.helpers.add(h),
+        }),
+      )
+      .filter((a) => a !== "");
+    if (extraAttr) attrs.unshift(extraAttr);
+
+    let children = n.children;
+
+    // <script>/<style>: content is raw text; React needs it as innerHTML.
+    if (lower === "script" || lower === "style") {
+      if (children.length > 0)
+        attrs.push(
+          `dangerouslySetInnerHTML={{ __html: ${this.rawTextLiteral(children)} }}`,
+        );
+      children = [];
+    }
+    // <textarea>text</textarea> → defaultValue
+    if (lower === "textarea") {
+      if (children.length > 0)
+        attrs.push(`defaultValue={${this.textLiteral(children)}}`);
+      children = [];
+    }
+    // <title> must have a single string child in React.
+    if (lower === "title" && children.length > 0) {
+      const lit =
+        children.length === 1 && children[0]?.kind === "text"
+          ? undefined
+          : this.textLiteral(children);
+      if (lit !== undefined) return `<title${spaced(attrs)}>{${lit}}</title>`;
+    }
+
+    const cleaned = clean(children, ctx);
+    const visible = cleaned.filter((c) => c.kind !== "code");
+    // A lone raw output becomes this element's innerHTML.
+    const [only] = visible;
+    if (visible.length === 1 && only?.kind === "expr" && !only.escaped) {
+      this.rawWarning(only);
+      attrs.push(`dangerouslySetInnerHTML={{ __html: ${only.code} }}`);
+      return `<${tag}${spaced(attrs)} />`;
+    }
+
+    if (VOID.has(lower) || visible.length === 0)
+      return `<${tag}${spaced(attrs)} />`;
+    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx)}</${tag}>`;
+  }
+
+  private rawWrapper(n: NodeOf<"expr">): string {
+    this.rawWarning(n);
+    return `<span ${RAW_WRAPPER_ATTR}="" dangerouslySetInnerHTML={{ __html: ${n.code} }} />`;
+  }
+
+  private rawWarning(n: NodeOf<"expr">): void {
+    this.warnings.push({
+      code: "RAW_HTML",
+      message: `\`<%- ${n.code} %>\` prints raw HTML; it became dangerouslySetInnerHTML. Make sure the value is trusted or sanitize it (for example with DOMPurify).`,
+      loc: n.loc,
+    });
+  }
+
+  /** Children of <script>/<style> → a template literal (text kept as-is). */
+  private rawTextLiteral(children: readonly Node[]): string {
+    const parts = children.map((c) => {
+      if (c.kind === "text") return escapeTemplate(c.value);
+      if (c.kind === "expr") {
+        if (!c.escaped) return `\${${c.code}}`;
+        this.helpers.add("escapeHtml");
+        return `\${escapeHtml(${c.code})}`;
+      }
+      return "";
+    });
+    return `\`${parts.join("")}\``;
+  }
+
+  /** Children of <textarea>/<title> → a string expression (entities decoded). */
+  private textLiteral(children: readonly Node[]): string {
+    const parts: AttrPart[] = [];
+    for (const c of children) {
+      if (c.kind === "text") parts.push({ kind: "text", value: c.value });
+      else if (c.kind === "expr")
+        parts.push({ kind: "expr", code: c.code, escaped: c.escaped });
+    }
+    return templateLiteral(parts);
+  }
+
+  // ── includes ─────────────────────────────────────────────────────────────
+
+  /**
+   * `include("header", { title })` → `<Header {...props} title={title} />`.
+   * EJS gives a partial all of the parent's data plus the extra args, so the
+   * parent's props are spread first.
+   */
+  private include(n: NodeOf<"include">): string {
+    let target = this.includes.get(n.path);
+    if (!target) {
+      target = this.resolveInclude(n.path);
+      this.includes.set(n.path, target);
+    }
+    return `<${target.name} {...props}${n.args ? ` ${includeArgs(n.args)}` : ""} />`;
+  }
+}
+
+/** `{ title: "Home", user }` → `title="Home" user={user}` (else a spread). */
+function includeArgs(args: string): string {
+  try {
+    const e = parseExpressionAt(args, 0, { ecmaVersion: "latest" });
+    if (e.type !== "ObjectExpression") return `{...(${args})}`;
+    return e.properties
+      .map((p) => {
+        if (p.type === "SpreadElement")
+          return `{...${args.slice(p.argument.start, p.argument.end)}}`;
+        const key =
+          p.key.type === "Identifier"
+            ? p.key.name
+            : p.key.type === "Literal"
+              ? String(p.key.value)
+              : undefined;
+        if (
+          p.computed ||
+          p.kind !== "init" ||
+          p.method ||
+          key === undefined ||
+          !/^[A-Za-z_$][\w$-]*$/.test(key)
+        ) {
+          return `{...{ ${args.slice(p.start, p.end)} }}`;
+        }
+        const value = args.slice(p.value.start, p.value.end);
+        if (
+          p.value.type === "Literal" &&
+          typeof p.value.value === "string" &&
+          !/["\\\n]/.test(p.value.value)
+        ) {
+          return `${key}="${p.value.value}"`;
+        }
+        return `${key}={${value}}`;
+      })
+      .join(" ");
+  } catch {
+    return `{...(${args})}`;
+  }
+}
+
+// ── whitespace ─────────────────────────────────────────────────────────────
+
+/**
+ * Neighbors where line-break whitespace is layout, not content: block
+ * elements, and EJS blocks/includes (they usually render whole lines).
+ */
+const isLayout = (n: Node | undefined): boolean =>
+  n === undefined ||
+  (n.kind === "element"
+    ? BLOCK_ELEMENTS.has(n.tag.toLowerCase())
+    : n.kind !== "text" && n.kind !== "expr");
+
+/**
+ * Whitespace the browser wouldn't show is dropped, the rest collapses to one
+ * space (ADR-020). Whitespace with a line break next to a layout neighbor
+ * (or at the start/end of a child list) is dropped, like JSX itself does.
+ */
+function clean(nodes: readonly Node[], ctx: Ctx): Node[] {
+  if (ctx.preserve) return [...nodes];
+  const out: Node[] = [];
+  nodes.forEach((n, i) => {
+    if (n.kind !== "text") {
+      out.push(n);
+      return;
+    }
+    const dropStart = isLayout(nodes[i - 1]);
+    const dropEnd = isLayout(nodes[i + 1]);
+    let value = n.value;
+    if (/^\s*$/.test(value)) {
+      if (!(value.includes("\n") && (dropStart || dropEnd)))
+        out.push({ ...n, value: " " });
+      return;
+    }
+    value = value.replace(/^\s+/, (ws) =>
+      ws.includes("\n") && dropStart ? "" : " ",
+    );
+    value = value.replace(/\s+$/, (ws) =>
+      ws.includes("\n") && dropEnd ? "" : " ",
+    );
+    out.push({ ...n, value: value.replace(/\s+/g, " ") });
+  });
+  return out;
+}
+
+/** JSX text can't contain `{ } < >`; entities are fine (JSX decodes them). */
+function escapeJsxText(s: string): string {
+  return s.replace(
+    /[{}<>]/g,
+    (c) => ({ "{": "&#123;", "}": "&#125;", "<": "&lt;", ">": "&gt;" })[c] ?? c,
+  );
+}
+
+// ── small helpers ──────────────────────────────────────────────────────────
+
+function spaced(attrs: readonly string[]): string {
+  return attrs.length > 0 ? ` ${attrs.join(" ")}` : "";
+}
+
+/** Wrap an expression in parens unless it's a plain name or member chain. */
+function paren(code: string): string {
+  const c = code.trim();
+  return /^[\w$.]+$/.test(c) ? c : `(${c})`;
+}
+
+/** `index`, `index2`, … — a name the loop body doesn't use itself. */
+function freeName(base: string, loop: NodeOf<"loop">): string {
+  const used = JSON.stringify(loop.body) + loop.item + loop.list;
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? base : `${base}${i}`;
+    if (!new RegExp(`\\b${name}\\b`).test(used)) return name;
+  }
+}
+
+export const ESCAPE_HTML_SOURCE = `/** Escapes like EJS's <%= %> (added by ejs2react). */
+function escapeHtml(value: unknown): string {
+  const map: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "'": "&#39;" };
+  return String(value ?? "").replace(/[&<>"']/g, (c) => map[c] ?? c);
+}`;
