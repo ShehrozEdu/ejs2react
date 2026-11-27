@@ -1,0 +1,237 @@
+import { describe, expect, it } from "vitest";
+import { parseTemplate } from "../parsers/parse";
+import {
+  componentName,
+  generateComponent,
+  type GeneratedComponent,
+} from "./component";
+
+async function generate(
+  source: string,
+  name = "Page",
+): Promise<GeneratedComponent> {
+  const parsed = parseTemplate(source);
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  const r = await generateComponent(parsed.value, { name });
+  if (!r.ok) throw new Error(r.error.message);
+  return r.value;
+}
+const code = async (source: string): Promise<string> =>
+  (await generate(source)).code;
+
+describe("generateComponent", () => {
+  it("writes a typed component with props", async () => {
+    expect(await code('<h1 class="title">Hello <%= name %>!</h1>'))
+      .toMatchInlineSnapshot(`
+      "export type PageProps = {
+        name: string | number;
+      };
+
+      export default function Page(props: PageProps) {
+        const { name } = props;
+
+        return <h1 className="title">Hello {name}!</h1>;
+      }
+      "
+    `);
+  });
+
+  it("if → ternary, loop → map with key", async () => {
+    expect(
+      await code(`<ul>
+  <% users.forEach(function (u) { %>
+    <li><%= u.name %></li>
+  <% }) %>
+</ul>
+<% if (users.length === 0) { %>
+  <p>No users</p>
+<% } else { %>
+  <p><%= users.length %> users</p>
+<% } %>`),
+    ).toMatchInlineSnapshot(`
+      "export type PageProps = {
+        users: {
+          name: string | number;
+        }[];
+      };
+
+      export default function Page(props: PageProps) {
+        const { users } = props;
+
+        return (
+          <>
+            <ul>
+              {users.map((u, index) => (
+                <li key={index}>{u.name}</li>
+              ))}
+            </ul>
+            {users.length === 0 ? <p>No users</p> : <p>{users.length} users</p>}
+          </>
+        );
+      }
+      "
+    `);
+  });
+
+  it("maps attributes", async () => {
+    expect(
+      await code(
+        '<label for="q" class="btn <%= size %>" tabindex="1">Q</label><input id="q" value="<%= q %>" disabled onclick="go()" style="font-size: 12px; color: red" data-id="7">',
+      ),
+    ).toMatchInlineSnapshot(`
+      "export type PageProps = {
+        q: string | number;
+        size: string | number;
+      };
+
+      export default function Page(props: PageProps) {
+        const { q, size } = props;
+
+        return (
+          <>
+            <label htmlFor="q" className={\`btn \${size}\`} tabIndex={1}>
+              Q
+            </label>
+            <input
+              id="q"
+              defaultValue={q}
+              disabled
+              style={{ fontSize: "12px", color: "red" }}
+              data-id="7"
+            />
+          </>
+        );
+      }
+      "
+    `);
+  });
+
+  it("raw output and script content", async () => {
+    expect(
+      await code(
+        "<div><%- html %></div><p>a <%- more %></p><script>var d = <%- JSON.stringify(d) %>;</script>",
+      ),
+    ).toMatchInlineSnapshot(`
+      "export type PageProps = {
+        d: unknown;
+        html: string | number;
+        more: string | number;
+      };
+
+      export default function Page(props: PageProps) {
+        const { d, html, more } = props;
+
+        return (
+          <>
+            <div dangerouslySetInnerHTML={{ __html: html }} />
+            <p>
+              a{" "}
+              <span
+                data-ejs2react-raw=""
+                dangerouslySetInnerHTML={{ __html: more }}
+              />
+            </p>
+            <script
+              dangerouslySetInnerHTML={{ __html: \`var d = \${JSON.stringify(d)};\` }}
+            />
+          </>
+        );
+      }
+      "
+    `);
+  });
+
+  it("includes, code and fragments", async () => {
+    expect(
+      await code(`<%- include('partials/header', { title: "Home" }) %>
+<% const total = items.length %>
+<% items.forEach((item, i) => { %><b><%= i %></b><i><%= item %></i><% }) %>
+<p>{<%= total %>}</p>`),
+    ).toMatchInlineSnapshot(`
+      "import { Fragment } from "react";
+      import Header from "./partials/Header";
+
+      export type PageProps = {
+        items: (string | number)[];
+      };
+
+      export default function Page(props: PageProps) {
+        const { items } = props;
+
+        const total = items.length;
+        return (
+          <>
+            <Header {...props} title="Home" />
+            {items.map((item, i) => (
+              <Fragment key={i}>
+                <b>{i}</b>
+                <i>{item}</i>
+              </Fragment>
+            ))}
+            <p>&#123;{total}&#125;</p>
+          </>
+        );
+      }
+      "
+    `);
+  });
+
+  it("dynamic style uses a helper", async () => {
+    expect(await code('<div style="width: <%= w %>px">x</div>'))
+      .toMatchInlineSnapshot(`
+      "/** Turns a CSS string into a React style object (added by ejs2react). */
+      function styleToObject(css: string): Record<string, string> {
+        const out: Record<string, string> = {};
+        for (const decl of css.split(";")) {
+          const i = decl.indexOf(":");
+          if (i < 0) continue;
+          const prop = decl.slice(0, i).trim();
+          const value = decl.slice(i + 1).trim();
+          if (prop === "" || value === "") continue;
+          const key = prop.startsWith("--")
+            ? prop
+            : prop
+                .toLowerCase()
+                .replace(/^-ms-/, "ms-")
+                .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+          out[key] = value;
+        }
+        return out;
+      }
+
+      export type PageProps = {
+        w: string | number;
+      };
+
+      export default function Page(props: PageProps) {
+        const { w } = props;
+
+        return <div style={styleToObject(\`width: \${w}px\`)}>x</div>;
+      }
+      "
+    `);
+  });
+
+  it("reports warnings", async () => {
+    const g = await generate('<a onclick="x()"><%- y %></a>');
+    expect(g.warnings.map((w) => w.code)).toEqual([
+      "INLINE_EVENT_HANDLER",
+      "RAW_HTML",
+    ]);
+  });
+
+  it("lists includes", async () => {
+    const g = await generate("<%- include('partials/nav-bar') %>");
+    expect([...g.includes.values()]).toEqual([
+      { name: "NavBar", importPath: "./partials/NavBar" },
+    ]);
+  });
+});
+
+describe("componentName", () => {
+  it("makes PascalCase names from paths", () => {
+    expect(componentName("views/user-list.ejs")).toBe("UserList");
+    expect(componentName("views\\partials\\head_meta.ejs")).toBe("HeadMeta");
+    expect(componentName("404.ejs")).toBe("Page404");
+  });
+});

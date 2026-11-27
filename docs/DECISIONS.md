@@ -161,3 +161,18 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** A hand-written brace matcher over the scriptlets.
 - **Why:** Braces inside strings, regexes, template literals and comments break a brace matcher; acorn already handles all of them. The real JS parser also gives proper syntax errors, which we map back to the template line through a segment table.
 - **Also:** typescript-eslint's `switch-exhaustiveness-check` now has `considerDefaultExhaustiveForUnions: true`, so switches over acorn's big unions can use `default:`. IR switches stay exhaustive through `assertNever`, which `tsc` checks.
+
+## ADR-020: How the generator maps EJS semantics to JSX
+
+- **Date:** 2026-11-27
+- **Decision:**
+  - **Whitespace:** runs collapse to one space. Whitespace containing a line break is dropped at the start/end of a child list and next to "layout" neighbors (block elements, if/loop blocks, includes, code), the same way JSX drops it. The verifier's normalizer drops whitespace next to block elements and at element edges on _both_ sides, so only real visual differences remain.
+  - **`if`** → `test ? a : b` (never `&&`, which prints `0` for a falsy number). **Loops** → `.map((item, index) => …)` with `key={index}` on the single root element, or on a `<Fragment>`.
+  - **Raw `<%- x %>`:** a lone child becomes the parent's `dangerouslySetInnerHTML`; otherwise it goes in `<span data-ejs2react-raw>`, which the verifier unwraps. Always flagged with `RAW_HTML`.
+  - **Includes** → `<Partial {...props} extra={…} />`, because EJS gives a partial the parent's data plus the args.
+  - **Plain scriptlets** are hoisted into the nearest function (the component body or the `.map` callback). Inside an `if` branch they go into an IIFE, so they still only run when the branch does.
+  - **Inline `on*="…"` handlers** are dropped with `INLINE_EVENT_HANDLER` (React SSR never renders them, and a string isn't a handler).
+  - **Form fields** use `defaultValue`/`defaultChecked`; numeric props (`tabIndex`, `colSpan`…) get numbers.
+- **Alternatives:** keep every whitespace node as `{" "}` (faithful but unreadable); `&&` for ifs; a wrapper `<div>` for raw HTML (changes the DOM).
+- **Why:** readable output that still renders the same, with the verifier as the safety net. Every choice that can change output is either verified or flagged.
+- **Known limits:** `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order.

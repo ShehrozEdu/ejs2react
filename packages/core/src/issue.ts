@@ -23,6 +23,8 @@ export type IssueCode =
   | "INLINE_EVENT_HANDLER"
   /** A scriptlet with no HTML inside was kept as plain code. */
   | "KEPT_CODE"
+  /** The generated TSX didn't parse (a bug, or an expression we can't handle). */
+  | "GENERATE_FAILED"
   // ── verifier ──
   /** The original EJS template threw while rendering. */
   | "EJS_RENDER_FAILED"
