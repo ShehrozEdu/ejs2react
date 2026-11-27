@@ -185,7 +185,7 @@ function firstLine(s: string): string {
   return s.split("\n").filter(Boolean).at(-1) ?? s;
 }
 
-function esc(s: string): string {
+export function esc(s: string): string {
   return s
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")

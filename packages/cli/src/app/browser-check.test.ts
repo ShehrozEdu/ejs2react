@@ -1,0 +1,185 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Browser } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  checkPages,
+  compareSnapshots,
+  formatProblem,
+  launchBrowser,
+  pagePath,
+  startServer,
+  type PageSnapshot,
+} from "./browser-check";
+
+const HOOK = join(import.meta.dirname, "../../runtime/check/listen.cjs");
+
+const snap = (over: Partial<PageSnapshot> = {}): PageSnapshot => ({
+  url: "/users",
+  title: "Users",
+  stylesheets: ["/style.css"],
+  html: "<h1>Users</h1><p>Email: a@b.c</p>",
+  ...over,
+});
+
+describe("compareSnapshots", () => {
+  it("same page: no problems", () => {
+    expect(compareSnapshots(snap(), snap())).toEqual([]);
+  });
+
+  it("ignores what React moves or adds: <title>/<link> in the content, split text, scripts", () => {
+    const react = snap({
+      html: '<title>Users</title><link rel="stylesheet" href="/style.css"><h1>Users</h1><p>Email: <!-- -->a@b.c</p><script src="/x.js"></script>',
+    });
+    expect(compareSnapshots(snap(), react)).toEqual([]);
+  });
+
+  it("reports url, title, stylesheets and content", () => {
+    const problems = compareSnapshots(
+      snap(),
+      snap({
+        url: "/login",
+        title: "Login",
+        stylesheets: [],
+        html: "<h1>Users</h1><p>Email: </p>",
+      }),
+    );
+    expect(problems.flatMap(formatProblem)).toEqual([
+      "ends at /login, the old page at /users",
+      'title "Login", was "Users"',
+      "stylesheets [], were [/style.css]",
+      'p > text(): text "Email: a@b.c" became "Email:"',
+    ]);
+  });
+});
+
+describe("pagePath", () => {
+  const base = "http://localhost:4000";
+  it("keeps same-origin pages, drops files, other sites and #hash", () => {
+    expect(pagePath("http://localhost:4000/user/1?x=2#top", base)).toBe(
+      "/user/1?x=2",
+    );
+    expect(pagePath("/style.css", base)).toBeUndefined();
+    expect(pagePath("https://example.com/", base)).toBeUndefined();
+    expect(pagePath("http://localhost:5000/", base)).toBeUndefined();
+  });
+});
+
+describe("startServer", () => {
+  const app = (code: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "ejs2react-listen-"));
+    writeFileSync(join(dir, "server.js"), code);
+    return dir;
+  };
+
+  it("runs the app on a free port of ours, in the mode asked for", async () => {
+    const dir = app(
+      `require("node:http").createServer((req, res) => res.end(String(process.env.EJS2REACT_MODE))).listen(3999);`,
+    );
+    for (const [mode, answer] of [
+      ["original", "original"],
+      ["react", "undefined"],
+    ] as const) {
+      const started = await startServer({
+        cwd: dir,
+        entry: "server.js",
+        mode,
+        hook: HOOK,
+      });
+      if (!started.ok) throw new Error(started.error);
+      try {
+        expect(started.value.url).not.toContain(":3999");
+        expect(await (await fetch(started.value.url)).text()).toBe(answer);
+      } finally {
+        await started.value.stop();
+      }
+    }
+  });
+
+  it("reports an app that stops, with what it printed", async () => {
+    const dir = app(`console.error("no database"); process.exit(4);`);
+    const started = await startServer({
+      cwd: dir,
+      entry: "server.js",
+      mode: "original",
+      hook: HOOK,
+    });
+    expect(started.ok).toBe(false);
+    if (!started.ok) {
+      expect(started.error).toContain("exit code 4");
+      expect(started.error).toContain("no database");
+    }
+  });
+});
+
+// A real browser against two tiny servers: an "old" app that sends HTML, and
+// a "new" one that renders into #root with a script, like the React build.
+describe("checkPages (real browser)", () => {
+  const links = '<a href="/b">next</a> <a href="/file.pdf">pdf</a>';
+  const oldPages: Record<string, string> = {
+    "/": `<h1>Hi</h1>${links}`,
+    "/b": "<h1>Bye!</h1>",
+  };
+  const newPages: Record<string, string> = {
+    "/": `<h1>Hi</h1>${links}`,
+    "/b": "<h1>Bye</h1>",
+  };
+  const servers: Server[] = [];
+  let browser: Browser | undefined;
+  let skipped = "";
+
+  const serve = (handler: (path: string) => string): Promise<string> =>
+    new Promise((resolve) => {
+      const server = createServer((req, res) => {
+        res.setHeader("Content-Type", "text/html");
+        res.end(handler(new URL(req.url ?? "/", "http://x").pathname));
+      });
+      servers.push(server);
+      server.listen(0, () => {
+        const a = server.address();
+        resolve(`http://localhost:${typeof a === "object" && a ? a.port : 0}`);
+      });
+    });
+
+  beforeAll(async () => {
+    const launched = await launchBrowser();
+    if (launched.ok) browser = launched.value.browser;
+    else skipped = launched.error;
+  });
+  afterAll(async () => {
+    for (const s of servers) s.close();
+    await browser?.close();
+  });
+
+  it("finds pages by their links and reports the one that differs", async (ctx) => {
+    if (!browser) {
+      ctx.skip(`no browser: ${skipped}`);
+      return;
+    }
+    const original = await serve(
+      (path) =>
+        `<!doctype html><html><head><title>Shop</title></head><body>${oldPages[path] ?? ""}</body></html>`,
+    );
+    const react = await serve(
+      () => `<!doctype html><html><head><title>Shop</title></head><body><div id="root"></div>
+<script>const pages = ${JSON.stringify(newPages)};
+setTimeout(() => { document.getElementById("root").innerHTML = pages[location.pathname] || ""; }, 30);</script></body></html>`,
+    );
+    const checks = await checkPages(browser, {
+      original,
+      react,
+      paths: ["/"],
+      maxPages: 10,
+    });
+    expect(checks.map((c) => c.path)).toEqual(["/", "/b"]);
+    expect(checks[0]?.problems).toEqual([]);
+    const lines = checks[1]?.problems.flatMap(formatProblem) ?? [];
+    expect(lines[0]).toBe('h1 > text(): text "Bye!" became "Bye"');
+    expect(lines[1]).toMatch(/^screenshot: \d+ pixels differ/);
+    expect(checks[1]?.screenshots?.original.subarray(1, 4).toString()).toBe(
+      "PNG",
+    );
+  }, 60_000);
+});

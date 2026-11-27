@@ -244,8 +244,15 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       devDependencies: versions(["concurrently"]),
     }),
   );
+  out.set(
+    "ejs2react.json",
+    json({
+      server: { dir: "apps/server", entry: scan.entry },
+      paths: startPaths(scan),
+    } satisfies CheckConfig),
+  );
   out.set("apps/web/.gitignore", "node_modules\ndist\n");
-  out.set(".gitignore", "node_modules\ndist\n.env\n");
+  out.set(".gitignore", "node_modules\ndist\n.env\nejs2react-check\n");
   const envNames = environmentNames(input.files);
   if (envNames.length > 0)
     out.set(
@@ -254,6 +261,26 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     );
 
   return { files: out, addedDependencies, envNames, pageFiles };
+}
+
+/** ejs2react.json: what `ejs2react check` needs to run the converted app. */
+export type CheckConfig = {
+  server: { dir: string; entry: string };
+  /** GET routes without parameters: where the browser check starts. */
+  paths: string[];
+};
+
+/** "/", "/users", "/posts"; not "/user/:id" (no value to put there). */
+export function startPaths(scan: AppScan): string[] {
+  const paths = new Set(["/"]);
+  for (const r of scan.routes)
+    if (
+      (r.method === "get" || r.method === "all") &&
+      r.path !== null &&
+      /^\/[\w\-./~]*$/.test(r.path)
+    )
+      paths.add(r.path);
+  return [...paths];
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

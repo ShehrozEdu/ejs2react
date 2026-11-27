@@ -7,6 +7,9 @@
 //                   reads), `res.redirect(url)` answers { redirect: url }.
 //   anything else → the React build (apps/web/dist), once it's built.
 //
+// EJS2REACT_MODE=original turns this off: the app runs exactly as before,
+// with its EJS pages (`ejs2react check` compares the two in a browser).
+//
 // See MIGRATION_REPORT.html for what was converted.
 
 const fs = require("node:fs");
@@ -25,6 +28,7 @@ const HAS_BUILD = fs.existsSync(path.join(WEB_DIST, "index.html"));
 
 /** Call right after `const app = express()`. */
 module.exports = function ejs2react(app) {
+  if (process.env.EJS2REACT_MODE === "original") return;
   app.use(function ejs2reactRouter(req, res, next) {
     if (isApi(req.url)) {
       apiMode(req, res);

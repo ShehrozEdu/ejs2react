@@ -24,6 +24,7 @@ import { loadRuntime } from "../app/runtime";
 import { scanApp } from "../app/scan";
 import { convertViews, findTemplates } from "../app/views";
 import { zipFiles } from "../app/zip";
+import { runCheck } from "./check";
 import { formatIssue, type Io } from "./file";
 
 export type ConvertOptions = {
@@ -32,6 +33,8 @@ export type ConvertOptions = {
   verify: boolean;
   /** Write into a folder that isn't empty. */
   force: boolean;
+  /** Then build the new app and compare it with the old one in a browser. */
+  check?: boolean;
 };
 
 /** Folders and files that never leave the user's machine. */
@@ -52,6 +55,12 @@ export async function runConvert(
   }
   const out = resolve(io.cwd, options.out);
   const asZip = out.toLowerCase().endsWith(".zip");
+  if (asZip && options.check) {
+    io.print(
+      "✘ --check builds and runs the new app, so it needs a folder: use --out <folder> instead of a .zip.",
+    );
+    return 2;
+  }
   if (
     !asZip &&
     existsSync(out) &&
@@ -178,16 +187,26 @@ export async function runConvert(
         ? "✘ Not every page is verified. See above and MIGRATION_REPORT.html."
         : "– Verification skipped (--no-verify).",
   );
+  const failed = pages.some((p) => p.status === "failed");
+  const code = !options.verify ? (failed ? 1 : 0) : verified ? 0 : 1;
+
+  if (options.check) {
+    io.print("");
+    const checked = await runCheck(out, { build: true, maxPages: 30 }, io);
+    return Math.max(code, checked);
+  }
+
   io.print("");
   io.print("Next:");
   io.print(
     `  cd ${relative(io.cwd, asZip ? dirname(out) : out) || "."}${asZip ? ` && unzip ${basename(out)}` : ""}`,
   );
   io.print("  npm install && npm run dev");
-
-  const failed = pages.some((p) => p.status === "failed");
-  if (!options.verify) return failed ? 1 : 0;
-  return verified ? 0 : 1;
+  if (!asZip)
+    io.print(
+      "  (or: ejs2react check, to build it and compare every page with the old app in a browser)",
+    );
+  return code;
 }
 
 /** All project files as bytes, keyed by "/"-separated relative path. */

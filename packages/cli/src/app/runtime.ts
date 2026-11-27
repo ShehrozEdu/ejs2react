@@ -6,7 +6,7 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** runtime/ next to dist/cli.js (published) or two levels up from src/app/. */
-function runtimeDir(): string {
+export function runtimeDir(): string {
   for (const candidate of ["../runtime/", "../../runtime/"]) {
     const dir = fileURLToPath(new URL(candidate, import.meta.url));
     if (existsSync(join(dir, "server", "ejs2react-server.cjs"))) return dir;

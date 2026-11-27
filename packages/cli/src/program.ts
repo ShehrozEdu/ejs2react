@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { runCheck } from "./commands/check";
 import { runConvert } from "./commands/convert";
 import { runFile, type Io } from "./commands/file";
 import { CLI_VERSION } from "./version";
@@ -69,18 +70,54 @@ export function createProgram(
     )
     .option("--no-verify", "skip rendering and comparing old vs new")
     .option("--force", "write into an output folder that isn't empty")
+    .option(
+      "--check",
+      "then install, type-check and build the new app, and compare every page with the old one in a browser",
+    )
     .action(
       async (
         dir: string,
-        opts: { out: string; verify: boolean; force?: boolean },
+        opts: {
+          out: string;
+          verify: boolean;
+          force?: boolean;
+          check?: boolean;
+        },
       ) => {
         process.exitCode = await runConvert(
           dir,
-          { out: opts.out, verify: opts.verify, force: opts.force ?? false },
+          {
+            out: opts.out,
+            verify: opts.verify,
+            force: opts.force ?? false,
+            check: opts.check ?? false,
+          },
           io,
         );
       },
     );
+
+  program
+    .command("check")
+    .description(
+      "on an app `convert` wrote: install, type-check and build it, then compare every page of the old and the new app in a browser",
+    )
+    .argument("[dir]", "the converted app's folder", ".")
+    .option("--no-build", "skip npm install, typecheck and build")
+    .option("--max-pages <n>", "how many pages to visit at most", "30")
+    .action(async (dir: string, opts: { build: boolean; maxPages: string }) => {
+      const maxPages = Number(opts.maxPages);
+      if (!Number.isInteger(maxPages) || maxPages < 1) {
+        io.print("✘ --max-pages needs a whole number of 1 or more.");
+        process.exitCode = 2;
+        return;
+      }
+      process.exitCode = await runCheck(
+        dir,
+        { build: opts.build, maxPages },
+        io,
+      );
+    });
 
   return program;
 }
