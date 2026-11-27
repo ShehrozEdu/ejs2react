@@ -80,8 +80,8 @@ describe("generateComponent", () => {
       ),
     ).toMatchInlineSnapshot(`
       "export type PageProps = {
-        q: string | number;
-        size: string | number;
+        q: string;
+        size: string;
       };
 
       export default function Page(props: PageProps) {
@@ -179,37 +179,37 @@ describe("generateComponent", () => {
   it("dynamic style uses a helper", async () => {
     expect(await code('<div style="width: <%= w %>px">x</div>'))
       .toMatchInlineSnapshot(`
-      "/** Turns a CSS string into a React style object (added by ejs2react). */
-      function styleToObject(css: string): Record<string, string> {
-        const out: Record<string, string> = {};
-        for (const decl of css.split(";")) {
-          const i = decl.indexOf(":");
-          if (i < 0) continue;
-          const prop = decl.slice(0, i).trim();
-          const value = decl.slice(i + 1).trim();
-          if (prop === "" || value === "") continue;
-          const key = prop.startsWith("--")
-            ? prop
-            : prop
-                .toLowerCase()
-                .replace(/^-ms-/, "ms-")
-                .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-          out[key] = value;
+        "/** Turns a CSS string into a React style object (added by ejs2react). */
+        function styleToObject(css: string): Record<string, string> {
+          const out: Record<string, string> = {};
+          for (const decl of css.split(";")) {
+            const i = decl.indexOf(":");
+            if (i < 0) continue;
+            const prop = decl.slice(0, i).trim();
+            const value = decl.slice(i + 1).trim();
+            if (prop === "" || value === "") continue;
+            const key = prop.startsWith("--")
+              ? prop
+              : prop
+                  .toLowerCase()
+                  .replace(/^-ms-/, "ms-")
+                  .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+            out[key] = value;
+          }
+          return out;
         }
-        return out;
-      }
 
-      export type PageProps = {
-        w: string | number;
-      };
+        export type PageProps = {
+          w: string;
+        };
 
-      export default function Page(props: PageProps) {
-        const { w } = props;
+        export default function Page(props: PageProps) {
+          const { w } = props;
 
-        return <div style={styleToObject(\`width: \${w}px\`)}>x</div>;
-      }
-      "
-    `);
+          return <div style={styleToObject(\`width: \${w}px\`)}>x</div>;
+        }
+        "
+      `);
   });
 
   it("reports warnings", async () => {

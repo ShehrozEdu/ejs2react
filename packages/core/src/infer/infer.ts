@@ -144,7 +144,12 @@ const PREDICATE_METHODS = new Set([
   "every",
 ]);
 
-type Usage = "none" | "printed" | "tested" | "looped";
+type Usage = "none" | "printed" | "attribute" | "tested" | "looped";
+
+export type InferOptions = {
+  /** Props of an included partial, so `include("card", { post })` types `post`. */
+  includeShape?: (includePath: string) => Shape | undefined;
+};
 
 /** A local variable either aliases a data path (loop item) or is opaque. */
 class Scope {
@@ -176,6 +181,8 @@ const OPTIONS = {
 export class PropsInference {
   private readonly roots = new Map<string, Facts>();
 
+  constructor(private readonly options: InferOptions = {}) {}
+
   /** Add one template's nodes. Call several times to combine partials. */
   addNodes(nodes: readonly Node[], scope: Scope = new Scope()): void {
     for (const n of nodes) this.node(n, scope);
@@ -191,7 +198,7 @@ export class PropsInference {
       case "element":
         for (const a of n.attrs) {
           for (const p of a.value ?? [])
-            if (p.kind === "expr") this.expression(p.code, scope, "printed");
+            if (p.kind === "expr") this.expression(p.code, scope, "attribute");
         }
         this.addNodes(n.children, scope);
         return;
@@ -214,13 +221,44 @@ export class PropsInference {
         return;
       }
       case "include":
-        if (n.args) this.expression(n.args, scope, "none");
+        if (n.args) this.includeArgs(n.path, n.args, scope);
         return;
       case "code":
         this.code(n.code, scope);
         return;
       default:
         assertNever(n);
+    }
+  }
+
+  /**
+   * `include("card", { post: p })`: whatever the partial needs from its
+   * `post` prop, the parent's `p` must provide.
+   */
+  private includeArgs(path: string, args: string, scope: Scope): void {
+    let ast: Expression;
+    try {
+      ast = parseExpressionAt(args, 0, OPTIONS);
+    } catch {
+      return;
+    }
+    if (ast.type !== "ObjectExpression") {
+      this.use(ast, scope);
+      return;
+    }
+    const child = this.options.includeShape?.(path);
+    for (const prop of ast.properties) {
+      if (prop.type === "SpreadElement") {
+        this.use(prop.argument, scope);
+        continue;
+      }
+      const facts = this.use(prop.value, scope);
+      const key =
+        !prop.computed && prop.key.type === "Identifier"
+          ? prop.key.name
+          : undefined;
+      const field = key !== undefined ? child?.[key] : undefined;
+      if (facts && field) applyInferred(facts, field.type, field.optional);
     }
   }
 
@@ -505,8 +543,11 @@ export class PropsInference {
 }
 
 /** Convenience: infer the props of one template. */
-export function inferProps(nodes: readonly Node[]): Shape {
-  const inference = new PropsInference();
+export function inferProps(
+  nodes: readonly Node[],
+  options: InferOptions = {},
+): Shape {
+  const inference = new PropsInference(options);
   inference.addNodes(nodes);
   return inference.shape();
 }
@@ -515,6 +556,9 @@ function applyUsage(f: Facts, usage: Usage): void {
   switch (usage) {
     case "printed":
       f.hints.add("printable");
+      return;
+    case "attribute":
+      f.hints.add("string"); // HTML attribute values are strings
       return;
     case "tested":
       f.tested = true;
@@ -526,6 +570,33 @@ function applyUsage(f: Facts, usage: Usage): void {
       return;
     default:
       assertNever(usage);
+  }
+}
+
+/** Record a known type (from a partial's props) as facts on a data path. */
+function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
+  if (optional) f.tested = true;
+  switch (t.kind) {
+    case "unknown":
+      return;
+    case "string":
+    case "number":
+    case "boolean":
+    case "printable":
+    case "function":
+      f.hints.add(t.kind);
+      return;
+    case "array":
+      applyInferred(f.items(), t.of, false);
+      return;
+    case "object":
+      f.hints.add("object");
+      for (const [key, field] of Object.entries(t.fields)) {
+        applyInferred(f.field(key), field.type, field.optional);
+      }
+      return;
+    default:
+      assertNever(t);
   }
 }
 
