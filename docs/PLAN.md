@@ -233,7 +233,7 @@ Each task ends with a passing test (or a green check) and a commit.
 
 - [x] 1.21 `Inferred` type as data; infer from member access, loops, comparisons
 - [x] 1.22 Merge rules (optional, unions, arrays of objects)
-- [ ] 1.23 ✅ Print `type Props` (done); type-check generated TSX with `ts.createProgram` (cli side)
+- [x] 1.23 Print `type Props`; type-check generated TSX with `ts.createProgram` (cli side)
 
 **Verifier**
 
@@ -248,9 +248,9 @@ Each task ends with a passing test (or a green check) and a commit.
 
 **CLI**
 
-- [ ] 1.29 `ejs2react file <path> --data <json>` with commander; writes `.tsx` + prints the verify result
-- [ ] 1.30 Collect 10 open-source fixtures into `fixtures/` + `SOURCES.md`; a snapshot test per fixture
-- **Gate:** 10 open-source templates convert and verify, or fail with a clear issue.
+- [x] 1.29 `ejs2react file <path> --data <json>` with commander; writes `.tsx` + prints the verify result
+- [x] 1.30 Collect 10 open-source fixtures into `fixtures/` + `SOURCES.md`; a snapshot test per fixture
+- **Gate:** 10 open-source templates convert and verify, or fail with a clear issue. ✅ Passed 2026-11-27: 15 Express example pages (MIT) convert, type-check and verify (`packages/cli/src/fixtures.test.ts`).
 
 ### Phase 2: playground
 
