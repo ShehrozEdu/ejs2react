@@ -106,6 +106,16 @@ describe("generateComponent", () => {
     `);
   });
 
+  it("button-like inputs keep value (React ignores defaultValue on them in the browser)", async () => {
+    const out = await code(
+      '<input type="submit" value="Save"><input type="RESET" value="Undo"><input type="hidden" name="id" value="<%= id %>"><input name="q" value="x">',
+    );
+    expect(out).toContain('<input type="submit" value="Save" />');
+    expect(out).toContain('<input type="RESET" value="Undo" />');
+    expect(out).toContain('<input type="hidden" name="id" value={id} />');
+    expect(out).toContain('<input name="q" defaultValue="x" />');
+  });
+
   it("raw output and script content", async () => {
     expect(
       await code(

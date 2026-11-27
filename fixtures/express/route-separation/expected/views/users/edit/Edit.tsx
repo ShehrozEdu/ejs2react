@@ -34,7 +34,7 @@ export default function Edit(props: EditProps) {
               />
             </p>
             <p>
-              <input type="submit" defaultValue="Save" />
+              <input type="submit" value="Save" />
             </p>
           </form>
         </div>
