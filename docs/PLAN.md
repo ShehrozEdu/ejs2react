@@ -257,7 +257,7 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] 2.1 Vite + React app in `apps/playground` importing `core`
 - [x] 2.2 Editor (EJS + sample JSON) → TSX output pane
 - [x] 2.3 Live HTML diff view
-- [ ] 2.4 Deploy to Vercel; demo link + GIF in the README
+- [ ] 2.4 Deploy to Vercel; demo link + GIF in the README (prepared 2026-11-28: `vercel.json` + README screenshot; the deploy itself needs the developer's Vercel account)
 - **Gate:** a public demo link in the README, plus a GIF.
 
 ### Phase 3: Level 2 app mode (= v2, see ADR-009)
