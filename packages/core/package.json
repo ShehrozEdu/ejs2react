@@ -18,5 +18,18 @@
   ],
   "scripts": {
     "build": "tsup"
+  },
+  "dependencies": {
+    "acorn": "^8.19.0",
+    "ejs": "^7.0.2",
+    "parse5": "^8.1.1",
+    "prettier": "^3.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^6.0.3"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0"
   }
 }
