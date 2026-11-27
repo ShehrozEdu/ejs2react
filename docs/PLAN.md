@@ -231,8 +231,8 @@ Each task ends with a passing test (or a green check) and a commit.
 
 **Type inference**
 
-- [ ] 1.21 `Inferred` type as data; infer from member access, loops, comparisons
-- [ ] 1.22 Merge rules (optional, unions, arrays of objects)
+- [x] 1.21 `Inferred` type as data; infer from member access, loops, comparisons
+- [x] 1.22 Merge rules (optional, unions, arrays of objects)
 - [ ] 1.23 Print `type Props`; type-check generated TSX with `ts.createProgram` (cli side)
 
 **Verifier**
