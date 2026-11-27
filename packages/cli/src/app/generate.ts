@@ -1,0 +1,402 @@
+// Assemble the converted app (React + Express target):
+//
+//   package.json            npm workspaces; `npm run dev` starts both apps
+//   apps/server/            the original project, plus one line in the file
+//                           that creates the app and ejs2react/server.cjs
+//   apps/web/               Vite + React: the converted pages and a small
+//                           runtime that asks the server for each page's data
+//
+// Pure: takes the project's files and returns the output's files.
+
+import { isBuiltin } from "node:module";
+import { posix } from "node:path";
+import { componentName, type Shape } from "@ejs2react/core";
+import { parseJs, requiredPath, stringValue, walkJs } from "./js";
+import type { AppScan } from "./scan";
+import type { PageResult } from "./views";
+
+/** Versions the generated app is tested with (see ADR-026). */
+export const VERSIONS = {
+  react: "^19.3.1",
+  "react-dom": "^19.3.1",
+  "react-router": "^8.5.3",
+  vite: "^8.4.0",
+  "@vitejs/plugin-react": "^6.3.0",
+  typescript: "~6.0.3",
+  "@types/react": "^19.3.3",
+  "@types/react-dom": "^19.3.0",
+  concurrently: "^10.0.7",
+  express: "^5.3.0",
+  ejs: "^7.0.2",
+} as const;
+
+export type OutputFiles = Map<string, string | Uint8Array>;
+
+export type GenerateAppInput = {
+  /** Project name, for package names and the page title. */
+  name: string;
+  /** Every project file (node_modules, .git and .env already left out). */
+  files: ReadonlyMap<string, Uint8Array>;
+  scan: AppScan;
+  pages: readonly PageResult[];
+  /** The runtime templates, keyed like "server/ejs2react-server.cjs". */
+  runtime: ReadonlyMap<string, string>;
+};
+
+export type GeneratedApp = {
+  files: OutputFiles;
+  /** npm packages the server uses but its package.json doesn't list. */
+  addedDependencies: string[];
+  /** process.env names the server reads (for .env.example). */
+  envNames: string[];
+  /** Where the converted pages ended up: template → output path. */
+  pageFiles: Map<string, string>;
+};
+
+const decoder = new TextDecoder();
+const text = (bytes: Uint8Array | undefined): string =>
+  bytes ? decoder.decode(bytes) : "";
+
+export function generateApp(input: GenerateAppInput): GeneratedApp {
+  const { scan } = input;
+  const out: OutputFiles = new Map();
+  const slug = slugify(input.name);
+
+  // ── apps/server: the original project, two small edits ──────────────────
+  const edits = new Map<string, Edit[]>();
+  const edit = (file: string, e: Edit) => {
+    edits.set(file, [...(edits.get(file) ?? []), e]);
+  };
+  for (const ext of scan.externalExpress)
+    edit(ext.file, { start: ext.start, end: ext.end, text: '"express"' });
+  const runtimePath = relativeImport(scan.entry, "ejs2react/server.cjs");
+  const comment =
+    "// ejs2react: /api + the React build (see MIGRATION_REPORT.html)";
+  if (scan.moduleType === "module") {
+    const source = text(input.files.get(scan.entry));
+    const top = source.startsWith("#!") ? source.indexOf("\n") + 1 : 0;
+    edit(scan.entry, {
+      start: top,
+      end: top,
+      text: `import ejs2react from ${JSON.stringify(runtimePath)};\n`,
+    });
+    edit(scan.entry, {
+      start: scan.insertAt,
+      end: scan.insertAt,
+      text: `\nejs2react(${scan.app}); ${comment}`,
+    });
+  } else {
+    edit(scan.entry, {
+      start: scan.insertAt,
+      end: scan.insertAt,
+      text: `\nrequire(${JSON.stringify(runtimePath)})(${scan.app}); ${comment}`,
+    });
+  }
+  for (const [path, bytes] of input.files) {
+    const fileEdits = edits.get(path);
+    out.set(
+      `apps/server/${path}`,
+      fileEdits ? applyEdits(text(bytes), fileEdits) : bytes,
+    );
+  }
+
+  const viewProps: Record<string, { props: Shape }> = {};
+  for (const page of input.pages) {
+    if (page.status === "converted")
+      viewProps[page.template] = { props: page.result.props };
+  }
+  out.set(
+    "apps/server/ejs2react/server.cjs",
+    runtimeFile(input.runtime, "server/ejs2react-server.cjs"),
+  );
+  out.set(
+    "apps/server/ejs2react/views.json",
+    `${JSON.stringify({ webDist: "../web/dist", views: viewProps }, null, 2)}\n`,
+  );
+
+  const deps = serverDependencies(input.files);
+  const original = parsePackage(input.files.get("package.json"));
+  const listed = {
+    ...original.devDependencies,
+    ...original.dependencies,
+  };
+  const addedDependencies = deps.filter((d) => !(d in listed));
+  const dependencies: Record<string, string> = { ...original.dependencies };
+  for (const d of addedDependencies)
+    dependencies[d] =
+      d in VERSIONS ? VERSIONS[d as keyof typeof VERSIONS] : "latest";
+  // ejs stays: Express's view lookup loads the engine to find templates
+  for (const d of ["express", "ejs"] as const) dependencies[d] ??= VERSIONS[d];
+  const startTarget =
+    /^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ?? scan.entry;
+  out.set(
+    "apps/server/package.json",
+    json({
+      ...original.raw,
+      name: `${slug}-server`,
+      private: true,
+      scripts: {
+        ...original.scripts,
+        start: original.scripts?.start ?? `node ${startTarget}`,
+        dev: `node --watch ${startTarget}`,
+      },
+      dependencies: sortKeys(dependencies),
+    }),
+  );
+
+  // ── apps/web: Vite + React ────────────────────────────────────────────────
+  for (const [key, source] of input.runtime) {
+    if (!key.startsWith("web/")) continue;
+    out.set(
+      `apps/web/${key.slice("web/".length)}`,
+      source
+        .replaceAll("__SERVER_PORT__", String(scan.port))
+        .replaceAll("__APP_NAME__", input.name),
+    );
+  }
+  out.set(
+    "apps/web/package.json",
+    json({
+      name: `${slug}-web`,
+      private: true,
+      type: "module",
+      scripts: {
+        dev: "vite",
+        build: "vite build",
+        typecheck: "tsc --noEmit",
+        preview: "vite preview",
+      },
+      dependencies: versions(["react", "react-dom", "react-router"]),
+      devDependencies: versions([
+        "@types/react",
+        "@types/react-dom",
+        "@vitejs/plugin-react",
+        "typescript",
+        "vite",
+      ]),
+    }),
+  );
+
+  // pages and partials, one tree per views folder
+  const pageFiles = new Map<string, string>();
+  const imports: string[] = [];
+  const entries: string[] = [];
+  const usedNames = new Set<string>();
+  for (const page of input.pages) {
+    if (page.status !== "converted") continue;
+    const prefix =
+      scan.viewsDirs.length > 1 ? `${slugify(page.root || "root")}/` : "";
+    for (const f of page.result.files) {
+      const path = `apps/web/src/pages/${prefix}${f.module}.tsx`;
+      if (!out.has(path)) out.set(path, f.component.code);
+    }
+    const module = `${prefix}${page.result.files[0]?.module ?? ""}`;
+    pageFiles.set(page.template, `apps/web/src/pages/${module}.tsx`);
+    let name = componentName(module.replaceAll("/", "-"));
+    for (let i = 2; usedNames.has(name); i++)
+      name = `${componentName(module.replaceAll("/", "-"))}${i}`;
+    usedNames.add(name);
+    imports.push(`import ${name} from "./pages/${module}";`);
+    entries.push(
+      `  ${JSON.stringify(page.template)}: {\n    component: ${name},\n    props: ${JSON.stringify(page.result.props)},\n  },`,
+    );
+  }
+  out.set(
+    "apps/web/src/views.ts",
+    [
+      "// Generated by ejs2react: the template each res.render() resolves to → its component,",
+      "// and the props it reads (the server sends only those; dates are revived).",
+      'import type { ViewEntry } from "./ejs2react/runtime";',
+      ...imports,
+      "",
+      "export const VIEWS: Record<string, ViewEntry> = {",
+      ...entries,
+      "};",
+      "",
+    ].join("\n"),
+  );
+
+  // static folders → public/ (Vite serves them in dev and copies them to dist)
+  for (const { mount, dir } of scan.staticDirs) {
+    const base = mount === "/" ? "" : `${mount.replace(/^\/|\/$/g, "")}/`;
+    for (const [path, bytes] of input.files) {
+      if (dir !== "" && !path.startsWith(`${dir}/`)) continue;
+      const rel = dir === "" ? path : path.slice(dir.length + 1);
+      out.set(`apps/web/public/${base}${rel}`, bytes);
+    }
+  }
+
+  // ── root ──────────────────────────────────────────────────────────────────
+  out.set(
+    "package.json",
+    json({
+      name: slug,
+      private: true,
+      workspaces: ["apps/server", "apps/web"],
+      // react-router 8 needs Node 22.22+
+      engines: { node: ">=22.22" },
+      scripts: {
+        dev: 'concurrently -n server,web -c blue,magenta "npm run dev -w apps/server" "npm run dev -w apps/web"',
+        build: "npm run build -w apps/web",
+        start: "npm start -w apps/server",
+        typecheck: "npm run typecheck -w apps/web",
+      },
+      devDependencies: versions(["concurrently"]),
+    }),
+  );
+  out.set("apps/web/.gitignore", "node_modules\ndist\n");
+  out.set(".gitignore", "node_modules\ndist\n.env\n");
+  const envNames = environmentNames(input.files);
+  if (envNames.length > 0)
+    out.set(
+      ".env.example",
+      `# Variables the server reads (names only; ejs2react never copies .env)\n${envNames.map((n) => `${n}=`).join("\n")}\n`,
+    );
+
+  return { files: out, addedDependencies, envNames, pageFiles };
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+type Edit = { start: number; end: number; text: string };
+
+/** Apply edits from the end, so earlier offsets stay valid. */
+function applyEdits(source: string, edits: readonly Edit[]): string {
+  let out = source;
+  for (const e of [...edits].sort((a, b) => b.start - a.start))
+    out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  return out;
+}
+
+function relativeImport(from: string, to: string): string {
+  const rel = posix.relative(posix.dirname(from), to);
+  return rel.startsWith(".") ? rel : `./${rel}`;
+}
+
+function runtimeFile(
+  runtime: ReadonlyMap<string, string>,
+  key: string,
+): string {
+  const source = runtime.get(key);
+  if (source === undefined)
+    throw new Error(`ejs2react runtime file missing: ${key}`);
+  return source;
+}
+
+type PackageJson = {
+  raw: Record<string, unknown>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  scripts?: Record<string, string>;
+};
+
+function parsePackage(bytes: Uint8Array | undefined): PackageJson {
+  if (!bytes) return { raw: {} };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text(bytes));
+  } catch {
+    return { raw: {} };
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return { raw: {} };
+  const record = raw as Record<string, unknown>;
+  const strings = (v: unknown): Record<string, string> | undefined =>
+    typeof v === "object" && v !== null
+      ? Object.fromEntries(
+          Object.entries(v).filter(
+            (e): e is [string, string] => typeof e[1] === "string",
+          ),
+        )
+      : undefined;
+  const result: PackageJson = { raw: record };
+  const dependencies = strings(record.dependencies);
+  const devDependencies = strings(record.devDependencies);
+  const scripts = strings(record.scripts);
+  if (dependencies) result.dependencies = dependencies;
+  if (devDependencies) result.devDependencies = devDependencies;
+  if (scripts) result.scripts = scripts;
+  return result;
+}
+
+/** npm packages the server's JS imports (not Node built-ins, not relative). */
+function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
+  const found = new Set<string>();
+  for (const [path, bytes] of files) {
+    if (!/\.(c|m)?js$/.test(path)) continue;
+    const parsed = parseJs(path, text(bytes));
+    if (!parsed) continue;
+    walkJs(parsed.program, (n) => {
+      const spec =
+        requiredPath(n) ??
+        (n.type === "ImportDeclaration" || n.type === "ImportExpression"
+          ? stringValue(n.source)
+          : undefined);
+      if (spec === undefined || spec.startsWith(".") || spec.startsWith("/"))
+        return undefined;
+      if (isBuiltin(spec)) return undefined;
+      const parts = spec.split("/");
+      found.add(
+        spec.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] ?? spec),
+      );
+      return undefined;
+    });
+  }
+  return [...found].sort();
+}
+
+/** process.env.NAME and process.env["NAME"] → NAME */
+function environmentNames(files: ReadonlyMap<string, Uint8Array>): string[] {
+  const names = new Set<string>();
+  for (const [path, bytes] of files) {
+    if (!/\.(c|m)?js$/.test(path)) continue;
+    const parsed = parseJs(path, text(bytes));
+    if (!parsed) continue;
+    walkJs(parsed.program, (n) => {
+      if (
+        n.type === "MemberExpression" &&
+        n.object.type === "MemberExpression" &&
+        n.object.object.type === "Identifier" &&
+        n.object.object.name === "process" &&
+        n.object.property.type === "Identifier" &&
+        n.object.property.name === "env"
+      ) {
+        const name =
+          !n.computed && n.property.type === "Identifier"
+            ? n.property.name
+            : stringValue(n.property);
+        if (name) names.add(name);
+      }
+      return undefined;
+    });
+  }
+  return [...names].sort();
+}
+
+function slugify(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "app"
+  );
+}
+
+function json(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function sortKeys(r: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(r).sort(([a], [b]) => a.localeCompare(b)),
+  );
+}
+
+/** versions(["react"]) → { react: "^19.3.1" } */
+function versions(
+  keys: readonly (keyof typeof VERSIONS)[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of keys) out[k] = VERSIONS[k];
+  return out;
+}
