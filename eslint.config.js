@@ -44,6 +44,11 @@ export default defineConfig([
         "error",
         { considerDefaultExhaustiveForUnions: true },
       ],
+      // `onClick={() => setTab("x")}` is the normal React idiom.
+      "@typescript-eslint/no-confusing-void-expression": [
+        "error",
+        { ignoreArrowShorthand: true },
+      ],
       // Numbers in template strings are fine: `line ${loc.line}`
       "@typescript-eslint/restrict-template-expressions": [
         "error",
