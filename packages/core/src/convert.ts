@@ -14,7 +14,9 @@ import type { Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
-import { parseTemplate } from "./parsers/parse";
+import { tokenizeEjs } from "./parsers/ejs/tokenize";
+import { opensDocument, parseIncludeCall } from "./parsers/include";
+import { legacyInclude, parseTemplate } from "./parsers/parse";
 import {
   dirname,
   joinPath,
@@ -56,6 +58,8 @@ export type ConvertResult = {
   report: VerifyReport | undefined;
 };
 
+type Graph = { parsed: Map<string, Parsed>; sources: Record<string, string> };
+
 type Parsed = {
   path: string;
   nodes: Node[];
@@ -68,44 +72,24 @@ export async function convertTemplate(
   const entry = normalizePath(input.entry);
   const root = dirname(entry);
 
-  // 1. Parse the page and, transitively, every partial it includes.
-  const parsed = new Map<string, Parsed>();
-  const sources: Record<string, string> = {};
-  const queue = [entry];
-  for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-    if (parsed.has(path)) continue;
-    const source = input.load(path);
-    if (source === undefined) {
+  // 1. Parse the page and every partial it includes. Layout partials (a
+  //    header that opens <body>, a footer that closes it) can't stand alone
+  //    as components, so they're spliced into their parents (ADR-021).
+  const layouts = findLayoutPartials(entry, input.load);
+  const attempt = parseGraph(entry, input.load, new Set(layouts.keys()));
+  if (!attempt.ok) {
+    // If splicing didn't balance the page, a partial's own error explains it best.
+    const own = [...layouts.values()].find((e) => e !== undefined);
+    if (own && attempt.error.code === "UNBALANCED_HTML") {
       return err({
-        code: "INCLUDE_NOT_FOUND",
-        message: `Template not found: ${path}`,
-        file: path,
+        ...own,
+        message: `${own.message} (ejs2react also tried splicing this partial into the page as a layout partial; the page is still unbalanced.)`,
       });
     }
-    sources[path] = source;
-    const nodes = parseTemplate(source);
-    if (!nodes.ok) return err({ ...nodes.error, file: path });
-
-    const includes = new Map<string, string>();
-    let missing: Issue | undefined;
-    walk(nodes.value, (n) => {
-      if (n.kind !== "include" || includes.has(n.path)) return;
-      const target = resolveIncludePath(path, n.path);
-      if (input.load(target) === undefined) {
-        missing ??= {
-          code: "INCLUDE_NOT_FOUND",
-          message: `include("${n.path}") → ${target} doesn't exist.`,
-          loc: n.loc,
-          file: path,
-        };
-        return;
-      }
-      includes.set(n.path, target);
-      queue.push(target);
-    });
-    if (missing) return err(missing);
-    parsed.set(path, { path, nodes: nodes.value, includes });
+    return attempt;
   }
+  const graph = attempt.value;
+  const { parsed, sources } = graph;
 
   // 2. Each template's props: its own, plus what its partials need from the
   //    shared data (minus keys the include call passes explicitly).
@@ -218,4 +202,93 @@ function argKeys(args: string | undefined): Set<string> {
     // not an object literal: nothing is known to be passed
   }
   return keys;
+}
+
+/** Parse the page and, transitively, its partials (layout partials inlined). */
+function parseGraph(
+  entry: string,
+  load: LoadTemplate,
+  layouts: ReadonlySet<string>,
+): Result<Graph, Issue> {
+  const parsed = new Map<string, Parsed>();
+  const sources: Record<string, string> = {};
+  const inline = (path: string): string | undefined => {
+    if (!layouts.has(path)) return undefined;
+    const source = load(path);
+    if (source !== undefined) sources[path] = source; // the EJS render still needs it
+    return source;
+  };
+
+  const queue = [entry];
+  for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    if (parsed.has(path)) continue;
+    const source = load(path);
+    if (source === undefined) {
+      return err({
+        code: "INCLUDE_NOT_FOUND",
+        message: `Template not found: ${path}`,
+        file: path,
+      });
+    }
+    sources[path] = source;
+    const nodes = parseTemplate(source, { file: path, inline });
+    if (!nodes.ok)
+      return err({ ...nodes.error, file: nodes.error.file ?? path });
+
+    const includes = new Map<string, string>();
+    let missing: Issue | undefined;
+    walk(nodes.value, (n) => {
+      if (n.kind !== "include" || includes.has(n.path)) return;
+      const target = resolveIncludePath(path, n.path);
+      if (load(target) === undefined) {
+        missing ??= {
+          code: "INCLUDE_NOT_FOUND",
+          message: `include("${n.path}") → ${target} doesn't exist.`,
+          loc: n.loc,
+          file: path,
+        };
+        return;
+      }
+      includes.set(n.path, target);
+      queue.push(target);
+    });
+    if (missing) return err(missing);
+    parsed.set(path, { path, nodes: nodes.value, includes });
+  }
+  return ok({ parsed, sources });
+}
+
+/**
+ * Partials that only make sense spliced into a page: they open <html>/<body>
+ * without closing it, or close tags they never opened. Maps each one to its
+ * own parse error (undefined for "opens the document" partials).
+ */
+function findLayoutPartials(
+  entry: string,
+  load: LoadTemplate,
+): Map<string, Issue | undefined> {
+  const layouts = new Map<string, Issue | undefined>();
+  const seen = new Set<string>();
+  const queue = [entry];
+  for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const source = load(path);
+    if (source === undefined) continue; // reported by parseGraph
+    const tokens = tokenizeEjs(source);
+    if (!tokens.ok) continue; // reported by parseGraph
+    for (const t of tokens.value.map(legacyInclude)) {
+      const call = t.kind === "output" ? parseIncludeCall(t.code) : undefined;
+      if (call) queue.push(resolveIncludePath(path, call.path));
+    }
+    if (path === entry) continue;
+    if (opensDocument(source)) {
+      layouts.set(path, undefined);
+      continue;
+    }
+    const alone = parseTemplate(source);
+    if (!alone.ok && alone.error.code === "UNBALANCED_HTML")
+      layouts.set(path, { ...alone.error, file: path });
+  }
+  return layouts;
 }

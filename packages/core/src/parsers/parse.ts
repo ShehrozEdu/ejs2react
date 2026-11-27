@@ -7,12 +7,32 @@ import { ok, type Result } from "../result";
 import { buildBlocks } from "./ejs/blocks";
 import { tokenizeEjs, type EjsToken } from "./ejs/tokenize";
 import { buildTree } from "./html/build";
+import { inlinePartials, type InlineSource } from "./include";
 import { createLocator } from "./locate";
 
-export function parseTemplate(source: string): Result<Node[], Issue> {
+export type ParseOptions = {
+  /** This template's path ("/"-separated), used to resolve includes. */
+  file?: string;
+  /** Layout partials to splice in instead of keeping as include nodes. */
+  inline?: InlineSource;
+};
+
+export function parseTemplate(
+  source: string,
+  options: ParseOptions = {},
+): Result<Node[], Issue> {
   const tokens = tokenizeEjs(source);
   if (!tokens.ok) return tokens;
-  const normalized = tokens.value.map(legacyInclude);
+  let normalized = tokens.value.map(legacyInclude);
+  if (options.inline) {
+    const inlined = inlinePartials(
+      normalized,
+      options.file ?? "",
+      options.inline,
+    );
+    if (!inlined.ok) return inlined;
+    normalized = inlined.value.map(legacyInclude);
+  }
   const flows = buildBlocks(source, normalized);
   if (!flows.ok) return flows;
   const tree = buildTree(flows.value, normalized, createLocator(source));
@@ -24,7 +44,7 @@ export function parseTemplate(source: string): Result<Node[], Issue> {
  * EJS 1/2 had `<% include header %>` (no quotes, no call). Rewrite it into the
  * modern `<%- include("header") %>` form so the rest of the parser sees one shape.
  */
-function legacyInclude(t: EjsToken): EjsToken {
+export function legacyInclude(t: EjsToken): EjsToken {
   if (t.kind !== "scriptlet") return t;
   const m = /^\s*include\s+([\w./-]+)\s*$/.exec(t.code);
   if (!m?.[1]) return t;

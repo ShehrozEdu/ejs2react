@@ -235,11 +235,14 @@ export class JsxPrinter {
     }
     // <title> must have a single string child in React.
     if (lower === "title" && children.length > 0) {
-      const lit =
-        children.length === 1 && children[0]?.kind === "text"
-          ? undefined
-          : this.textLiteral(children);
-      if (lit !== undefined) return `<title${spaced(attrs)}>{${lit}}</title>`;
+      const [first] = children;
+      const lone = children.length === 1 ? first : undefined;
+      if (lone?.kind === "expr" && lone.escaped) {
+        return `<title${spaced(attrs)}>{${lone.code}}</title>`;
+      }
+      if (lone?.kind !== "text") {
+        return `<title${spaced(attrs)}>{${this.textLiteral(children)}}</title>`;
+      }
     }
 
     const cleaned = clean(children, ctx);
