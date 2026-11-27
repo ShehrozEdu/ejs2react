@@ -53,6 +53,12 @@ describe("convertTemplate", () => {
       "partials/Footer",
     ]);
     expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+    expect(r.value.templates.sort()).toEqual([
+      "views/index.ejs",
+      "views/partials/footer.ejs",
+      "views/partials/header.ejs",
+      "views/partials/user-card.ejs",
+    ]);
   });
 
   it("page props include what partials need from shared data", async () => {
@@ -116,6 +122,8 @@ describe("convertTemplate", () => {
     const code = r.value.files[0]?.component.code ?? "";
     expect(code).not.toMatch(/<(html|head|body)\b/);
     expect(code).toContain("<title>{title}</title>");
+    // no whitespace left over from between </head> and <body>
+    expect(code).not.toContain('{" "}');
     expect(r.value.warnings.map((w) => w.code).sort()).toEqual([
       "DOCUMENT_ATTRIBUTES", // <html lang>
       "DOCUMENT_ATTRIBUTES", // <body class>

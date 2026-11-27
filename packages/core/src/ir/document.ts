@@ -14,7 +14,10 @@ export type Unwrapped = { nodes: Node[]; warnings: Issue[] };
 export function unwrapDocument(nodes: readonly Node[]): Unwrapped {
   const warnings: Issue[] = [];
 
-  const list = (items: readonly Node[]): Node[] => items.flatMap(one);
+  // Unwrapping puts texts side by side (after </head>, after <body>): merge
+  // them, so the generator sees one whitespace run and can drop it.
+  const list = (items: readonly Node[]): Node[] =>
+    mergeTexts(items.flatMap(one));
   const one = (n: Node): Node[] => {
     switch (n.kind) {
       case "element": {
@@ -60,4 +63,19 @@ export function unwrapDocument(nodes: readonly Node[]): Unwrapped {
   };
 
   return { nodes: list(nodes), warnings };
+}
+
+function mergeTexts(nodes: Node[]): Node[] {
+  const out: Node[] = [];
+  for (const n of nodes) {
+    const last = out.at(-1);
+    if (n.kind === "text" && last?.kind === "text") {
+      out[out.length - 1] = {
+        ...last,
+        value: last.value + n.value,
+        loc: { ...last.loc, end: n.loc.end },
+      };
+    } else out.push(n);
+  }
+  return out;
 }

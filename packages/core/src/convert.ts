@@ -67,6 +67,8 @@ export type ConvertResult = {
   props: Shape;
   datasets: readonly Dataset[];
   report: VerifyReport | undefined;
+  /** Every template the page uses: the page, its partials and spliced layout partials. */
+  templates: string[];
 };
 
 type Graph = { parsed: Map<string, Parsed>; sources: Record<string, string> };
@@ -205,7 +207,14 @@ export async function convertTemplate(
           normalize: { ignoreShellAttributes: input.shell === "fragment" },
         });
 
-  return ok({ files, warnings, props, datasets, report });
+  return ok({
+    files,
+    warnings,
+    props,
+    datasets,
+    report,
+    templates: Object.keys(sources),
+  });
 }
 
 /** Keys of an object literal passed to include(): `{ title: "x", user }` → title, user */
