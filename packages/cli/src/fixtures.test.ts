@@ -16,17 +16,36 @@ const ROOT = resolve(import.meta.dirname, "../../../fixtures");
 type Fixture = { dir: string; entry: string; expectError?: IssueCode };
 
 const FIXTURES: Fixture[] = [
+  // ── written by us ──
   { dir: "own/blog", entry: "views/index.ejs" },
   { dir: "own/blog", entry: "views/post.ejs" },
   { dir: "own/forms", entry: "views/signup.ejs" },
   { dir: "own/orders", entry: "views/orders.ejs" },
   { dir: "own/dashboard", entry: "views/dashboard.ejs" },
-  // Header opens <body>, footer closes it: JSX can't express that (by design).
+  // header partial opens <body>, footer closes it: spliced in (ADR-021)
+  { dir: "own/split-layout", entry: "views/page.ejs" },
+  // an element opened in one if-branch and closed after the if: can't be JSX
   {
-    dir: "own/split-layout",
+    dir: "own/broken-branch",
     entry: "views/page.ejs",
     expectError: "UNBALANCED_HTML",
   },
+  // ── expressjs/express examples (MIT, see fixtures/SOURCES.md) ──
+  { dir: "express/auth", entry: "views/login.ejs" },
+  { dir: "express/ejs", entry: "views/users.html" },
+  { dir: "express/error-pages", entry: "views/index.ejs" },
+  { dir: "express/error-pages", entry: "views/404.ejs" },
+  { dir: "express/error-pages", entry: "views/500.ejs" },
+  { dir: "express/mvc", entry: "controllers/pet/views/edit.ejs" },
+  { dir: "express/mvc", entry: "controllers/pet/views/show.ejs" },
+  { dir: "express/mvc", entry: "views/404.ejs" },
+  { dir: "express/mvc", entry: "views/5xx.ejs" },
+  { dir: "express/route-separation", entry: "views/index.ejs" },
+  { dir: "express/route-separation", entry: "views/posts/index.ejs" },
+  { dir: "express/route-separation", entry: "views/users/index.ejs" },
+  { dir: "express/route-separation", entry: "views/users/edit.ejs" },
+  { dir: "express/route-separation", entry: "views/users/view.ejs" },
+  { dir: "express/view-locals", entry: "views/index.ejs" },
 ];
 
 function explain(report: VerifyReport | undefined): string {
@@ -66,7 +85,12 @@ describe.each(FIXTURES)(
         ).toBe(true);
         for (const f of result.value.files) {
           await expect(f.component.code).toMatchFileSnapshot(
-            join(base, "expected", `${f.module}.tsx`),
+            join(
+              base,
+              "expected",
+              entry.replace(/.[a-z]+$/, ""),
+              `${f.module}.tsx`,
+            ),
           );
         }
       },

@@ -176,3 +176,17 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** keep every whitespace node as `{" "}` (faithful but unreadable); `&&` for ifs; a wrapper `<div>` for raw HTML (changes the DOM).
 - **Why:** readable output that still renders the same, with the verifier as the safety net. Every choice that can change output is either verified or flagged.
 - **Known limits:** `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order.
+
+## ADR-021: Splice layout partials into the page
+
+- **Date:** 2026-11-27
+- **Decision:** A partial that opens `<html>`/`<body>` without closing them, or that is unbalanced on its own (a footer with `</body></html>`), is a _layout partial_. A pre-pass over the include graph finds them, and the page is parsed with their tokens spliced in, so the page itself becomes one balanced component. Object-literal include args become uniquely named locals (`const headTitle = …`), and the partial's code is renamed to match (acorn tokenizer, so scriptlet fragments work). Includes _inside_ a spliced partial are rebased to the page's folder. Balanced partials stay separate components. If splicing doesn't balance the page, the partial's own error is reported.
+- **Alternatives:** Reject the pattern (`UNBALANCED_HTML`); generate a React layout component with `children` (needs the page split at the include points, which only works for strictly nested layouts).
+- **Why:** header/footer partials are the most common EJS layout in real apps: 11 of the 15 Express example pages use it. Splicing is exact (the EJS output is literally the concatenation), so the verifier can still prove the result. A `Layout` component is nicer and can come later, with the verifier checking it the same way.
+- **Limit:** non-literal include args (`include('head', data)`) on a layout partial can't be renamed safely, so they're an error.
+
+## ADR-022: The normalizer orders `<head>` children
+
+- **Date:** 2026-11-27
+- **Decision:** Inside `<head>`, the normalizer stable-sorts children by kind: meta, title, base, link, style, script, other.
+- **Why:** React 19 manages `<head>` and emits `<title>` before stylesheet `<link>`s whatever the JSX order. Head order doesn't change the rendered page, except stylesheet/script order among themselves, which a stable sort keeps. Found by the Express `mvc` fixture.
