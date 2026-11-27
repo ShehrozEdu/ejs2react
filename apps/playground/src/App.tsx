@@ -10,20 +10,27 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { EXAMPLES, type Example } from "./examples";
 
 type Outcome =
-  | { status: "working" }
   | { status: "converted"; result: ConvertResult }
-  | { status: "failed"; issue: Issue };
+  | { status: "failed"; issue: Issue }
+  /** A bug in ejs2react itself (core threw instead of returning an Issue). */
+  | { status: "crashed"; message: string };
 
 type OutputTab = "react" | "proof" | "html" | "warnings";
 
-const FIRST = EXAMPLES[0] as Example;
+/** `…/#form` opens the "form" example, so examples can be linked to. */
+const FIRST: Example =
+  EXAMPLES.find((e) => `#${e.id}` === window.location.hash) ??
+  (EXAMPLES[0] as Example);
 
 export function App() {
   const [example, setExample] = useState<Example>(FIRST);
   const [files, setFiles] = useState<Record<string, string>>(FIRST.files);
   const [activeFile, setActiveFile] = useState(FIRST.entry);
   const [dataText, setDataText] = useState(FIRST.data);
-  const [outcome, setOutcome] = useState<Outcome>({ status: "working" });
+  // The last finished conversion stays on screen while the next one runs,
+  // so the output doesn't flash empty on every keystroke.
+  const [outcome, setOutcome] = useState<Outcome | undefined>();
+  const [working, setWorking] = useState(true);
   const [tab, setTab] = useState<OutputTab>("proof");
   const [module, setModule] = useState(0);
   const [dataset, setDataset] = useState(0);
@@ -34,20 +41,28 @@ export function App() {
   useEffect(() => {
     if (data.kind === "invalid") return;
     let cancelled = false;
-    setOutcome({ status: "working" });
+    setWorking(true);
     const timer = setTimeout(() => {
       void convertTemplate({
         entry: example.entry,
         load: (path) => files[path],
         ...(data.kind === "datasets" ? { datasets: data.datasets } : {}),
-      }).then((r) => {
-        if (cancelled) return;
-        setOutcome(
-          r.ok
-            ? { status: "converted", result: r.value }
-            : { status: "failed", issue: r.error },
-        );
-      });
+      })
+        .then(
+          (r): Outcome =>
+            r.ok
+              ? { status: "converted", result: r.value }
+              : { status: "failed", issue: r.error },
+          (e: unknown): Outcome => ({
+            status: "crashed",
+            message: e instanceof Error ? e.message : String(e),
+          }),
+        )
+        .then((next) => {
+          if (cancelled) return;
+          setOutcome(next);
+          setWorking(false);
+        });
     }, 300);
     return () => {
       cancelled = true;
@@ -58,6 +73,7 @@ export function App() {
   const pick = (id: string) => {
     const next = EXAMPLES.find((e) => e.id === id);
     if (!next) return;
+    window.history.replaceState(null, "", `#${next.id}`);
     setExample(next);
     setFiles(next.files);
     setActiveFile(next.entry);
@@ -66,8 +82,19 @@ export function App() {
     setDataset(0);
   };
 
-  const result = outcome.status === "converted" ? outcome.result : undefined;
+  const result = outcome?.status === "converted" ? outcome.result : undefined;
   const report = result?.report;
+  // Indexes into lists that can shrink while editing (a partial removed…)
+  const shownModule = result?.files[module] ? module : 0;
+  const shownDataset = report?.results[dataset] ? dataset : 0;
+  const reactWarnings = [
+    ...new Set(
+      (report?.results ?? []).flatMap((r) =>
+        r.status === "equal" || r.status === "different" ? r.reactWarnings : [],
+      ),
+    ),
+  ];
+  const warningCount = (result?.warnings.length ?? 0) + reactWarnings.length;
 
   return (
     <div className="app">
@@ -86,7 +113,11 @@ export function App() {
             ))}
           </select>
         </label>
-        <Status outcome={outcome} invalidData={data.kind === "invalid"} />
+        <Status
+          outcome={outcome}
+          working={working}
+          invalidData={data.kind === "invalid"}
+        />
       </header>
 
       <main className="panes">
@@ -142,11 +173,19 @@ export function App() {
               id="warnings"
               tab={tab}
               setTab={setTab}
-              label={`Warnings (${result?.warnings.length ?? 0})`}
+              label={`Warnings (${warningCount})`}
             />
           </div>
 
-          {outcome.status === "failed" && <IssueBox issue={outcome.issue} />}
+          {outcome?.status === "failed" && <IssueBox issue={outcome.issue} />}
+          {outcome?.status === "crashed" && (
+            <div className="issue">
+              <p>
+                ejs2react crashed (a bug in the tool, not in your template):
+              </p>
+              <p>{outcome.message}</p>
+            </div>
+          )}
 
           {result && tab === "react" && (
             <>
@@ -154,7 +193,7 @@ export function App() {
                 {result.files.map((f, i) => (
                   <button
                     key={f.module}
-                    className={i === module ? "chip active" : "chip"}
+                    className={i === shownModule ? "chip active" : "chip"}
                     onClick={() => setModule(i)}
                   >
                     {f.module}.tsx
@@ -162,7 +201,7 @@ export function App() {
                 ))}
               </div>
               <pre className="code out">
-                {result.files[module]?.component.code ?? ""}
+                {result.files[shownModule]?.component.code ?? ""}
               </pre>
             </>
           )}
@@ -192,24 +231,29 @@ export function App() {
                 {report.results.map((r, i) => (
                   <button
                     key={r.name}
-                    className={i === dataset ? "chip active" : "chip"}
+                    className={i === shownDataset ? "chip active" : "chip"}
                     onClick={() => setDataset(i)}
                   >
                     {r.name}
                   </button>
                 ))}
               </div>
-              <HtmlCompare r={report.results[dataset]} />
+              <HtmlCompare r={report.results[shownDataset]} />
             </>
           )}
 
           {result && tab === "warnings" && (
             <ul className="warnings">
-              {result.warnings.length === 0 && <li>No warnings.</li>}
+              {warningCount === 0 && <li>No warnings.</li>}
               {result.warnings.map((w, i) => (
                 <li key={i}>
                   <code>{w.code}</code> {w.file}
                   {w.loc ? `:${w.loc.line}` : ""} — {w.message}
+                </li>
+              ))}
+              {reactWarnings.map((w) => (
+                <li key={w}>
+                  <code>REACT</code> React warned while rendering — {w}
                 </li>
               ))}
             </ul>
@@ -246,14 +290,17 @@ function TabButton(props: {
 
 function Status({
   outcome,
+  working,
   invalidData,
 }: {
-  outcome: Outcome;
+  outcome: Outcome | undefined;
+  working: boolean;
   invalidData: boolean;
 }) {
   if (invalidData) return <span className="badge bad">Fix the JSON</span>;
-  if (outcome.status === "working")
-    return <span className="badge">Converting…</span>;
+  if (working || !outcome) return <span className="badge">Converting…</span>;
+  if (outcome.status === "crashed")
+    return <span className="badge bad">Crashed</span>;
   if (outcome.status === "failed")
     return <span className="badge bad">Can't convert</span>;
   return outcome.result.report?.verified ? (
