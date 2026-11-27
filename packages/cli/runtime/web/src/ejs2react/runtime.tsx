@@ -1,0 +1,253 @@
+// Added by ejs2react: runs the converted pages in the browser.
+//
+// Every URL is handled by one route. It asks the server for the same URL
+// under /api; the original Express route answers with the view it would have
+// rendered and its data, and the matching component renders it. Links and
+// forms inside the pages are handled here too, so the old <a href> and
+// <form action> keep working without a full page load.
+
+import { useEffect, useState, type ComponentType } from "react";
+import {
+  BrowserRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router";
+
+/** The inferred type of a value (the same data ejs2react's core produces). */
+export type Inferred =
+  | { kind: "unknown" }
+  | { kind: "string" }
+  | { kind: "number" }
+  | { kind: "boolean" }
+  | { kind: "printable" }
+  | { kind: "date" }
+  | { kind: "function" }
+  | { kind: "array"; of: Inferred }
+  | { kind: "object"; fields: Shape };
+
+export type Shape = Record<string, { type: Inferred; optional: boolean }>;
+
+export type ViewEntry = {
+  // Each page has its own props type; this table holds all of them, and the
+  // data comes from the server, so the props can't be checked here.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  component: ComponentType<any>;
+  props: Shape;
+};
+
+type Page =
+  | {
+      kind: "view";
+      view: string;
+      data: Record<string, unknown>;
+      status: number;
+    }
+  /** Not a page: res.send(html), an error page, plain text. */
+  | { kind: "other"; body: string; status: number }
+  | { kind: "error"; message: string };
+
+type Answer = Page | { kind: "redirect"; to: string };
+
+/** Ask the original route (under /api) what this URL shows. */
+async function request(url: string, init?: RequestInit): Promise<Answer> {
+  let res: Response;
+  try {
+    res = await fetch(`/api${url}`, {
+      ...init,
+      credentials: "same-origin",
+      // "text/html": routes that use res.format() pick their page branch
+      headers: { Accept: "text/html", ...init?.headers },
+    });
+  } catch (e: unknown) {
+    return {
+      kind: "error",
+      message: `The server didn't answer (${e instanceof Error ? e.message : String(e)}). Is it running?`,
+    };
+  }
+  const body = await res.text();
+  const json = parseJson(body);
+  if (isRecord(json) && typeof json.redirect === "string")
+    return { kind: "redirect", to: json.redirect };
+  if (isRecord(json) && typeof json.view === "string" && isRecord(json.data))
+    return {
+      kind: "view",
+      view: json.view,
+      data: json.data,
+      status: res.status,
+    };
+  if (isRecord(json) && typeof json.error === "string")
+    return { kind: "error", message: json.error };
+  return { kind: "other", body, status: res.status };
+}
+
+export function Ejs2ReactApp({ views }: { views: Record<string, ViewEntry> }) {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="*" element={<CurrentPage views={views} />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+function CurrentPage({ views }: { views: Record<string, ViewEntry> }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [page, setPage] = useState<Page>();
+  const url = location.pathname + location.search;
+  // A form's answer, shown at the form's URL (see onSubmit)
+  const posted = (location.state as { page?: Page } | null)?.page;
+
+  useEffect(() => {
+    if (posted) {
+      setPage(posted);
+      return;
+    }
+    let cancelled = false;
+    void request(url).then((answer) => {
+      if (cancelled) return;
+      if (answer.kind === "redirect") go(answer.to, navigate, true);
+      else {
+        setPage(answer);
+        if (!location.hash) window.scrollTo(0, 0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // location.key: clicking the same link again reloads the page, like before
+  }, [url, location.key, location.hash, posted, navigate]);
+
+  // Links and forms in the converted pages
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const link =
+        e.target instanceof Element ? e.target.closest("a[href]") : null;
+      if (!(link instanceof HTMLAnchorElement)) return;
+      if (link.target && link.target !== "_self") return;
+      if (link.hasAttribute("download")) return;
+      const to = new URL(link.href);
+      if (to.origin !== window.location.origin || isFile(to.pathname)) return;
+      e.preventDefault();
+      void navigate(to.pathname + to.search + to.hash);
+    };
+
+    const onSubmit = (e: SubmitEvent) => {
+      const form = e.target;
+      if (!(form instanceof HTMLFormElement) || e.defaultPrevented) return;
+      if (form.target && form.target !== "_self") return;
+      const action = new URL(form.action || window.location.href);
+      if (action.origin !== window.location.origin) return;
+      e.preventDefault();
+      const data = new FormData(form, e.submitter);
+      const method = (
+        e.submitter?.getAttribute("formmethod") ?? form.method
+      ).toLowerCase();
+      const target = action.pathname + action.search;
+      if (method === "get") {
+        const query = new URLSearchParams();
+        for (const [k, v] of data)
+          if (typeof v === "string") query.append(k, v);
+        void navigate(`${action.pathname}?${query.toString()}`);
+        return;
+      }
+      const body =
+        form.enctype === "multipart/form-data"
+          ? data
+          : new URLSearchParams(
+              [...data].filter(
+                (pair): pair is [string, string] => typeof pair[1] === "string",
+              ),
+            );
+      void request(target, { method: "POST", body }).then((answer) => {
+        if (answer.kind === "redirect") go(answer.to, navigate, false);
+        else void navigate(target, { state: { page: answer } });
+      });
+    };
+
+    document.addEventListener("click", onClick);
+    document.addEventListener("submit", onSubmit);
+    return () => {
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("submit", onSubmit);
+    };
+  }, [navigate]);
+
+  if (!page) return null;
+  if (page.kind === "error")
+    return <p style={{ color: "crimson", padding: 16 }}>{page.message}</p>;
+  if (page.kind === "other")
+    return <div dangerouslySetInnerHTML={{ __html: page.body }} />;
+  const entry = views[page.view];
+  if (!entry)
+    return (
+      <p style={{ color: "crimson", padding: 16 }}>
+        The view {page.view} wasn&apos;t converted (see MIGRATION_REPORT.html).
+      </p>
+    );
+  const Component = entry.component;
+  return <Component {...reviveFields(page.data, entry.props)} />;
+}
+
+/** Same-origin redirects stay in the app; others leave it. */
+function go(
+  to: string,
+  navigate: ReturnType<typeof useNavigate>,
+  replace: boolean,
+): void {
+  const url = new URL(to, window.location.href);
+  if (url.origin !== window.location.origin) {
+    window.location.assign(url.href);
+    return;
+  }
+  void navigate(url.pathname + url.search + url.hash, { replace });
+}
+
+/** /style.css, /files/a.pdf: real files, not pages. */
+function isFile(pathname: string): boolean {
+  return /\.[a-z0-9]{1,8}$/i.test(pathname);
+}
+
+/** JSON turns Dates into strings: turn them back where the props say "date". */
+function reviveFields(
+  data: Record<string, unknown>,
+  shape: Shape,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...data };
+  for (const [key, field] of Object.entries(shape)) {
+    if (key in out) out[key] = revive(out[key], field.type);
+  }
+  return out;
+}
+
+function revive(value: unknown, type: Inferred): unknown {
+  if (value === null || value === undefined) return value;
+  switch (type.kind) {
+    case "date":
+      return typeof value === "string" ? new Date(value) : value;
+    case "array":
+      return Array.isArray(value)
+        ? value.map((v: unknown) => revive(v, type.of))
+        : value;
+    case "object":
+      return isRecord(value) ? reviveFields(value, type.fields) : value;
+    default:
+      return value;
+  }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
