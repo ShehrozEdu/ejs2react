@@ -15,8 +15,12 @@ export function renderEjs(
   files: TemplateFiles,
   data: Record<string, unknown>,
 ): Result<string, Issue> {
+  // Each template, with its include paths rewritten to root-absolute keys.
   const byPath = new Map(
-    Object.entries(files).map(([p, s]) => [normalizePath(p), s]),
+    Object.entries(files).map(([p, s]) => [
+      normalizePath(p),
+      rewriteIncludes(s, normalizePath(p)),
+    ]),
   );
   const entryPath = normalizePath(entry);
   const source = byPath.get(entryPath);
@@ -29,12 +33,15 @@ export function renderEjs(
   try {
     const html = ejs.render(source, data, {
       filename: entryPath,
-      includer: (path, from) => {
-        const resolved = resolveIncludePath(from ?? entryPath, path);
-        const template = byPath.get(resolved);
-        if (template === undefined)
-          throw new Error(`Included file not found: ${resolved}`);
-        return { filename: resolved, template };
+      // EJS gives the includer the path as written (our "/key"), plus its own
+      // guess at the full path, which we ignore.
+      includer: (path) => {
+        const key = normalizePath(path);
+        const template = byPath.get(key);
+        if (template === undefined) {
+          throw new Error(`Included file not found: ${key}`);
+        }
+        return { filename: key, template };
       },
     });
     return ok(html);
@@ -44,4 +51,21 @@ export function renderEjs(
       message: `The original template failed to render: ${e instanceof Error ? e.message : String(e)}`,
     });
   }
+}
+
+/** `include("x"` or `include('x'` with a literal path. */
+const INCLUDE_CALL = /\binclude\(\s*(['"`])([^'"`$]+)\1/g;
+
+/**
+ * `include('partials/x')` inside views/a.ejs → `include('/views/partials/x.ejs')`.
+ * EJS only tells the includer the *child's* path (and only when it exists on
+ * disk), never the parent's. Absolute keys make includes resolve the same
+ * way everywhere: on disk, in tests and in the browser.
+ */
+function rewriteIncludes(source: string, from: string): string {
+  return source.replace(
+    INCLUDE_CALL,
+    (_, quote: string, path: string) =>
+      `include(${quote}/${resolveIncludePath(from, path)}${quote}`,
+  );
 }
