@@ -25,6 +25,7 @@ type Hint =
   | "function"
   | "array"
   | "object"
+  | "date"
   | "lengthy";
 
 /** Mutable evidence about one data path. */
@@ -123,6 +124,7 @@ const ARRAY_METHODS = new Set([
   "shift",
   "unshift",
   "splice",
+  "entries",
 ]);
 /** Array methods whose callback's first parameter is one element. */
 const CALLBACK_METHODS = new Set([
@@ -136,6 +138,22 @@ const CALLBACK_METHODS = new Set([
   "flatMap",
 ]);
 const NUMBER_METHODS = new Set(["toFixed", "toPrecision"]);
+const DATE_METHODS = new Set([
+  "getFullYear",
+  "getMonth",
+  "getDate",
+  "getDay",
+  "getHours",
+  "getMinutes",
+  "getSeconds",
+  "getTime",
+  "toISOString",
+  "toDateString",
+  "toTimeString",
+  "toUTCString",
+  "toLocaleDateString",
+  "toLocaleTimeString",
+]);
 const PREDICATE_METHODS = new Set([
   "filter",
   "find",
@@ -180,6 +198,12 @@ const OPTIONS = {
 
 export class PropsInference {
   private readonly roots = new Map<string, Facts>();
+  /**
+   * `list.entries()` yields `[index, item]` pairs. A pair's facts map to
+   * the list's element, so `for (const [i, item] of list.entries())` types
+   * `item` like an element of `list`.
+   */
+  private readonly pairs = new WeakMap<Facts, Facts>();
 
   constructor(private readonly options: InferOptions = {}) {}
 
@@ -197,6 +221,7 @@ export class PropsInference {
     switch (n.kind) {
       case "element":
         for (const a of n.attrs) {
+          if (a.when !== undefined) this.expression(a.when, scope, "tested");
           for (const p of a.value ?? [])
             if (p.kind === "expr") this.expression(p.code, scope, "attribute");
         }
@@ -274,9 +299,39 @@ export class PropsInference {
     } catch {
       return undefined; // not parseable alone: nothing to learn from it
     }
-    const facts = this.use(ast, scope);
-    if (facts) applyUsage(facts, usage);
-    return facts;
+    const sources = this.values(ast, scope);
+    for (const f of sources) applyUsage(f, usage);
+    return sources[0];
+  }
+
+  /**
+   * Analyze `n` and return every data path its value can come from:
+   * `a || b` and `a ?? b` are a or b, `a && b` is b (a is only tested),
+   * `c ? a : b` is a or b. So `<%= name || "anon" %>` prints `name`.
+   */
+  private values(n: AnyNode, scope: Scope): Facts[] {
+    switch (n.type) {
+      case "LogicalExpression": {
+        const left = this.values(n.left, scope);
+        for (const f of left) f.tested = true;
+        const right = this.values(n.right, scope);
+        return n.operator === "&&" ? right : [...left, ...right];
+      }
+      case "ConditionalExpression": {
+        const test = this.use(n.test, scope);
+        if (test) test.tested = true;
+        return [
+          ...this.values(n.consequent, scope),
+          ...this.values(n.alternate, scope),
+        ];
+      }
+      case "ChainExpression":
+        return this.values(n.expression, scope);
+      default: {
+        const f = this.use(n, scope);
+        return f ? [f] : [];
+      }
+    }
   }
 
   /** Plain scriptlet code: declares locals for the rest of this block. */
@@ -339,6 +394,14 @@ export class PropsInference {
       case "AssignmentPattern":
         this.bind(p.left, facts, scope);
         return;
+      case "ArrayPattern": {
+        // `[i, item]` over `list.entries()`: item is a list element
+        const item = facts ? this.pairs.get(facts) : undefined;
+        p.elements.forEach((el, i) => {
+          if (el) this.bind(el, i === 1 && item ? item : null, scope);
+        });
+        return;
+      }
       default:
         for (const n of patternNames(p)) scope.declare(n, null);
     }
@@ -430,6 +493,12 @@ export class PropsInference {
           }
           if (obj && STRING_METHODS.has(method)) obj.hints.add("string");
           if (obj && NUMBER_METHODS.has(method)) obj.hints.add("number");
+          if (obj && DATE_METHODS.has(method)) obj.hints.add("date");
+          if (obj && method === "entries" && n.arguments.length === 0) {
+            const pairs = new Facts();
+            this.pairs.set(pairs.items(), obj.items());
+            return pairs;
+          }
           if (obj && ARRAY_METHODS.has(method)) obj.items();
           if (
             CALLBACK_METHODS.has(method) &&
@@ -469,11 +538,21 @@ export class PropsInference {
         }
         return undefined;
       }
-      case "LogicalExpression": {
-        const left = this.use(n.left, scope);
-        if (left) left.tested = true;
-        const right = this.use(n.right, scope);
-        return n.operator === "&&" ? right : undefined;
+      case "LogicalExpression":
+        // `(user || {}).name` reads user.name: the first source stands in
+        return this.values(n, scope)[0];
+      case "NewExpression": {
+        // `new Date(created)`: created is a date (or a date string)
+        const isDate =
+          n.callee.type === "Identifier" &&
+          n.callee.name === "Date" &&
+          !scope.lookup("Date").found;
+        this.use(n.callee, scope);
+        for (const a of n.arguments) {
+          const f = this.use(a, scope);
+          if (isDate) f?.hints.add("date");
+        }
+        return undefined;
       }
       case "UnaryExpression": {
         const arg = this.use(n.argument, scope);
@@ -483,17 +562,12 @@ export class PropsInference {
           arg.hints.add("number");
         return undefined;
       }
-      case "ConditionalExpression": {
-        const test = this.use(n.test, scope);
-        if (test) test.tested = true;
-        this.use(n.consequent, scope);
-        this.use(n.alternate, scope);
+      case "ConditionalExpression":
+        this.values(n, scope);
         return undefined;
-      }
       case "TemplateLiteral":
         for (const e of n.expressions) {
-          const f = this.use(e, scope);
-          if (f) applyUsage(f, "printed");
+          for (const f of this.values(e, scope)) applyUsage(f, "printed");
         }
         return undefined;
       case "ArrowFunctionExpression":
@@ -584,6 +658,7 @@ function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
     case "boolean":
     case "printable":
     case "function":
+    case "date":
       f.hints.add(t.kind);
       return;
     case "array":
@@ -627,6 +702,11 @@ function resolve(f: Facts): Inferred {
       of: f.element ? resolve(f.element) : { kind: "unknown" },
     };
   }
+  if (h.has("date"))
+    // also printed or used as text: an ISO string that `new Date()` parses
+    return h.has("printable") || h.has("string")
+      ? { kind: "string" }
+      : { kind: "date" };
   if (h.has("number")) return { kind: "number" };
   if (h.has("string")) return { kind: "string" };
   if (h.has("boolean")) return { kind: "boolean" };

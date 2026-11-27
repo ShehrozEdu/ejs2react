@@ -46,6 +46,14 @@ function makeValue(t: Inferred, mode: Mode, key: string): unknown {
       return mode === "empty" ? 0 : mode === "full" ? 42 : 1;
     case "boolean":
       return mode !== "empty";
+    case "date":
+      return new Date(
+        mode === "empty"
+          ? 0
+          : mode === "full"
+            ? Date.UTC(2024, 2, 9, 14, 5)
+            : Date.UTC(2023, 11, 31),
+      );
     case "function":
       // Helpers: echo the arguments so their output shows up in the HTML.
       return (...args: unknown[]) =>

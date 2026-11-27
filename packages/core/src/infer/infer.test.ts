@@ -59,6 +59,54 @@ describe("inferProps", () => {
     );
   });
 
+  it("a || b and a ?? b print a: it's a value, not a boolean", () => {
+    expect(props("<%= name || 'anon' %><%= nick ?? '-' %>")).toBe(
+      lines("name?: string | number;", "nick?: string | number;"),
+    );
+    expect(props('<a href="<%= url || "#" %>">x</a>')).toBe(
+      lines("url?: string;"),
+    );
+  });
+
+  it("a && b tests a and prints b; ternaries print both branches", () => {
+    expect(props("<%= show && label %><%= big ? x : y %>")).toBe(
+      lines(
+        "big: boolean;",
+        "label: string | number;",
+        "show: boolean;",
+        "x: string | number;",
+        "y: string | number;",
+      ),
+    );
+  });
+
+  it("dates: Date methods and new Date()", () => {
+    expect(
+      props(
+        "<%= post.at.getFullYear() %><%= new Date(created).toISOString() %>",
+      ),
+    ).toBe(lines("created: Date;", "post: {", "  at: Date;", "};"));
+    expect(
+      props(
+        '<time datetime="<%= created %>"><%= new Date(created).getDay() %></time>',
+      ),
+    ).toBe(lines("created: string;"));
+  });
+
+  it("for…of over list.entries() types the item", () => {
+    expect(
+      props(
+        "<% for (const [i, p] of posts.entries()) { %><%= i %><%= p.title %><% } %>",
+      ),
+    ).toBe(lines("posts: {", "  title: string | number;", "}[];"));
+  });
+
+  it("a conditional attribute's condition is tested", () => {
+    expect(props("<input <%= done ? 'checked' : '' %>>")).toBe(
+      lines("done: boolean;"),
+    );
+  });
+
   it("free functions are helpers", () => {
     expect(props("<%= formatDate(post.date) %>")).toBe(
       lines(

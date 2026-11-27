@@ -112,3 +112,35 @@ describe("convertTemplate", () => {
     ]);
   });
 });
+
+/** Patterns found in real Express + EJS apps: each must convert AND verify. */
+const PATTERNS: Record<string, string> = {
+  "selected via ternary": `<select><% opts.forEach(o => { %><option value="<%= o.v %>" <%= o.v === cur ? 'selected' : '' %>><%= o.l %></option><% }) %></select>`,
+  "checked via if": `<input type="checkbox" name="done" <% if (done) { %>checked<% } %>>`,
+  "disabled via ternary": `<button <%= busy ? 'disabled' : '' %>>Go</button>`,
+  "if inside class": `<li class="item <% if (active) { %>active<% } %>">x</li>`,
+  "non-boolean conditional attribute": `<a href="/x" <% if (external) { %>target="_blank" rel="noopener"<% } %>>x</a>`,
+  "default with ||": `<p>Hello <%= name || 'guest' %></p>`,
+  "default with ??": `<a href="<%= url ?? '#' %>"><%= label ?? 'link' %></a>`,
+  "date methods": `<time><%= post.date.toLocaleDateString('en-US') %> (<%= post.date.getFullYear() %>)</time>`,
+  "new Date(string)": `<time datetime="<%= created %>"><%= new Date(created).getUTCFullYear() %></time>`,
+  images: `<div><img src="/logo.png" alt="logo"><img src="<%= avatar %>" alt=""></div>`,
+  "entries()": `<ol><% for (const [i, t] of todos.entries()) { %><li><%= i + 1 %>. <%= t.text %></li><% } %></ol>`,
+};
+
+describe("real-world patterns convert and verify", () => {
+  for (const [name, source] of Object.entries(PATTERNS)) {
+    it(name, async () => {
+      const r = await convertTemplate({
+        entry: "views/t.ejs",
+        load: loader({ "views/t.ejs": source }),
+      });
+      if (!r.ok) throw new Error(`${r.error.code}: ${r.error.message}`);
+      const compared = r.value.report?.results.filter(
+        (x) => x.status !== "skipped",
+      );
+      expect(compared?.length, explain(r.value.report)).toBe(3);
+      expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+    });
+  }
+});
