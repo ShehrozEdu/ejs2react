@@ -216,4 +216,19 @@ describe("ejs2react server runtime", () => {
     };
     expect(api.view).toBe("views/posts/index.ejs");
   });
+
+  it("EJS2REACT_MODE=original: the app runs as before (no /api, no build)", async () => {
+    const { root, middleware } = project({ build: true });
+    process.env.EJS2REACT_MODE = "original";
+    let app: App;
+    try {
+      app = exampleApp(root, middleware);
+    } finally {
+      delete process.env.EJS2REACT_MODE;
+    }
+    const base = await start(app);
+    expect(await (await fetch(`${base}/old`, page)).text()).toBe("old page");
+    // /api/users is just an unknown URL now: the app's own 404 handler
+    expect((await fetch(`${base}/api/users`, page)).status).toBe(404);
+  });
 });

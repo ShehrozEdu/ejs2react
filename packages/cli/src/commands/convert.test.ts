@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { runCheck } from "./check";
 import { runConvert } from "./convert";
 
 const FIXTURES = join(import.meta.dirname, "../../../../fixtures/express");
@@ -58,6 +59,29 @@ describe("ejs2react convert", () => {
     expect(lines).toContain(
       "✔ Verified: every page renders the same DOM as its EJS template.",
     );
+    // what `ejs2react check` needs: the server, and GET routes without params
+    expect(
+      JSON.parse(readFileSync(join(out, "ejs2react.json"), "utf8")),
+    ).toEqual({
+      server: { dir: "apps/server", entry: "index.js" },
+      paths: ["/", "/users", "/posts"],
+    });
+  });
+
+  it("--check needs a folder, not a zip; check needs a converted app", async () => {
+    const dir = copyOf("ejs");
+    const lines: string[] = [];
+    const io = { cwd: dir, print: (l: string) => lines.push(l) };
+    expect(
+      await runConvert(
+        dir,
+        { out: "app.zip", verify: true, force: false, check: true },
+        io,
+      ),
+    ).toBe(2);
+    expect(lines[0]).toContain("needs a folder");
+    expect(await runCheck(dir, { build: false, maxPages: 5 }, io)).toBe(2);
+    expect(lines[1]).toContain("No ejs2react.json");
   });
 
   it("auth: writes a .zip; never copies .env", async () => {
