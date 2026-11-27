@@ -6,13 +6,13 @@
 // one chunk to the next. Each control-flow branch gets its own element stack:
 // an element must open and close inside the same branch (UNBALANCED_HTML).
 
-import { parseExpressionAt } from "acorn";
 import type { Attr, AttrPart, Loc, Node } from "../../ir/types";
 import type { NodeOf } from "../../ir/walk";
 import type { Issue } from "../../issue";
 import { err, ok, type Result } from "../../result";
 import type { Flow } from "../ejs/blocks";
 import type { EjsToken } from "../ejs/tokenize";
+import { parseIncludeCall } from "../include";
 import type { Locator } from "../locate";
 
 const VOID = new Set([
@@ -625,25 +625,9 @@ class SequenceBuilder {
 
 /** `<%- include("header", { title }) %>` → an include node. */
 function includeNode(t: OutputToken): Node | undefined {
-  const code = t.code.trim();
-  if (!code.startsWith("include")) return undefined;
-  try {
-    const e = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
-    if (code.slice(e.end).trim() !== "") return undefined;
-    if (
-      e.type !== "CallExpression" ||
-      e.callee.type !== "Identifier" ||
-      e.callee.name !== "include"
-    ) {
-      return undefined;
-    }
-    const [path, args] = e.arguments;
-    if (path?.type !== "Literal" || typeof path.value !== "string")
-      return undefined;
-    const node: Node = { kind: "include", path: path.value, loc: t.loc };
-    if (args) node.args = code.slice(args.start, args.end);
-    return node;
-  } catch {
-    return undefined; // not valid JS on its own: leave it as a normal output
-  }
+  const call = parseIncludeCall(t.code);
+  if (!call) return undefined;
+  const node: Node = { kind: "include", path: call.path, loc: t.loc };
+  if (call.args !== undefined) node.args = call.args;
+  return node;
 }

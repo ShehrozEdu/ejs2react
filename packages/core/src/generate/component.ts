@@ -9,6 +9,9 @@ import { printShape, type Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
 import { STYLE_TO_OBJECT_SOURCE } from "./attributes";
+import { componentName } from "./naming";
+
+export { componentName };
 import {
   ESCAPE_HTML_SOURCE,
   JsxPrinter,
@@ -131,19 +134,6 @@ export async function generateComponent(
       message: `The generated component isn't valid TSX (${e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e)}). This is a bug in ejs2react, or an expression it can't handle.\n\n${source}`,
     });
   }
-}
-
-/** "views/partials/user-card.ejs" → "UserCard" */
-export function componentName(path: string): string {
-  const file = path.split(/[\\/]/).pop() ?? path;
-  const base = file.replace(/\.[^.]+$/, "");
-  const name = base
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join("");
-  if (name === "") return "Template";
-  return /^[0-9]/.test(name) ? `Page${name}` : name;
 }
 
 /** "partials/header" → `import Header from "./partials/Header"` */
