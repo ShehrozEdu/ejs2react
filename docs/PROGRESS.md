@@ -43,6 +43,10 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`Record<K, V>` as an exhaustive table**: `EMITTERS: Record<ReactVersion, Emitter>` (`generate/component.ts`)
 - **Function type aliases**: `type Emitter = (parts: ComponentParts) => string`, `LoadTemplate` (`generate/component.ts`, `convert.ts`)
 - **The TypeScript compiler API**: `ts.transpileModule` (verifier, browser) and `ts.createProgram` (CLI type check)
+- **`WeakMap` keyed by objects**: `pairs: WeakMap<Facts, Facts>` links `list.entries()` items back to the list (`infer/infer.ts`)
+- **`Omit<T, K>`**: `Omit<Attr, "loc">`, an attribute before it gets a location (`parsers/html/build.ts`)
+- **`ReturnType<typeof f>`**: the type of acorn's expression node without importing it (`generate/attributes.ts`)
+- **`readonly` tuples from `as const`**: `[[node, cond], …] as const` keeps each pair's types when looping (`parsers/html/build.ts`)
 
 ---
 
@@ -56,6 +60,22 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-28: bug hunt, conditional attributes, playground fixes
+
+- **How bugs were found:** 44 common EJS patterns run through `convertTemplate` (convert + verify). Before: 9 failed. After: 43 pass; `while` loops with HTML inside still give a clear `UNSUPPORTED_BLOCK`.
+- **Fixed in core:**
+  - `<%= name || 'anon' %>` / `??` / `href="<%= url || '#' %>"` typed the value as `boolean` (test data printed `true`). Inference now follows every source of a value (`values()`).
+  - React 19's `renderToStaticMarkup` adds `<link rel="preload" as="image">` for every `<img>`, and drops `src=""`. That made any page with an image "not verified". The normalizer now ignores both.
+  - Dates: `new Date(x)` / `x.getFullYear()` got a text test value, so EJS threw on every dataset. New `date` inferred type (ADR-024).
+  - `for (const [i, x] of list.entries())` didn't know `list` is an array.
+  - `<<%= tag %>>` silently became text; now an `UNSUPPORTED_EJS_POSITION` error.
+- **New:** EJS that writes whole attributes, the top limit from v1 (ADR-023): `<%= sel ? 'selected' : '' %>`, `<% if (done) { %>checked<% } %>`, else-if chains, and `class="<% if (on) { %>on<% } %>"`.
+- **CLI + playground:** React's own render warnings (e.g. `selected` on `<option>`) are printed. Playground: output no longer flashes empty while typing; a crash in core shows a message instead of "Converting…" forever; long HTML lines no longer widen the compare grid; indexes into the file/dataset tabs are clamped; `#form`-style links open an example; ligatures off in code boxes. Checked in headless Edge.
+- **Tests:** 177 (was 154), `npm run check` green. Note: on this machine `vitest` only runs from PowerShell, not Git Bash (every suite fails to load there, even on the last commit).
+- **TS concepts learned:** `WeakMap`, `Omit`, `ReturnType<typeof f>`, `as const` tuples in loops.
+- **Open questions:** React prefers `<select defaultValue>` over `selected` on options; converting that needs all options' conditions to compare one value. `<%= a && b %>` prints `false` in EJS, nothing in React; the verifier reports it, the generator doesn't fix it.
+- **Next task:** 2.4 Vercel deploy (needs the developer's Vercel account), then the walkthrough.
 
 ### 2026-11-27: v1 built (Phase 1 complete, playground working), explain-later mode
 

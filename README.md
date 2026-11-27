@@ -56,8 +56,9 @@ Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
 - `<%= %>`, `<%- %>`, `<% %>`, comments, `<%%` literals, `-%>` / `<%_ _%>` trimming (tested against real EJS output)
 - `if / else if / else`, `for…of`, `for…in`, `.forEach` / `.map`, counted `for (let i…)` loops → ternaries and `.map` with keys
 - EJS inside attribute values, boolean attributes, `class`/`for`/`style`/`tabindex`… mapping, form fields as `defaultValue`
+- Attributes written by EJS: `<%= sel ? 'selected' : '' %>` and `<% if (done) { %>checked<% } %>` become `selected={…}`, `defaultChecked={…}`
 - `include()` (and the old `<% include x %>`): balanced partials become components; header/footer _layout_ partials are spliced into the page
-- Props types inferred from how the template uses its data; generated code type-checks under `strict`
+- Props types inferred from how the template uses its data (including `||` defaults and dates); generated code type-checks under `strict`
 - Test data that hits each branch: full, empty, single, with `& < > ' "` in strings
 
 The fixtures include 15 pages from the official Express examples (MIT). All of them convert, type-check and verify (see [fixtures/SOURCES.md](fixtures/SOURCES.md)).
@@ -65,8 +66,9 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 ## Honest limits
 
 - This is proof by testing, not mathematical proof: the pages match for the tested inputs.
-- Some EJS can't become JSX, such as an element opened inside one `if` and closed after it, or EJS that writes a whole attribute (`<option <%= sel ? 'selected' : '' %>>`). The tool reports these with file and line and never guesses.
-- `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`). The verifier catches it when the data contains them.
+- Some EJS can't become JSX, such as an element opened inside one `if` and closed after it, a tag name from EJS, or attributes built at runtime (`<input <%= attrs %>>`). The tool reports these with file and line and never guesses.
+- `selected` on `<option>` is kept as is. It renders the same, but React warns and prefers `<select defaultValue>`; the CLI shows that warning.
+- `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`), and so does `<%= a && b %>` when `a` is false. The verifier catches it when the data contains them.
 - Inline `onclick="…"` handlers are dropped with a warning. Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
 - Planned for v2: the whole-app `convert` (routes → JSON API, zip, Playwright checks). Server code that gets moved will be listed as "moved, please review".

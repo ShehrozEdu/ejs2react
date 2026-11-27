@@ -190,3 +190,16 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Date:** 2026-11-27
 - **Decision:** Inside `<head>`, the normalizer stable-sorts children by kind: meta, title, base, link, style, script, other.
 - **Why:** React 19 manages `<head>` and emits `<title>` before stylesheet `<link>`s whatever the JSX order. Head order doesn't change the rendered page, except stylesheet/script order among themselves, which a stable sort keeps. Found by the Express `mvc` fixture.
+
+## ADR-023: Conditional attributes (`Attr.when`)
+
+- **Date:** 2026-11-28
+- **Decision:** `Attr` gets an optional `when` (a JS condition). The HTML builder creates it from two EJS forms between attributes: `<%= c ? 'selected' : '' %>` (both branches string literals holding fixed attributes) and `<% if (c) { %>checked<% } else if … %>` (text-only branches; each branch gets its full condition, `!(a) && (b)`). An if inside an attribute _value_ becomes a ternary expression part. The generator prints `selected={cond}` for boolean attributes (`Boolean(cond)` unless the condition is already a comparison or `!x`) and `target={cond ? "_blank" : undefined}` for the rest.
+- **Alternatives:** a spread (`{...(c ? { selected: true } : {})}`): works for anything but is hard to read; keep rejecting it (it's in almost every real form).
+- **Why:** readable JSX, and the verifier checks each branch through the generated test data. Anything else EJS writes inside a tag (output tags inside the branch, loops, `<%= attrs %>`) is still `UNSUPPORTED_EJS_POSITION`, never a guess.
+
+## ADR-024: A `date` inferred type
+
+- **Date:** 2026-11-28
+- **Decision:** A value used with `Date` methods (`getFullYear`, `toLocaleDateString`…) or passed to `new Date(x)` is inferred as `Date`; test data makes real `Date` objects (fixed UTC times). If the same value is also printed or used as text, it's a `string` (an ISO string `new Date()` can parse).
+- **Why:** dates are in nearly every real page. Before this, the test data was text, `new Date("Tom & …").toISOString()` threw, and every dataset was skipped, so the page could never be verified.
