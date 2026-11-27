@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { runConvert } from "./commands/convert";
 import { runFile, type Io } from "./commands/file";
 import { CLI_VERSION } from "./version";
 
@@ -52,6 +53,32 @@ export function createProgram(
         },
       ) => {
         process.exitCode = await runFile(template, opts, io);
+      },
+    );
+
+  program
+    .command("convert")
+    .description(
+      "convert a whole Express + EJS app to React + an Express API, verify every page, and write MIGRATION_REPORT.html",
+    )
+    .argument("[dir]", "the app's folder", ".")
+    .option(
+      "-o, --out <path>",
+      "a folder, or a path ending in .zip",
+      "ejs2react-app",
+    )
+    .option("--no-verify", "skip rendering and comparing old vs new")
+    .option("--force", "write into an output folder that isn't empty")
+    .action(
+      async (
+        dir: string,
+        opts: { out: string; verify: boolean; force?: boolean },
+      ) => {
+        process.exitCode = await runConvert(
+          dir,
+          { out: opts.out, verify: opts.verify, force: opts.force ?? false },
+          io,
+        );
       },
     );
 

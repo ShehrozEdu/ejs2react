@@ -1,0 +1,95 @@
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { runConvert } from "./convert";
+
+const FIXTURES = join(import.meta.dirname, "../../../../fixtures/express");
+
+/** A clean copy of an Express example (without our snapshot folder). */
+function copyOf(app: string): string {
+  const dir = mkdtempSync(join(tmpdir(), `ejs2react-${app}-`));
+  cpSync(join(FIXTURES, app), dir, { recursive: true });
+  rmSync(join(dir, "expected"), { recursive: true, force: true });
+  return dir;
+}
+
+async function convert(app: string, out: string) {
+  const lines: string[] = [];
+  const dir = copyOf(app);
+  const code = await runConvert(
+    dir,
+    { out, verify: true, force: false },
+    { cwd: dir, print: (l) => lines.push(l) },
+  );
+  return { code, lines, dir };
+}
+
+describe("ejs2react convert", () => {
+  it("route-separation: every page verified, a runnable project written", async () => {
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const { code, lines } = await convert("route-separation", out);
+    expect(code, lines.join("\n")).toBe(0);
+    for (const file of [
+      "package.json",
+      "MIGRATION_REPORT.html",
+      "apps/server/index.js",
+      "apps/server/ejs2react/server.cjs",
+      "apps/server/ejs2react/views.json",
+      "apps/web/src/views.ts",
+      "apps/web/src/pages/users/Index.tsx",
+      "apps/web/src/pages/users/Edit.tsx",
+      "apps/web/public/style.css",
+    ])
+      expect(existsSync(join(out, file)), file).toBe(true);
+    const entry = readFileSync(join(out, "apps/server/index.js"), "utf8");
+    expect(entry).toContain('var express = require("express");');
+    expect(entry).toContain('require("./ejs2react/server.cjs")(app);');
+    expect(
+      readFileSync(join(out, "apps/web/vite.config.ts"), "utf8"),
+    ).toContain('"/api": "http://localhost:3000"');
+    expect(lines).toContain(
+      "✔ Verified: every page renders the same DOM as its EJS template.",
+    );
+  });
+
+  it("auth: writes a .zip; never copies .env", async () => {
+    const dir = copyOf("auth");
+    writeFileSync(join(dir, ".env"), "SECRET=1");
+    const out = join(dir, "dist", "auth.zip");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out, verify: true, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code, lines.join("\n")).toBe(0);
+    const zip = readFileSync(out);
+    expect(zip.subarray(0, 4).toString("hex")).toBe("504b0304");
+    expect(zip.includes(Buffer.from("auth/apps/web/src/pages/Login.tsx"))).toBe(
+      true,
+    );
+    // no .env entry, and its value nowhere (the zip is deterministic, the .env tiny)
+    expect(zip.includes(Buffer.from("auth/apps/server/.env"))).toBe(false);
+    expect(zip.includes(Buffer.from("SECRET=1"))).toBe(false);
+  });
+
+  it("refuses to write into a folder that isn't empty", async () => {
+    const lines: string[] = [];
+    const dir = copyOf("ejs");
+    const code = await runConvert(
+      dir,
+      { out: "views", verify: false, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code).toBe(2);
+    expect(lines[0]).toContain("isn't empty");
+  });
+});
