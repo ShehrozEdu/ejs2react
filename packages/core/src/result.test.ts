@@ -73,6 +73,8 @@ describe("Issue", () => {
       | "RAW_HTML"
       | "INLINE_EVENT_HANDLER"
       | "KEPT_CODE"
+      | "DOCUMENT_ATTRIBUTES"
+      | "LEGACY_SCRIPT"
       | "GENERATE_FAILED"
       | "EJS_RENDER_FAILED"
       | "REACT_RENDER_FAILED"
