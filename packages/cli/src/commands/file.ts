@@ -130,6 +130,17 @@ export async function runFile(
       }
     }
   }
+  // Same HTML, but React complained (e.g. `selected` on <option>): worth fixing
+  const reactWarnings = new Set(
+    report.results.flatMap((r) =>
+      r.status === "equal" || r.status === "different" ? r.reactWarnings : [],
+    ),
+  );
+  if (reactWarnings.size > 0) {
+    io.print("");
+    io.print("React warned while rendering:");
+    for (const w of reactWarnings) io.print(`  ! ${w}`);
+  }
   io.print("");
   io.print(
     report.verified
