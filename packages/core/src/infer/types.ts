@@ -8,6 +8,8 @@ export type Inferred =
   | { kind: "boolean" }
   /** Only ever printed (`<%= x %>`): string or number, we can't tell which. */
   | { kind: "printable" }
+  /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
+  | { kind: "date" }
   /** Called like a helper: `formatDate(d)`. */
   | { kind: "function" }
   | { kind: "array"; of: Inferred }
@@ -38,8 +40,14 @@ export function mergeInferred(a: Inferred, b: Inferred): Inferred {
     return b;
   if (b.kind === "printable" && (a.kind === "string" || a.kind === "number"))
     return a;
+  // `new Date(created)` and `<%= created %>`: an ISO string, most likely
+  if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
+}
+
+function isDateText(a: Inferred, b: Inferred): boolean {
+  return a.kind === "date" && (b.kind === "string" || b.kind === "printable");
 }
 
 export function mergeShapes(a: Shape, b: Shape): Shape {
@@ -90,6 +98,8 @@ export function printType(t: Inferred, indent = ""): string {
       return t.kind;
     case "printable":
       return "string | number";
+    case "date":
+      return "Date";
     case "function":
       // Helpers from app.locals: we only know they're called. `any` keeps the
       // generated code compiling until someone writes the real signature.
