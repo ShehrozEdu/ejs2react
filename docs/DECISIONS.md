@@ -145,3 +145,11 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision:** (1) `Loc = { line, column, start, end }`: 1-based line/column for humans, 0-based offsets (end exclusive) for slicing the source. (2) `Attr.value` is `AttrPart[] | null`: `null` is a boolean attribute (`<input disabled>`), and a list of `text`/`expr` parts covers `class="btn <%= size %>"` (task 1.13). (3) `assertNever` throws.
 - **Alternatives:** (1) `{ start: Position; end: Position }` like acorn/Babel (more nesting for no current need); line only (can't slice source for error frames). (2) A separate `static`/`dynamic` attr union (two shapes where one list covers both); `value: string` with raw EJS inside (pushes parsing into the generator). (3) Return an `Issue` from `assertNever`.
 - **Why:** Flat `Loc` is easy to build and read. One attr shape keeps the generator simple. `assertNever` can only fire on a programmer bug or corrupt data, never on user input, so it is not a user-facing error. Throwing is the honest signal, and it is the only exception to "errors are values" in core.
+
+## ADR-018: Build v1 first, explain afterwards
+
+- **Date:** 2026-11-27
+- **Decision:** Replaces the per-piece teaching loop of ADR-005. Claude builds the rest of v1 (Phase 1 + 2) in large batches: tests first, one commit per task, `npm run check` green before each commit, but no stopping for understanding checks. A module-by-module walkthrough with questions follows once the build is done.
+- **Alternatives:** Keep the ADR-005 loop (one task per session); big batches with one question per batch.
+- **Why:** The developer's choice: they want a working tool sooner. The risk is code they can't explain in an interview. To counter it: tests and doc comments in every module, the TS concepts log kept up to date, and a planned walkthrough phase (logged as open work in `PROGRESS.md`).
+- **Not included:** outward-facing steps (npm publish 0.7, Vercel deploy 2.4) still wait for the developer.

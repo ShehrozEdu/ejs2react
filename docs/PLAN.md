@@ -194,7 +194,7 @@ Each task ends with a passing test (or a green check) and a commit.
 **IR**
 
 - [x] 1.1 `Loc`, `Attr`, `Node` union in `ir/types.ts`; `assertNever` helper
-- [ ] 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union (`UNBALANCED_HTML`, `UNCLOSED_TAG`, …)
+- [x] 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union (`UNBALANCED_HTML`, `UNCLOSED_TAG`, …)
 - [ ] 1.3 Typed tree walker / visitor using a mapped type over `Node["kind"]` and `Extract`
 
 **EJS tokenizer**
