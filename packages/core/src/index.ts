@@ -8,3 +8,7 @@ export type { Attr, AttrPart, Loc, Node } from "./ir/types";
 export { err, ok } from "./result";
 export type { Result } from "./result";
 export type { Issue, IssueCode } from "./issue";
+export { parseTemplate } from "./parsers/parse";
+export { debugPrint } from "./ir/debug";
+export { visit, walk, childLists } from "./ir/walk";
+export type { NodeKind, NodeOf, Visitor } from "./ir/walk";

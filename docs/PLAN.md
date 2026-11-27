@@ -212,13 +212,13 @@ Each task ends with a passing test (or a green check) and a commit.
 
 **HTML across chunks**
 
-- [ ] 1.11 Small HTML tokenizer for text chunks (tags, attrs, void elements, comments)
-- [ ] 1.12 Stack-based element tree across the control flow; `UNBALANCED_HTML`
-- [ ] 1.13 EJS inside attribute values (`class="<%= x %>"`) → dynamic attrs
+- [x] 1.11 Small HTML tokenizer for text chunks (tags, attrs, void elements, comments)
+- [x] 1.12 Stack-based element tree across the control flow; `UNBALANCED_HTML`
+- [x] 1.13 EJS inside attribute values (`class="<%= x %>"`) → dynamic attrs
 
 **Includes**
 
-- [ ] 1.14 `include('partial', { ... })` and the legacy `<% include x %>` → `include` nodes
+- [x] 1.14 `include('partial', { ... })` and the legacy `<% include x %>` → `include` nodes
 
 **Generator**
 
