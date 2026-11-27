@@ -59,6 +59,19 @@ describe("renderEjs", () => {
     expect(r).toEqual({ ok: true, value: "hi Ann 2!" });
   });
 
+  it("resolves nested includes relative to each partial", () => {
+    const r = renderEjs(
+      "views/a.ejs",
+      {
+        "views/a.ejs": "<%- include('parts/b') %>",
+        "views/parts/b.ejs": "b+<%- include('c') %>",
+        "views/parts/c.ejs": "c",
+      },
+      {},
+    );
+    expect(r).toEqual({ ok: true, value: "b+c" });
+  });
+
   it("returns template errors as values", () => {
     const r = renderEjs("a.ejs", { "a.ejs": "<%= missing.x %>" }, {});
     expect(r.ok ? "" : r.error.code).toBe("EJS_RENDER_FAILED");
@@ -131,7 +144,7 @@ describe("makeDatasets", () => {
       user: { name: TRICKY_STRING },
       tags: [TRICKY_STRING, TRICKY_STRING],
     });
-    expect(sets[1]?.data).toEqual({ title: "", tags: [] });
+    expect(sets[1]?.data).toEqual({ title: "", user: undefined, tags: [] });
   });
 });
 
