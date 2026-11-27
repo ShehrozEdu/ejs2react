@@ -66,6 +66,8 @@ export const EXAMPLES: Example[] = [
     entry: "views/signup.ejs",
     data: `{
   "email": "ann@example.com",
+  "plan": "pro",
+  "newsletter": true,
   "plans": [{ "id": "free", "name": "Free" }, { "id": "pro", "name": "Pro" }],
   "errors": [{ "msg": "Password is too short" }]
 }`,
@@ -77,8 +79,9 @@ export const EXAMPLES: Example[] = [
   <label for="email">Email</label>
   <input id="email" name="email" type="email" value="<%= email %>" required>
   <select name="plan">
-    <% plans.forEach(p => { %><option value="<%= p.id %>"><%= p.name %></option><% }) %>
+    <% plans.forEach(p => { %><option value="<%= p.id %>" <%= p.id === plan ? 'selected' : '' %>><%= p.name %></option><% }) %>
   </select>
+  <label><input type="checkbox" name="news" <% if (newsletter) { %>checked<% } %>> Newsletter</label>
   <button type="submit" style="font-weight: bold" onclick="track()">Sign up</button>
 </form>`,
     },
