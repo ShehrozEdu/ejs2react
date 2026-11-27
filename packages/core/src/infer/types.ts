@@ -111,7 +111,9 @@ export function printType(t: Inferred, indent = ""): string {
 
 export function printShape(shape: Shape, indent = ""): string {
   const keys = Object.keys(shape).sort();
-  if (keys.length === 0) return "Record<string, never>";
+  // No known fields: still accept extra keys, because includes spread the
+  // parent's props into the partial (`<Nav {...props} />`).
+  if (keys.length === 0) return "Record<string, unknown>";
   const inner = `${indent}  `;
   const lines = keys.map((key) => {
     const f = shape[key] ?? { type: UNKNOWN, optional: false };
