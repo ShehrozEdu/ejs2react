@@ -85,6 +85,15 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: walkthrough phase, all 7 modules written up
+
+- **Done:** [docs/WALKTHROUGH.md](WALKTHROUGH.md) covers ir → parser → html → generate → infer → verify → cli. Each module has the idea with a tiny example, links to the key lines, and 2 questions with folded answers. There's also a 60-second interview pitch and 3 optional exercises. Module 1 (ir) was gone through in the session. The rest were written up in one go, as you asked ("go next, finish it"). Every example output in the guide came from running the built core today, not from memory.
+- **TS concepts learned:** nothing new; the guide revisits the ones listed above, module by module.
+- **Open questions:** none from the code. The check still can't log in (`check.login` idea).
+- **Next task:** read the guide one section a day, answer the questions before opening them, then try the exercises. Steps only you can do: `git push` (CI on Linux), the Vercel deploy (2.4), npm publish (0.7). After that, v1.1 candidates: `check.login`, and the `init` questions 4–9.
+
+---
+
 ### 2026-11-28: Phase 3 gate on a real app (passport/todos-express-password)
 
 - **What:** the gate asks for one real open-source Express + EJS app. Took [passport/todos-express-password](https://github.com/passport/todos-express-password) (Unlicense): TodoMVC with sign-up/sign-in, Passport sessions in SQLite, `csurf`, `res.locals` from middleware, attributes printed with `<%- %>` inside a tag, inline handlers, a `require()`d helper. Now `fixtures/apps/todos` (SOURCES.md).
