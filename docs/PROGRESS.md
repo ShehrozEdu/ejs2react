@@ -68,6 +68,9 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Indexed access types**: `NonNullable<Options["esbuildPlugins"]>[number]` names a type the library doesn't export (`cli/tsup.config.ts`)
 - **`Partial<Record<keyof typeof X, string>>`**: overrides for some keys of a const table (`cli/src/app/generate.ts`)
 - **Hand-written `.d.ts` for a JS module**: `packages/react18/index.d.ts`
+- **Callback parameters accept wider types**: a ref callback `(element: Element | null) => void` fits `Ref<HTMLInputElement>`: it can take any element, so an input is fine (`core/src/generate/attributes.ts`, `INLINE_HANDLERS_SOURCE`)
+- **`flatMap` as filter + map**: return `[]` to drop an item, `[x]` to keep it, so the result needs no type predicate (`cli/src/app/generate.ts`)
+- **Default parameters with readonly types**: `volatile: ReadonlySet<string> = new Set()` (`cli/src/app/browser-check.ts`)
 
 ---
 
@@ -81,6 +84,21 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-28: Phase 3 gate on a real app (passport/todos-express-password)
+
+- **What:** the gate asks for one real open-source Express + EJS app. Took [passport/todos-express-password](https://github.com/passport/todos-express-password) (Unlicense): TodoMVC with sign-up/sign-in, Passport sessions in SQLite, `csurf`, `res.locals` from middleware, attributes printed with `<%- %>` inside a tag, inline handlers, a `require()`d helper. Now `fixtures/apps/todos` (SOURCES.md).
+- **Verified by running it:** `convert --check`: 5/5 pages verified and the same in Chrome. Signed-in pages aren't crawled (the check can't log in), so a script drove the whole flow on both apps (bad login + flash message, sign-up, add 3 todos, tick one, double-click to rename, filters, clear completed, toggle all, delete, sign out): **18/18 steps show the same** (todos, classes, ticks, counts, focus). Same with `--react 18 --language javascript`. Regression: blog 10, route-separation 7, auth 4, error-pages 4, all the same.
+- **Bugs found and fixed:**
+  1. **Inline handlers were dropped**, so ticking a todo did nothing (`onchange="this.form.submit();"`) and double-click editing was gone. They're now put back on the element by a ref (`ref={inlineHandlers({ onchange: "…" })}`); the browser runs them like before, `this.form` included (ADR-031).
+  2. **`app.locals.pluralize = require('pluralize')` crashed the list page** (a function can't come as JSON). npm-package helpers are now imported in `apps/web/src/helpers.ts` and added to the web app's dependencies, with the server's version.
+  3. **Ticks from the previous page after in-app navigation** ("eggs" ticked on /active). The page was keyed on `location.key`, which changes _before_ the data arrives; the new data then re-used the old inputs, and `defaultChecked` doesn't apply to an existing input. Now keyed on the navigation that loaded the data.
+  4. **False alarms in the check:** the CSRF token differs per request (also between two loads of the _old_ app), and React calls `.focus()` instead of writing `autofocus`. The check now loads each old page twice and skips what changes by itself, and compares which element has focus (ADR-032).
+- **Check gap closed:** bug 3 got past the check, which only did full page loads. It now also reaches every page through the app's own link handling and compares that with the page load. Verified: the old key put back into a converted two-page app → "after an in-app link: … attribute checked "" became (absent)".
+- **Tests:** 249, `npm run check` green.
+- **TS concepts learned:** callback parameters accepting wider types (ref callbacks), `flatMap` as filter + map, readonly default parameters.
+- **Open questions:** the check can't sign in, so signed-in pages are only covered by scripts like today's. A `check.login` setting (fill a form first) would close that.
+- **Next task:** the walkthrough (ir → parser → html → generate → infer → verify → cli). Outward steps only you can do: `git push` (CI on Linux), Vercel deploy (2.4), npm publish (0.7).
 
 ### 2026-11-28: 3.0 React 18
 
