@@ -1,5 +1,7 @@
 import * as clack from "@clack/prompts";
 import { Command, Option } from "commander";
+import type { AiProvider } from "@ejs2react/core";
+import { aiSettings, openAiCompatible } from "./ai/client";
 import { runCheck } from "./commands/check";
 import { runConvert } from "./commands/convert";
 import { runFile, type Io } from "./commands/file";
@@ -127,6 +129,17 @@ export function createProgram(
       "--handoff",
       "if it can't convert or verify, write ejs2react-fixes.md: a task for your own AI tool (check its answer with `verify`)",
     )
+    .addOption(
+      new Option(
+        "--ai <provider>",
+        "if it can't convert or verify, ask a model (each answer is verified, at most 3 tries); key in EJS2REACT_AI_KEY",
+      ).choices(["ollama", "openai"]),
+    )
+    .option("--model <name>", "the --ai model (or EJS2REACT_AI_MODEL)")
+    .option(
+      "--base-url <url>",
+      "an OpenAI-compatible API (Groq, OpenRouter…; or EJS2REACT_AI_BASE_URL). Default: ollama's or OpenAI's",
+    )
     .addOption(languageOption())
     .addOption(reactOption())
     .action(
@@ -137,12 +150,32 @@ export function createProgram(
           out: string;
           typecheck: boolean;
           handoff?: boolean;
+          ai?: string;
+          model?: string;
+          baseUrl?: string;
         },
         cmd: Command,
       ) => {
         const flags = typed(cmd, ["verify", "language", "react"]);
         const language = asLanguage(flags.language);
         const react = asReact(flags.react);
+        let ai: AiProvider | undefined;
+        if (opts.ai !== undefined) {
+          const settings = aiSettings(
+            {
+              ai: opts.ai,
+              ...(opts.model !== undefined ? { model: opts.model } : {}),
+              ...(opts.baseUrl !== undefined ? { baseUrl: opts.baseUrl } : {}),
+            },
+            process.env,
+          );
+          if (!settings.ok) {
+            io.print(`✘ ${settings.error}`);
+            process.exitCode = 2;
+            return;
+          }
+          ai = openAiCompatible(settings.value);
+        }
         process.exitCode = await runFile(
           template,
           {
@@ -150,6 +183,7 @@ export function createProgram(
             out: opts.out,
             typecheck: opts.typecheck,
             handoff: opts.handoff ?? false,
+            ...(ai ? { ai } : {}),
             ...(typeof flags.verify === "boolean"
               ? { verify: flags.verify }
               : {}),

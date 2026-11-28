@@ -1,15 +1,26 @@
 // `ejs2react file <template>`: convert one page (and its partials), write the
 // .tsx files, type-check them, and verify them against the original.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   collectTemplates,
   componentName,
   convertTemplate,
+  datasetsFromJson,
+  fixWithAi,
   formatDiff,
+  type AiData,
+  type AiProvider,
   type Dataset,
   type Issue,
+  type LoadTemplate,
   type VerifyReport,
 } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
@@ -37,6 +48,8 @@ export type FileOptions = {
   typecheck: boolean;
   /** On failure, write ejs2react-fixes.md for the person's own AI tool. */
   handoff?: boolean;
+  /** On failure, ask this model, prove its answer, retry (ADR-035). */
+  ai?: AiProvider;
 };
 
 export type Io = {
@@ -108,10 +121,36 @@ export async function runFile(
       ? undefined
       : { path: toCore(resolve(io.cwd, options.data)), given: true };
 
+  /**
+   * ejs2react couldn't do it: the built-in AI fixer (--ai), then the task for
+   * the person's AI tool (--handoff, or when the built-in fixer gave up).
+   */
+  const finish = async (
+    task: Fix,
+    known: readonly Dataset[] | undefined,
+  ): Promise<number> => {
+    if (options.ai) {
+      const fixed = await aiFix(task, options.ai, {
+        load,
+        datasets: known,
+        typecheck: options.typecheck && !javascript,
+        cwd: io.cwd,
+        io,
+      });
+      if (fixed) return 0;
+    } else if (!options.handoff) {
+      io.print("");
+      io.print(HANDOFF_TIP);
+      return 1;
+    }
+    handOff(task, io);
+    return 1;
+  };
+
   if (!result.ok) {
     io.print(`✘ Could not convert ${entry}`);
     io.print(`  ${formatIssue(result.error)}`);
-    if (!options.handoff) {
+    if (!options.handoff && !options.ai) {
       io.print("");
       io.print(HANDOFF_TIP);
       return 1;
@@ -122,7 +161,7 @@ export async function runFile(
       return 1;
     }
     const name = componentName(entry);
-    handOff(
+    return finish(
       fix({
         problems: [formatIssue(result.error)],
         sources: sources.value,
@@ -133,9 +172,8 @@ export async function runFile(
           given: false,
         },
       }),
-      io,
+      datasets,
     );
-    return 1;
   }
   const { files, warnings, report } = result.value;
 
@@ -187,12 +225,12 @@ export async function runFile(
 
   const [page] = written;
   const sources = collectTemplates(entry, load);
-  if (!options.handoff || page === undefined || !sources.ok) {
+  if (page === undefined || !sources.ok) {
     io.print("");
     io.print(HANDOFF_TIP);
     return 1;
   }
-  handOff(
+  return finish(
     fix({
       problems: [
         "Its component renders differently from the template (see below).",
@@ -204,12 +242,109 @@ export async function runFile(
       // Without --data, `verify` infers the same test data again.
       ...(givenData ? { data: givenData } : {}),
     }),
-    io,
+    // The datasets that failed, ejs2react's or the person's: the AI's answer
+    // must pass the same ones.
+    result.value.datasets,
   );
-  return 1;
 }
 
-const HANDOFF_TIP = `Tip: add --handoff to write ${HANDOFF_FILE}, a task for your own AI tool; \`ejs2react verify\` then proves its answer.`;
+const HANDOFF_TIP = `Tip: add --handoff to write ${HANDOFF_FILE}, a task for your own AI tool (\`ejs2react verify\` then proves its answer), or --ai to ask a model yourself.`;
+
+/**
+ * The built-in fixer: send the task, prove each answer, at most 3 tries.
+ * Writes the component (and the AI's data) only once it's proven.
+ */
+async function aiFix(
+  task: Fix,
+  ai: AiProvider,
+  ctx: {
+    load: LoadTemplate;
+    datasets: readonly Dataset[] | undefined;
+    typecheck: boolean;
+    cwd: string;
+    io: Io;
+  },
+): Promise<boolean> {
+  const { io } = ctx;
+  const target = resolve(ctx.cwd, task.component);
+  const name = basename(target).replace(/\.[^.]+$/, "");
+  const data: AiData = ctx.datasets
+    ? { from: "given", datasets: ctx.datasets }
+    : task.data && !task.data.given
+      ? { from: "ai" }
+      : { from: "inferred" };
+  const partials = Object.keys(task.sources).length - 1;
+  io.print("");
+  io.print(
+    `AI fixer: ${ai.label}. Sending ${task.template}${partials > 0 ? ` and ${partials} partial(s)` : ""}${task.failing ? ", the generated code and the failing data" : ""}.`,
+  );
+
+  // tsc needs a real file; a hidden one next to the target, removed after.
+  const scratch = join(dirname(target), `.ejs2react-check-${name}.tsx`);
+  const typecheck = ctx.typecheck
+    ? (code: string) => {
+        mkdirSync(dirname(scratch), { recursive: true });
+        writeFileSync(scratch, code);
+        try {
+          return Promise.resolve(typecheckFiles([scratch]));
+        } finally {
+          rmSync(scratch, { force: true });
+        }
+      }
+    : undefined;
+
+  const maxTries = 3;
+  const result = await fixWithAi({
+    entry: task.template,
+    load: ctx.load,
+    name,
+    prompt: renderHandoff(task, "chat"),
+    provider: ai,
+    data,
+    language: task.language,
+    maxTries,
+    ...(task.react === 18 ? { react: REACT_18 } : {}),
+    ...(typecheck ? { typecheck } : {}),
+    onTry: (t) => {
+      io.print(
+        t.problems.length === 0
+          ? `  try ${t.n}/${maxTries}: ✔ verified`
+          : `  try ${t.n}/${maxTries}: ✘ ${t.problems.length} problem(s), first: ${t.problems[0] ?? ""}`,
+      );
+    },
+  });
+  if (!result.ok) {
+    io.print(`✘ ${formatIssue(result.error)}`);
+    return false;
+  }
+  const fixed = result.value;
+  if (!fixed.verified) {
+    io.print(
+      `✘ The AI fixer gave up after ${fixed.tries} tries. The last answer still had ${fixed.problems.length} problem(s).`,
+    );
+    return false;
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, `${fixed.code}\n`);
+  io.print(
+    `✔ Verified: ${task.component}, written by the AI fixer (try ${fixed.tries} of ${maxTries}), renders the same as ${task.template}${ctx.typecheck ? " and type-checks" : ""}.`,
+  );
+  if (fixed.data && task.data && !task.data.given) {
+    const dataFile = resolve(ctx.cwd, task.data.path);
+    writeFileSync(
+      dataFile,
+      `${JSON.stringify(
+        fixed.data.map((d) => d.data),
+        null,
+        2,
+      )}\n`,
+    );
+    io.print(
+      `! The test data is the AI's too (${task.data.path}). Read it: the proof only covers what that data runs.`,
+    );
+  }
+  return true;
+}
 
 function handOff(fix: Fix, io: Io): void {
   writeFileSync(resolve(io.cwd, HANDOFF_FILE), renderHandoff(fix));
@@ -290,17 +425,10 @@ export function readDatasets(path: string, io: Io): Dataset[] | null {
     );
     return null;
   }
-  const list = Array.isArray(parsed) ? (parsed as unknown[]) : [parsed];
-  const datasets: Dataset[] = [];
-  for (const [i, item] of list.entries()) {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      io.print("✘ --data must be a JSON object, or an array of objects.");
-      return null;
-    }
-    datasets.push({
-      name: list.length === 1 ? "data" : `data[${i}]`,
-      data: item as Record<string, unknown>,
-    });
+  const datasets = datasetsFromJson(parsed);
+  if (!datasets) {
+    io.print("✘ --data must be a JSON object, or an array of objects.");
+    return null;
   }
   return datasets;
 }
