@@ -21,8 +21,14 @@ function fakePrompter(answers: unknown[]) {
   const prompter: Prompter = {
     intro: (t) => notes.push(t),
     outro: (t) => notes.push(t),
-    select: <T>(q: { message: string; options: Choice<T>[] }) => {
+    // no answer left: the question's default (an explicit undefined cancels)
+    select: <T>(q: {
+      message: string;
+      options: Choice<T>[];
+      initialValue: T;
+    }) => {
       asked.push(q);
+      if (answers.length === 0) return Promise.resolve(q.initialValue);
       return Promise.resolve(answers.shift() as T | undefined);
     },
     text: (q) => {
@@ -69,6 +75,7 @@ describe("ejs2react init", () => {
       "3. Which language for the components?",
       "4. The app's CSS?",
       "8. Pages ejs2react can't convert or prove: what should happen to them?",
+      expect.stringMatching(/^9. Package manager/),
     ]);
     // planned answers are shown, but can't be picked
     expect(
@@ -105,6 +112,7 @@ describe("ejs2react init", () => {
       "8. Pages ejs2react can't convert or prove: what should happen to them?",
       "Which model?",
       "The API's base URL?",
+      expect.stringMatching(/^9. Package manager/),
     ]);
     expect(notes.join(" ")).toContain("EJS2REACT_AI_KEY");
     const file = readFileSync(join(dir, "ejs2react.config.ts"), "utf8");
@@ -229,6 +237,30 @@ describe("ejs2react init", () => {
     ]);
     const loaded = loadConfig(dir);
     expect(loaded.ok && loaded.value.config.rawHtml).toBe("sanitize");
+  });
+
+  it("question 9: the lockfile's package manager is recommended and saved", async () => {
+    const dir = blog();
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "lockfileVersion: 9.0");
+    // every question takes its preselected answer
+    const { prompter, asked } = fakePrompter([]);
+    expect(
+      await runInit(
+        undefined,
+        { yes: false, force: false },
+        io(dir, []),
+        prompter,
+      ),
+    ).toBe(0);
+    const q9 = asked.find((q) => q.message.startsWith("9."));
+    expect(q9?.message).toBe(
+      "9. Package manager for the new app (pnpm found from the lockfile)?",
+    );
+    expect(q9?.options.filter((o) => o.disabled).map((o) => o.value)).toEqual([
+      "bun",
+    ]);
+    const loaded = loadConfig(dir);
+    expect(loaded.ok && loaded.value.config.packageManager).toBe("pnpm");
   });
 
   it("a planned answer typed into the config is refused with a clear message", () => {

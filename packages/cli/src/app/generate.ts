@@ -21,6 +21,11 @@ import {
   viewName,
 } from "./register";
 import { globalScripts, type DetectedLibrary } from "./libraries";
+import {
+  rootScripts,
+  workspaceFiles,
+  type PackageManager,
+} from "./package-manager";
 import type { AppScan } from "./scan";
 import type { PageResult } from "./views";
 
@@ -69,6 +74,8 @@ export type GenerateAppInput = {
   react?: 18 | 19;
   /** Front-end libraries the templates load (the registry, ADR-041). */
   libraries?: readonly DetectedLibrary[];
+  /** The original project's package manager (default npm, ADR-043). */
+  packageManager?: PackageManager;
 };
 
 export type GeneratedApp = {
@@ -162,6 +169,11 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     json({
       ...original.raw,
       name: `${slug}-server`,
+      // Yarn 1 skips a workspace without a version
+      version:
+        typeof original.raw.version === "string"
+          ? original.raw.version
+          : "0.0.0",
       private: true,
       scripts: {
         ...original.scripts,
@@ -197,6 +209,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     "apps/web/package.json",
     json({
       name: `${slug}-web`,
+      version: "0.0.0",
       private: true,
       type: "module",
       scripts: {
@@ -276,29 +289,34 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   }
 
   // ── root ──────────────────────────────────────────────────────────────────
+  const pm = input.packageManager ?? "npm";
+  const workspaces = ["apps/server", "apps/web"];
   out.set(
     "package.json",
     json({
       name: slug,
       private: true,
-      workspaces: ["apps/server", "apps/web"],
+      // pnpm reads pnpm-workspace.yaml instead (and warns about this field)
+      ...(pm === "pnpm" ? {} : { workspaces }),
       // react-router 8 needs Node 22.22+
       engines: { node: ">=22.22" },
-      scripts: {
-        dev: 'concurrently -n server,web -c blue,magenta "npm run dev -w apps/server" "npm run dev -w apps/web"',
-        build: "npm run build -w apps/web",
-        start: "npm start -w apps/server",
-        typecheck: "npm run typecheck -w apps/web",
-      },
+      scripts: rootScripts(
+        pm,
+        { dir: "apps/server", name: `${slug}-server` },
+        { dir: "apps/web", name: `${slug}-web` },
+      ),
       devDependencies: versions(["concurrently"]),
     }),
   );
+  for (const [path, text] of workspaceFiles(pm, workspaces))
+    out.set(path, text);
   out.set(
     "ejs2react.json",
     json({
       // the file `npm start` runs (bin/www), not the one that creates the app
       server: { dir: "apps/server", entry: startTarget.replace(/^\.\//, "") },
       paths: startPaths(scan),
+      packageManager: pm,
     } satisfies CheckConfig),
   );
   out.set("apps/web/.gitignore", "node_modules\ndist\n");
@@ -318,6 +336,8 @@ export type CheckConfig = {
   server: { dir: string; entry: string };
   /** GET routes without parameters: where the browser check starts. */
   paths: string[];
+  /** How `check` installs and builds it (ADR-043); absent: npm. */
+  packageManager?: PackageManager;
 };
 
 /** "/", "/users", "/posts"; not "/user/:id" (no value to put there). */

@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { COMMANDS, type PackageManager } from "./package-manager";
 
 export type CommandResult = { code: number; output: string };
 
@@ -39,18 +40,22 @@ export type StepResult = BuildStep & {
 };
 
 /** The steps for a converted app (its root package.json defines the scripts). */
-export function buildSteps(dir: string): BuildStep[] {
+export function buildSteps(
+  dir: string,
+  pm: PackageManager = "npm",
+): BuildStep[] {
+  const c = COMMANDS[pm];
   return [
-    // already installed: npm install is still right (and fast) after an update,
+    // already installed: install is still right (and fast) after an update,
     // but skipping it keeps a re-check quick
     ...(existsSync(join(dir, "node_modules"))
       ? []
-      : [{ name: "install", command: "npm install --no-audit --no-fund" }]),
+      : [{ name: "install", command: c.install }]),
     // a JavaScript app has no typecheck script
     ...(scriptsOf(dir).has("typecheck")
-      ? [{ name: "typecheck", command: "npm run typecheck" }]
+      ? [{ name: "typecheck", command: c.run("typecheck") }]
       : []),
-    { name: "build", command: "npm run build" },
+    { name: "build", command: c.run("build") },
   ];
 }
 

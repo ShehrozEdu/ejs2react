@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import ts from "typescript";
 import { z } from "zod";
+import { PACKAGE_MANAGERS } from "./app/package-manager";
 
 /** What can be built today; the others are planned (PLAN.md §1). */
 export const OUTPUTS = ["react-express", "nextjs", "react"] as const;
@@ -42,6 +43,11 @@ export const ConfigSchema = z
      * TODO in the code (ADR-042).
      */
     rawHtml: z.enum(["trust", "sanitize", "todo"]).default("trust"),
+    /**
+     * Question 9: the converted app's package manager. Unset: the one the
+     * project's lockfile shows, else npm (ADR-043).
+     */
+    packageManager: z.enum(PACKAGE_MANAGERS).optional(),
     /**
      * Question 8: pages ejs2react can't convert or prove. "handoff": a task
      * for your own AI tool; "ollama"/"openai": ask that model (ADR-035).

@@ -14,6 +14,7 @@ import {
   type RunningServer,
 } from "../app/browser-check";
 import type { CheckConfig } from "../app/generate";
+import { PACKAGE_MANAGERS } from "../app/package-manager";
 import { esc } from "../app/report";
 import { runtimeDir } from "../app/runtime";
 import type { Io } from "./file";
@@ -43,12 +44,16 @@ export async function runCheck(
 
   // 1. Build (3.9)
   if (options.build) {
-    const results = await buildApp(root, buildSteps(root), (r) => {
-      io.print(
-        `${r.ok ? "✔" : "✘"} ${r.command} (${(r.ms / 1000).toFixed(1)}s)`,
-      );
-      if (!r.ok) io.print(lastLines(r.output, 30));
-    });
+    const results = await buildApp(
+      root,
+      buildSteps(root, config.packageManager),
+      (r) => {
+        io.print(
+          `${r.ok ? "✔" : "✘"} ${r.command} (${(r.ms / 1000).toFixed(1)}s)`,
+        );
+        if (!r.ok) io.print(lastLines(r.output, 30));
+      },
+    );
     if (results.some((r) => !r.ok)) return 1;
   }
   if (!existsSync(join(root, "apps/web/dist/index.html"))) {
@@ -132,6 +137,10 @@ function readConfig(file: string): CheckConfig | undefined {
     if (typeof raw !== "object" || raw === null) return undefined;
     if (!("server" in raw) || !("paths" in raw)) return undefined;
     const { server, paths } = raw;
+    const pm =
+      "packageManager" in raw
+        ? PACKAGE_MANAGERS.find((m) => m === raw.packageManager)
+        : undefined;
     if (
       typeof server === "object" &&
       server !== null &&
@@ -142,7 +151,11 @@ function readConfig(file: string): CheckConfig | undefined {
       Array.isArray(paths) &&
       paths.every((p) => typeof p === "string")
     )
-      return { server: { dir: server.dir, entry: server.entry }, paths };
+      return {
+        server: { dir: server.dir, entry: server.entry },
+        paths,
+        ...(pm ? { packageManager: pm } : {}),
+      };
     return undefined;
   } catch {
     return undefined;
