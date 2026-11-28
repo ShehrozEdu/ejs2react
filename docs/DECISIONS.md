@@ -298,3 +298,11 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** generate the app first, then patch `views.ts`/`views.json` like `verify --app` (two ways to put a page in the app, and the report would need a second pass); mark the fixed page as "converted" (the report would hide who wrote it); fix pages in parallel (rate limits; one at a time is easy to follow).
 - **Why:** one place decides what a page in the app is, so the report, the summary and `check` see AI pages without special cases, and `never` checks find every place that must handle the new status.
 - **Limit:** an AI page is one file: a page ejs2react converted loses its partial components (they stay only if another page uses them).
+
+## ADR-037: A page without a `<title>` has no title; `check` explains quirks mode
+
+- **Date:** 2026-11-28
+- **Decision:** the generated `apps/web/index.html` has no `<title>`. With React 19, a page's `<title>` is put into `<head>` and removed when the page changes, so a page without one leaves the document title empty, as the old page did. With React 18, the runtime copies the page's `<title>` into `document.title`, or clears it, after each render. It doesn't do this on React 19, because setting `document.title` would overwrite React's `<title>`. `check` now also reads each page's rendering mode. When the old page was drawn in quirks mode (no `<!DOCTYPE html>`) and the screenshots differ, it says so, and that adding the doctype to the template makes them match. The page still counts as different, because it looks different.
+- **Alternatives:** keep the app name as the default title (a difference on every page without a `<title>`, and a stale title after in-app navigation on React 18); render the React app in quirks mode (a single-page app can't switch modes per page, and Vite's page needs a doctype); ignore pixel differences on quirks pages (hides a real difference).
+- **Why:** found while browser-checking `convert --ai` on the shop app. `/done` (a bare `<p>`) differed in its title and, after that fix, by 254 pixels: the text sat 8px lower. Both are now explained or fixed.
+- **Checked:** shop (React 19 and 18), route-separation (19 and 18, 7 pages each), blog (19 and 18, 10 each), todos (19, 5): all the same in Chrome, and `/done` the same once its template has a doctype.
