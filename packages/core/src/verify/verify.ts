@@ -19,7 +19,8 @@ import {
 } from "./render-react";
 
 export type VerifyInput = {
-  ejs: { entry: string; files: TemplateFiles };
+  /** `layout`: a Handlebars layout the page is rendered into (ADR-044). */
+  ejs: { entry: string; files: TemplateFiles; layout?: string };
   react: { entry: string; modules: ComponentModules };
   datasets: readonly Dataset[];
   /** Passed to the normalizer for both sides. */
@@ -59,9 +60,16 @@ export type VerifyReport = {
 
 export function verify(input: VerifyInput): VerifyReport {
   const results = input.datasets.map((d): DatasetResult => {
-    // the original engine: EJS, or Handlebars for .hbs (ADR-040)
-    const render = isHandlebars(input.ejs.entry) ? renderHandlebars : renderEjs;
-    const old = render(input.ejs.entry, input.ejs.files, d.data);
+    // the original engine: EJS, or Handlebars for .hbs (ADR-040), with its
+    // layout (ADR-044)
+    const old = isHandlebars(input.ejs.entry)
+      ? renderHandlebars(
+          input.ejs.entry,
+          input.ejs.files,
+          d.data,
+          input.ejs.layout,
+        )
+      : renderEjs(input.ejs.entry, input.ejs.files, d.data);
     if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
     const neu = renderReact(
       input.react.entry,

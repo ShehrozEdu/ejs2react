@@ -12,7 +12,7 @@ import type { IncludeTarget, RawHtml } from "./generate/jsx";
 import { inferProps } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
 import { unwrapDocument } from "./ir/document";
-import type { Node } from "./ir/types";
+import { assertNever, type Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
@@ -60,6 +60,11 @@ export type ConvertInput = {
   react?: ReactRuntime;
   /** Raw HTML output: trust (default), sanitize or todo (ADR-042). */
   rawHtml?: RawHtml;
+  /**
+   * A Handlebars layout that wraps the page (`{{{body}}}`), e.g.
+   * "views/layout.hbs" (ADR-044).
+   */
+  layout?: string;
 };
 
 export type ConvertedFile = {
@@ -117,6 +122,38 @@ export async function convertTemplate(
   }
   const graph = attempt.value;
   const { parsed, sources } = graph;
+
+  // 1b. A Handlebars layout (ADR-044): the page goes where the layout says
+  //     {{{body}}}, so the page's component holds both, like a spliced
+  //     layout partial.
+  if (input.layout !== undefined) {
+    const layoutPath = normalizePath(input.layout);
+    const wrapped = parseGraph(layoutPath, input.load, new Set());
+    if (!wrapped.ok) return wrapped;
+    const page = parsed.get(entry);
+    const frame = wrapped.value.parsed.get(layoutPath);
+    if (!page || !frame)
+      return err({
+        code: "INCLUDE_NOT_FOUND",
+        message: `Layout not found: ${layoutPath}`,
+        file: entry,
+      });
+    const spliced = spliceBody(frame.nodes, page.nodes);
+    if (!spliced)
+      return err({
+        code: "UNSUPPORTED_EJS_POSITION",
+        message: `The layout ${layoutPath} has no {{{body}}} for the page to go in.`,
+        file: layoutPath,
+      });
+    for (const [path, file] of wrapped.value.parsed)
+      if (path !== layoutPath && !parsed.has(path)) parsed.set(path, file);
+    parsed.set(entry, {
+      path: entry,
+      nodes: spliced,
+      includes: new Map([...frame.includes, ...page.includes]),
+    });
+    Object.assign(sources, wrapped.value.sources);
+  }
 
   // 2. Each template's props: its own, plus what its partials need from the
   //    shared data (minus keys the include call passes explicitly).
@@ -213,7 +250,13 @@ export async function convertTemplate(
     input.verify === false
       ? undefined
       : verify({
-          ejs: { entry, files: sources },
+          ejs: {
+            entry,
+            files: sources,
+            ...(input.layout !== undefined
+              ? { layout: normalizePath(input.layout) }
+              : {}),
+          },
           react: {
             entry: moduleOf(entry),
             modules: Object.fromEntries(
@@ -250,6 +293,50 @@ function argKeys(args: string | undefined): Set<string> | "all" {
     // not an object literal: nothing is known to be passed
   }
   return keys;
+}
+
+/**
+ * The layout's nodes with its `{{{body}}}` (a raw `body` output) replaced by
+ * the page's nodes; undefined when the layout has none.
+ */
+function spliceBody(
+  layout: readonly Node[],
+  page: readonly Node[],
+): Node[] | undefined {
+  // an object, not a `let`: TypeScript doesn't see a closure set a local,
+  // and would treat `found` as always false
+  const seen = { found: false };
+  const visit = (nodes: readonly Node[]): Node[] =>
+    nodes.flatMap((n): Node[] => {
+      switch (n.kind) {
+        case "expr":
+          if (!n.escaped && n.code.trim() === "body") {
+            seen.found = true;
+            return [...page];
+          }
+          return [n];
+        case "element":
+          return [{ ...n, children: visit(n.children) }];
+        case "if":
+          return [
+            {
+              ...n,
+              then: visit(n.then),
+              ...(n.else ? { else: visit(n.else) } : {}),
+            },
+          ];
+        case "loop":
+          return [{ ...n, body: visit(n.body) }];
+        case "text":
+        case "include":
+        case "code":
+          return [n];
+        default:
+          return assertNever(n);
+      }
+    });
+  const out = visit(layout);
+  return seen.found ? out : undefined;
 }
 
 /** Parse the page and, transitively, its partials (layout partials inlined). */
