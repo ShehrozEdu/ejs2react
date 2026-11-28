@@ -325,6 +325,8 @@ export type PageCheck = {
   problems: CheckProblem[];
   /** PNGs of both sides, kept when the page differs. */
   screenshots?: { original: Buffer; react: Buffer };
+  /** The new app served this page as EJS: not converted yet (ADR-039). */
+  ejs?: boolean;
 };
 
 export type CheckPagesOptions = {
@@ -435,6 +437,7 @@ export async function checkPages(
         check = {
           path,
           problems,
+          ...(after.ejs ? { ejs: true } : {}),
           ...(problems.length > 0
             ? {
                 screenshots: {
@@ -488,8 +491,10 @@ export function pagePath(href: string, base: string): string | undefined {
 // (on both sides) before reading the HTML; nothing visible changes.
 // The same for focus: React doesn't write `autofocus`, it calls .focus() on
 // mount. So `autofocus` isn't compared; which element has focus is.
+// In the new app, a page that's still EJS (ADR-039) has no #root: its body is
+// the content, as on the old page.
 const SNAPSHOT_JS = `(selector) => {
-  const root = document.querySelector(selector);
+  const root = document.querySelector(selector) || (selector === "#root" ? document.body : null);
   if (root) {
     for (const o of root.querySelectorAll("option")) o.toggleAttribute("selected", o.selected);
     for (const i of root.querySelectorAll("input[type=checkbox], input[type=radio]"))
@@ -524,8 +529,9 @@ async function load(
     // the React app renders after it fetched /api: wait for content (an empty
     // page simply times out and is compared as empty)
     await page
+      // (a page that's still EJS has no #root: it's there as soon as it loads)
       .waitForFunction(
-        "(document.getElementById('root')?.childNodes.length ?? 0) > 0",
+        "!document.getElementById('root') || document.getElementById('root').childNodes.length > 0",
         undefined,
         { timeout: 10_000 },
       )
@@ -561,10 +567,14 @@ async function snapshot(
   screenshot: Buffer;
   /** Drawn in quirks mode: the page has no doctype. */
   quirks: boolean;
+  /** No React app on it: the new app sent this page as EJS. */
+  ejs: boolean;
 }> {
   await load(page, url, selector);
   const { links, ...rest } = await read(page, selector);
   const quirks = (await page.evaluate("document.compatMode")) === "BackCompat";
+  const ejs =
+    (await page.evaluate("!document.getElementById('root')")) === true;
   // React renders `Email: {email}` as two text nodes, and Chrome can place a
   // few glyphs a sub-pixel apart across that split: invisible, but not the
   // same pixels. Merge neighboring text nodes on both sides before the
@@ -572,7 +582,7 @@ async function snapshot(
   // React still holds those nodes, so this page is never navigated in-app.
   await page.evaluate("document.body.normalize()");
   const screenshot = await page.screenshot({ fullPage: true });
-  return { page: rest, links, screenshot, quirks };
+  return { page: rest, links, screenshot, quirks, ejs };
 }
 
 /**

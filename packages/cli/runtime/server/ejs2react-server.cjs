@@ -4,8 +4,14 @@
 //
 //   /api/<path>   → runs the original route for /<path>. `res.render(view, data)`
 //                   answers { view, data } as JSON (only the fields the template
-//                   reads), `res.redirect(url)` answers { redirect: url }.
-//   anything else → the React build (apps/web/dist), once it's built.
+//                   reads), `res.redirect(url)` answers { redirect: url }. A view
+//                   that wasn't converted answers { legacy, html }: its EJS page.
+//   a page        → once the React app is built, the original route runs: a
+//                   converted view sends the React app with its data inside,
+//                   anything else (a view that's still EJS, a redirect,
+//                   res.send) goes out as before. So an app can move to React
+//                   one page at a time (ADR-039).
+//   a file        → from the React build (apps/web/dist).
 //
 // EJS2REACT_MODE=original turns this off: the app runs exactly as before,
 // with its EJS pages (`ejs2react check` compares the two in a browser).
@@ -36,12 +42,54 @@ module.exports = function ejs2react(app) {
       return;
     }
     if (HAS_BUILD && (req.method === "GET" || req.method === "HEAD")) {
-      serveBuild(req, res, next);
-      return;
+      if (serveFile(req, res)) return;
+      if ((req.headers.accept || "").includes("text/html")) pageMode(req, res);
     }
     next();
   });
 };
+
+/**
+ * A page load: the route runs as it always did. Only a converted view
+ * changes: it sends the React app, with the page's data inside, so the
+ * browser doesn't ask /api (and the route doesn't run) a second time.
+ */
+function pageMode(req, res) {
+  const render = res.render;
+  res.render = function pageRender(view, options, callback) {
+    const done = typeof options === "function" ? options : callback;
+    const own = typeof options === "function" || !options ? {} : options;
+    const file = lookupView(req.app, view);
+    if (!file || !CONFIG.views[file])
+      return render.call(res, view, options, callback); // still EJS
+    const body = pageBody(req.app, res, view, own);
+    const html = indexHtml().replace(
+      "</head>",
+      `<script id="ejs2react-page" type="application/json">${safeJson({
+        url: req.originalUrl,
+        status: res.statusCode,
+        ...body,
+      })}</script></head>`,
+    );
+    if (typeof done === "function") {
+      done(null, html);
+      return;
+    }
+    res.type("html").send(html);
+  };
+}
+
+let INDEX_HTML;
+function indexHtml() {
+  INDEX_HTML ??= fs.readFileSync(path.join(WEB_DIST, "index.html"), "utf8");
+  return INDEX_HTML;
+}
+
+/** JSON that can sit inside a <script> element (no "</script>"). */
+function safeJson(value) {
+  // Read with JSON.parse, never run as JS: only "<" needs escaping.
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
 
 function isApi(url) {
   return url === "/api" || url.startsWith("/api/") || url.startsWith("/api?");
@@ -53,16 +101,32 @@ function apiMode(req, res) {
   req.url = rest.startsWith("/") ? rest : `/${rest}`;
   req.originalUrl = req.url;
 
-  res.render = function render(view, options, callback) {
+  const render = res.render;
+  res.render = function apiRender(view, options, callback) {
     const done = typeof options === "function" ? options : callback;
     const own = typeof options === "function" || !options ? {} : options;
-    const body = pageBody(req.app, res, view, own);
-    if (typeof done === "function") {
-      done(null, JSON.stringify(body));
+    const answer = (body) => {
+      if (typeof done === "function") {
+        done(null, JSON.stringify(body));
+        return;
+      }
+      if (body.error) res.status(500);
+      res.json(body);
+    };
+    const file = lookupView(req.app, view);
+    if (file && !CONFIG.views[file]) {
+      // Still EJS: render it as before. The browser loads the page itself
+      // (a link) or shows this HTML (a form's answer, so it isn't sent twice).
+      render.call(res, view, own, (err, html) => {
+        answer(
+          err
+            ? { error: `ejs2react: ${file} (still EJS) failed: ${err.message}` }
+            : { legacy: file, html },
+        );
+      });
       return;
     }
-    if (body.error) res.status(500);
-    res.json(body);
+    answer(pageBody(req.app, res, view, own));
   };
 
   res.redirect = function redirect(a, b) {
@@ -134,24 +198,17 @@ function pick(value, type) {
   }
 }
 
-/** Files from the React build, and index.html for every page URL. */
-function serveBuild(req, res, next) {
+/** A file from the React build, if there is one at this path (true: sent). */
+function serveFile(req, res) {
   let file;
   try {
     file = path.join(WEB_DIST, decodeURIComponent(req.path));
   } catch {
-    next();
-    return;
+    return false;
   }
-  if (file.startsWith(WEB_DIST + path.sep) && isFile(file)) {
-    res.sendFile(file);
-    return;
-  }
-  if ((req.headers.accept || "").includes("text/html")) {
-    res.sendFile(path.join(WEB_DIST, "index.html"));
-    return;
-  }
-  next();
+  if (!file.startsWith(WEB_DIST + path.sep) || !isFile(file)) return false;
+  res.sendFile(file);
+  return true;
 }
 
 function isFile(file) {
