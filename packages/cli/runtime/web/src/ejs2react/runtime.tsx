@@ -10,6 +10,7 @@ import {
   useEffect,
   useLayoutEffect,
   useState,
+  version,
   type ComponentType,
 } from "react";
 import {
@@ -92,6 +93,9 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
   };
 }
 
+/** React 19 and later put a component's <title> into <head> themselves. */
+const HOISTS_TITLE = Number(version.split(".")[0]) >= 19;
+
 type AppProps = {
   views: Record<string, ViewEntry>;
   /** app.locals helper functions (src/helpers.ts): JSON can't carry them. */
@@ -141,12 +145,14 @@ function CurrentPage({ views, helpers }: AppProps) {
     // key: clicking the same link again reloads the page, like before
   }, [url, key, location.hash, posted, navigate]);
 
-  // A page's <title>: React 19 moves it into <head>. React 18 renders it
-  // where it is, inside the page, where the browser ignores it (titles are
-  // hidden in <body>, and index.html's comes first). Copy it over.
+  // A page's <title>: React 19 moves it into <head>, and takes it out again
+  // when the page changes, so a page without one has no title, like before.
+  // React 18 renders it where it is, inside the page, where the browser
+  // ignores it: copy it into the document, or clear the last page's.
+  // (Not on React 19: setting document.title would overwrite its <title>.)
   useLayoutEffect(() => {
-    const own = document.querySelector("#root title");
-    if (own) document.title = own.textContent ?? "";
+    if (HOISTS_TITLE) return;
+    document.title = document.querySelector("#root title")?.textContent ?? "";
   });
 
   // Links and forms in the converted pages
