@@ -56,6 +56,29 @@ describe("verifyComponent", () => {
     });
   });
 
+  it('shell "fragment": an app page renders what\'s inside <body>, not the document around it', async () => {
+    const page = `<!doctype html><html lang="en"><head><title>List</title></head><body class="app">${WHILE}</body></html>`;
+    const fragment = GOOD.replace(
+      "return <ul>",
+      "return <><title>List</title><ul>",
+    ).replace("</ul>;", "</ul></>;");
+    const check = (shell?: "fragment") =>
+      verifyComponent({
+        entry: "views/list.ejs",
+        load: loader({ "views/list.ejs": page }),
+        component: { entry: "List", modules: { List: fragment } },
+        datasets: DATA,
+        ...(shell ? { shell } : {}),
+      });
+    const app = await check("fragment");
+    if (!app.ok) throw new Error(app.error.message);
+    expect(app.value.report.verified).toBe(true);
+    // As a whole document, <html lang> and <body class> are missing.
+    const document = await check();
+    if (!document.ok) throw new Error(document.error.message);
+    expect(document.value.report.verified).toBe(false);
+  });
+
   it("needs data when the template can't be converted (nothing to infer props from)", async () => {
     const r = await verifyComponent({
       entry: "views/list.ejs",
