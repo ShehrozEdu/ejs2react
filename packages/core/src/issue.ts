@@ -39,7 +39,9 @@ export type IssueCode =
   /** The generated component failed to compile or threw while rendering. */
   | "REACT_RENDER_FAILED"
   /** `tsc` found a type error in the generated TSX (cli). */
-  | "TYPE_ERROR";
+  | "TYPE_ERROR"
+  /** Checking a hand-written component: no data given, and none can be inferred. */
+  | "NEEDS_DATA";
 
 /** A problem found in a template. Returned as a value, never thrown. */
 export type Issue = {

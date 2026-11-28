@@ -80,6 +80,7 @@ describe("Issue", () => {
       | "EJS_RENDER_FAILED"
       | "REACT_RENDER_FAILED"
       | "TYPE_ERROR"
+      | "NEEDS_DATA"
     >();
   });
 

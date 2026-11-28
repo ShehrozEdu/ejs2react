@@ -150,6 +150,24 @@ describe("normalize + diff", () => {
     expect(tree).toEqual(normalizeHtml("<div>a b</div>"));
   });
 
+  it("an empty <tbody> is no <tbody>: browsers only add one for rows, React code writes it", () => {
+    // EJS with an empty list vs. the usual React code for it
+    expect(
+      normalizeHtml("<table>\n  \n</table><table><tbody></tbody></table>"),
+    ).toEqual(normalizeHtml("<table></table><table></table>"));
+    // with rows the browser adds the <tbody> itself: the same on both sides
+    expect(normalizeHtml("<table><tr><td>1</td></tr></table>")).toEqual(
+      normalizeHtml("<table><tbody><tr><td>1</td></tr></tbody></table>"),
+    );
+    // a <tbody> with attributes, or outside a table, still counts
+    expect(
+      diffTrees(
+        normalizeHtml("<table></table>"),
+        normalizeHtml('<table><tbody class="x"></tbody></table>'),
+      ).map(formatDiff),
+    ).toEqual(['table > tbody: extra <tbody class="x">']);
+  });
+
   it("aligns children, so one extra element is one diff", () => {
     const a = normalizeHtml("<p>1</p><p>2</p><p>3</p>");
     const b = normalizeHtml("<p>1</p><div>new</div><p>2</p><p>3</p>");
