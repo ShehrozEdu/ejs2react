@@ -44,7 +44,8 @@ const SKIP = new Set(["node_modules", ".git"]);
 /** The parts of a converted app that `--app` reads and writes. */
 const APP = {
   server: "apps/server",
-  pages: "apps/web/src/pages",
+  /** Vite apps keep pages in src/pages, Next.js apps in src/views (ADR-045). */
+  pages: ["apps/web/src/pages", "apps/web/src/views"],
   viewsJson: "apps/server/ejs2react/views.json",
   views: ["apps/web/src/views.ts", "apps/web/src/views.js"],
 } as const;
@@ -72,15 +73,16 @@ export async function runVerify(
     return 2;
   }
   const at = (p: string) => resolve(io.cwd, p);
+  const pagesDir = APP.pages.find((p) => existsSync(at(p))) ?? APP.pages[0];
   if (options.app) {
-    if (!existsSync(at(APP.pages)) || !existsSync(at(APP.viewsJson))) {
+    if (!existsSync(at(pagesDir)) || !existsSync(at(APP.viewsJson))) {
       io.print(
-        `✘ --app runs in the folder \`ejs2react convert\` wrote: there's no ${APP.pages} or ${APP.viewsJson} here.`,
+        `✘ --app runs in the folder \`ejs2react convert\` wrote: there's no ${pagesDir} or ${APP.viewsJson} here.`,
       );
       return 2;
     }
-    if (!isInside(at(APP.pages), componentPath)) {
-      io.print(`✘ With --app, the component is a page in ${APP.pages}/.`);
+    if (!isInside(at(pagesDir), componentPath)) {
+      io.print(`✘ With --app, the component is a page in ${pagesDir}/.`);
       return 2;
     }
     if (!isInside(at(APP.server), templatePath)) {
@@ -105,7 +107,7 @@ export async function runVerify(
 
   // The component may import other components next to it (its partials);
   // an app page, any module under pages/.
-  const root = options.app ? at(APP.pages) : dirname(componentPath);
+  const root = options.app ? at(pagesDir) : dirname(componentPath);
   const modules = readModules(root);
   const toCore = (p: string): string =>
     relative(io.cwd, p).split(sep).join("/");

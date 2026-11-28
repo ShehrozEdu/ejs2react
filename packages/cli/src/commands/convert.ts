@@ -217,6 +217,7 @@ export async function runConvert(
   const app = generateApp({
     libraries,
     packageManager: pm,
+    output: config.output === "nextjs" ? "nextjs" : "react-express",
     name,
     files,
     scan,
@@ -259,9 +260,13 @@ export async function runConvert(
       tasks: taskFiles,
       libraries,
       packageManager: pm,
+      nextjs: config.output === "nextjs",
     }),
   );
-  app.files.set("README.md", renderReadme(name, scan, pm));
+  app.files.set(
+    "README.md",
+    renderReadme(name, scan, pm, config.output === "nextjs"),
+  );
 
   // 5. Write it
   const encoder = new TextEncoder();
@@ -391,7 +396,7 @@ async function pageTask(
   const module = pageModule(page.template, page.root, ctx.scan.viewsDirs);
   const slug = module.replaceAll("/", "-");
   const javascript = ctx.config.language === "javascript";
-  const component = `apps/web/src/pages/${module}.${javascript ? "jsx" : "tsx"}`;
+  const component = `apps/web/src/${ctx.config.output === "nextjs" ? "views" : "pages"}/${module}.${javascript ? "jsx" : "tsx"}`;
   const base = {
     template,
     sources: sources.value,

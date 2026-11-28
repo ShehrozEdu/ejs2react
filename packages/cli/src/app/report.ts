@@ -28,6 +28,8 @@ export type ReportInput = {
   libraries?: readonly DetectedLibrary[];
   /** The app's package manager (ADR-043); default npm. */
   packageManager?: PackageManager;
+  /** A Next.js front end instead of Vite (ADR-045). */
+  nextjs?: boolean;
 };
 
 /** A page's verdict, shared by the report and the CLI summary. */
@@ -194,7 +196,8 @@ table { border-collapse: collapse; width: 100%; } td, th { text-align: left; ver
 
 <h2>How the new app works</h2>
 <p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
-<p>Run it: <code>${COMMANDS[input.packageManager ?? "npm"].install}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("dev")}</code> (React on Vite, API on port ${scan.port}). For production: <code>${COMMANDS[input.packageManager ?? "npm"].run("build")}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("start")}</code>.</p>
+${input.nextjs ? `<p><strong>Next.js:</strong> <code>apps/web</code> is a Next.js app (App Router). Every page is rendered on the server: <code>src/proxy.ts</code> runs your route once (redirects and cookies go straight to the browser), and <code>src/app/[[...path]]/page.tsx</code> renders the converted component for its view. Form posts and <code>/api</code> go to the Express app as they are. The converted pages are in <code>src/views/</code>.</p>` : ""}
+<p>Run it: <code>${COMMANDS[input.packageManager ?? "npm"].install}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("dev")}</code> (React on ${input.nextjs ? "Next.js, port " + String(scan.port + 1) : "Vite"}, API on port ${scan.port}). For production: <code>${COMMANDS[input.packageManager ?? "npm"].run("build")}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("start")}</code>.</p>
 
 <h2>Routes</h2>
 <table><tr><th>Method</th><th>Path</th><th>Renders</th><th>Source</th></tr>
@@ -264,13 +267,22 @@ export function esc(s: string): string {
     .replaceAll('"', "&quot;");
 }
 
+const VITE_WEB_LINE =
+  "- `apps/web/`: Vite + React. `src/pages/` holds the converted templates, `src/views.ts` maps each template to its component, and `src/ejs2react/runtime.tsx` fetches each page's data and handles links and forms.";
+const NEXT_WEB_LINE =
+  "- `apps/web/`: Next.js (App Router). `src/views/` holds the converted templates, `src/views.ts` maps each template to its component, `src/proxy.ts` runs your route for each page load (and sends form posts and /api to the server), and `src/app/[[...path]]/page.tsx` renders the page on the server.";
+
 /** README.md of the converted app. */
 export function renderReadme(
   name: string,
   scan: AppScan,
   pm: PackageManager = "npm",
+  nextjs = false,
 ): string {
   const c = COMMANDS[pm];
+  const web = nextjs
+    ? `Next.js on http://localhost:${scan.port + 1}`
+    : "React on http://localhost:5173";
   return `# ${name} (React)
 
 Converted from Express + EJS by [ejs2react](https://github.com/ShehrozEdu/ejs2react).
@@ -282,7 +294,7 @@ Needs Node.js 22.22 or newer.
 
 \`\`\`bash
 ${c.install}
-${c.run("dev")}        # React on http://localhost:5173, the API on port ${scan.port}
+${c.run("dev")}        # ${web}, the API on port ${scan.port}
 \`\`\`
 
 Production:
@@ -295,7 +307,7 @@ ${c.run("start")}          # Express serves the API and the React build on port 
 ## What's where
 
 - \`apps/server/\`: your Express app, unchanged except one line in \`${scan.entry}\` that adds \`ejs2react/server.cjs\`. Requests to \`/api/<path>\` run your route for \`/<path>\`; \`res.render()\` answers JSON with the fields the template reads, \`res.redirect()\` answers \`{ redirect }\`.
-- \`apps/web/\`: Vite + React. \`src/pages/\` holds the converted templates, \`src/views.ts\` maps each template to its component, and \`src/ejs2react/runtime.tsx\` fetches each page's data and handles links and forms.
+${nextjs ? NEXT_WEB_LINE : VITE_WEB_LINE}
 - In development, \`http://localhost:${scan.port}/<path>\` still shows the old EJS page, so you can compare both side by side.
 `;
 }
@@ -314,7 +326,7 @@ function librariesSection(libraries: readonly DetectedLibrary[]): string {
       : `<span class="muted">package.json only</span>`;
     const what = {
       global: d.tags.some((t) => t.type === "script")
-        ? `<span class="ok">Loaded once in <code>apps/web/index.html</code></span>: it works on whatever React renders.`
+        ? `<span class="ok">Loaded once in <code>apps/web/index.html</code> (Next.js: the root layout)</span>: it works on whatever React renders.`
         : "Nothing to move: no script tag loads it.",
       "per-page": `<span class="warn">Needs a person</span>: each page starts it on its own elements, and React renders after the page's scripts ran. Start it in a <code>useEffect</code>, or leave the page as EJS for now.`,
       style: `<span class="ok">Kept</span>: the stylesheet loads as before.`,

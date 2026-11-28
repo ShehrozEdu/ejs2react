@@ -70,12 +70,16 @@ export function rootScripts(
   pm: PackageManager,
   server: Workspace,
   web: Workspace,
+  /** Next.js serves the pages itself, so `start` runs both (ADR-045). */
+  nextjs = false,
 ): Record<string, string> {
   const c = COMMANDS[pm];
+  const both = (script: string) =>
+    `concurrently -n server,web -c blue,magenta "${c.inWorkspace(server, script)}" "${c.inWorkspace(web, script)}"`;
   return {
-    dev: `concurrently -n server,web -c blue,magenta "${c.inWorkspace(server, "dev")}" "${c.inWorkspace(web, "dev")}"`,
+    dev: both("dev"),
     build: c.inWorkspace(web, "build"),
-    start: c.inWorkspace(server, "start"),
+    start: nextjs ? both("start") : c.inWorkspace(server, "start"),
     typecheck: c.inWorkspace(web, "typecheck"),
   };
 }

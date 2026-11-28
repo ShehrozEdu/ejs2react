@@ -80,7 +80,7 @@ describe("ejs2react init", () => {
     // planned answers are shown, but can't be picked
     expect(
       asked[0]?.options.filter((o) => o.disabled).map((o) => o.value),
-    ).toEqual(["nextjs", "react"]);
+    ).toEqual(["react"]);
     expect(
       asked[1]?.options.filter((o) => o.disabled).map((o) => o.value),
     ).toEqual([]); // React 18 is built (ADR-030)

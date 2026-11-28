@@ -223,6 +223,71 @@ app.listen(3000);
     expect(page).toContain('import Nav from "./partials/Nav"');
   });
 
+  it('output: "nextjs": a Next.js front end, pages in src/views, Express kept for /api and forms', async () => {
+    const dir = copyOf("route-separation");
+    writeFileSync(
+      join(dir, "ejs2react.config.json"),
+      JSON.stringify({ output: "nextjs" }),
+    );
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out, verify: true, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code, lines.join("\n")).toBe(0);
+    for (const file of [
+      "apps/web/src/proxy.ts",
+      "apps/web/src/app/[[...path]]/page.tsx",
+      "apps/web/src/app/layout.tsx",
+      "apps/web/src/ejs2react/view.tsx",
+      "apps/web/src/ejs2react/scripts.ts",
+      "apps/web/src/views/users/Index.tsx",
+      "apps/web/next.config.mjs",
+      "apps/server/ejs2react/server.cjs",
+    ])
+      expect(existsSync(join(out, file)), file).toBe(true);
+    // no Vite, no src/pages (Next.js would take it for its Pages Router)
+    expect(existsSync(join(out, "apps/web/index.html"))).toBe(false);
+    expect(existsSync(join(out, "apps/web/src/pages"))).toBe(false);
+    expect(readFileSync(join(out, "apps/web/src/views.ts"), "utf8")).toContain(
+      'from "./views/users/Index"',
+    );
+    const web = JSON.parse(
+      readFileSync(join(out, "apps/web/package.json"), "utf8"),
+    ) as {
+      scripts: Record<string, string>;
+      dependencies: Record<string, string>;
+    };
+    expect(web.scripts.start).toBe("next start -p 3001");
+    expect(web.dependencies).toHaveProperty("next");
+    const root = JSON.parse(
+      readFileSync(join(out, "package.json"), "utf8"),
+    ) as {
+      scripts: Record<string, string>;
+    };
+    expect(root.scripts.start).toContain("concurrently"); // server and Next.js
+    expect(
+      JSON.parse(readFileSync(join(out, "ejs2react.json"), "utf8")),
+    ).toMatchObject({ web: { kind: "next", port: 3001 } });
+    expect(readFileSync(join(out, "apps/web/src/proxy.ts"), "utf8")).toContain(
+      '"http://localhost:3000"',
+    );
+  });
+
+  it('output: "nextjs" with React 18 is refused (Next.js 16 runs on React 19)', async () => {
+    const dir = copyOf("route-separation");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out: "x", force: false, output: "nextjs", react: 18 },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code).toBe(2);
+    expect(lines[0]).toContain('output: "nextjs" needs react: 19');
+  });
+
   it("refuses to write into a folder that isn't empty", async () => {
     const lines: string[] = [];
     const dir = copyOf("ejs");

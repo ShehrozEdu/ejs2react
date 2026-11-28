@@ -10,7 +10,9 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import {
   diffTrees,
   err,
@@ -58,6 +60,8 @@ export type CheckProblem =
  * (LEGACY_SCRIPT).
  */
 const NOT_CONTENT = new Set([
+  // Next.js adds this to every page for screen readers (ADR-045)
+  "next-route-announcer",
   "title",
   "meta",
   "link",
@@ -68,7 +72,21 @@ const NOT_CONTENT = new Set([
 ]);
 
 export function contentTree(html: string): NormNode[] {
-  return normalizeHtml(html, false, { dropTags: NOT_CONTENT });
+  return normalizeHtml(html, false, { dropTags: NOT_CONTENT }).filter(
+    (n) => !isEmptyHidden(n),
+  );
+}
+
+/**
+ * An empty `<div hidden>` at the top: Next.js puts one on every page for its
+ * metadata (ADR-045). It shows nothing and isn't the page's content.
+ */
+function isEmptyHidden(n: NormNode): boolean {
+  return (
+    n.type === "element" &&
+    n.attrs.some(([name]) => name === "hidden") &&
+    n.children.every((c) => c.type === "text" && c.value.trim() === "")
+  );
 }
 
 /** Where a DOM difference is: "path attr name" or "path text". */
@@ -276,6 +294,65 @@ export async function startServer(o: {
   await server.stop();
   return err(
     `The ${o.mode === "original" ? "old" : "new"} app didn't answer on port ${port} within ${Math.round((o.timeoutMs ?? 20_000) / 1000)}s. It printed:\n${output.trim()}`,
+  );
+}
+
+/**
+ * A Next.js front end (ADR-045): `next start` in its folder, asking `api`
+ * (the new Express server) for page data. Waits until it answers.
+ */
+export async function startNext(o: {
+  cwd: string;
+  api: string;
+  timeoutMs?: number;
+}): Promise<Result<RunningServer, string>> {
+  const port = await freePort();
+  let bin: string;
+  try {
+    bin = createRequire(join(o.cwd, "package.json")).resolve(
+      "next/dist/bin/next",
+    );
+  } catch {
+    return err(`Next.js isn't installed in ${o.cwd}: run the install first.`);
+  }
+  const child = spawn(process.execPath, [bin, "start", "-p", `${port}`], {
+    cwd: o.cwd,
+    env: { ...process.env, EJS2REACT_API: o.api },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  const collect = (chunk: Buffer) => {
+    output += chunk.toString();
+  };
+  child.stdout.on("data", collect);
+  child.stderr.on("data", collect);
+  const exited = once(child, "exit");
+  const server: RunningServer = {
+    url: `http://localhost:${port}`,
+    output: () => output,
+    stop: async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await exited;
+      }
+    },
+  };
+  const deadline = Date.now() + (o.timeoutMs ?? 60_000);
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null)
+      return err(
+        `Next.js stopped (exit code ${child.exitCode}):\n${output.trim()}`,
+      );
+    try {
+      await fetch(server.url, { redirect: "manual" });
+      return ok(server);
+    } catch {
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+  await server.stop();
+  return err(
+    `Next.js didn't answer on port ${port}. It printed:\n${output.trim()}`,
   );
 }
 
@@ -573,14 +650,27 @@ async function snapshot(
   await load(page, url, selector);
   const { links, ...rest } = await read(page, selector);
   const quirks = (await page.evaluate("document.compatMode")) === "BackCompat";
+  // not rendered by React: no #root and not a Next.js page, or HTML the app
+  // shows as it came (a view that isn't converted, a response that isn't one)
   const ejs =
-    (await page.evaluate("!document.getElementById('root')")) === true;
+    (await page.evaluate(
+      "(!document.getElementById('root') && !self.__next_f) || !!document.querySelector('[data-ejs2react-served]')",
+    )) === true;
   // React renders `Email: {email}` as two text nodes, and Chrome can place a
   // few glyphs a sub-pixel apart across that split: invisible, but not the
   // same pixels. Merge neighboring text nodes on both sides before the
   // screenshot (the DOM was already read; the next visit reloads the page).
   // React still holds those nodes, so this page is never navigated in-app.
-  await page.evaluate("document.body.normalize()");
+  // Server-rendered React (Next.js) puts an empty comment between the two
+  // texts: remove empty comments first, or normalize() can't merge them.
+  await page.evaluate(`(() => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
+    const empty = [];
+    for (let c = walker.nextNode(); c; c = walker.nextNode())
+      if (c.data.trim() === "") empty.push(c);
+    for (const c of empty) c.remove();
+    document.body.normalize();
+  })()`);
   const screenshot = await page.screenshot({ fullPage: true });
   return { page: rest, links, screenshot, quirks, ejs };
 }

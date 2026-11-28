@@ -122,7 +122,11 @@ export async function runInit(
             label: "React + Express API",
             hint: scanned.ok ? "recommended: Express routes found" : "",
           },
-          { value: "nextjs", label: "Next.js (App Router)", hint: "planned" },
+          {
+            value: "nextjs",
+            label: "Next.js (App Router)",
+            hint: "server-rendered pages, React 19, TypeScript",
+          },
           { value: "react", label: "React only", hint: "planned" },
         ] satisfies Choice<ResolvedConfig["output"]>[]
       ).map((o) => ({ ...o, disabled: !BUILT_OUTPUTS.has(o.value) })),
