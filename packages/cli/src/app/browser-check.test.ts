@@ -119,11 +119,13 @@ describe("startServer", () => {
 describe("checkPages (real browser)", () => {
   const links = '<a href="/b">next</a> <a href="/file.pdf">pdf</a>';
   const oldPages: Record<string, string> = {
-    "/": `<h1>Hi</h1>${links}`,
+    // option 2 selected by attribute (EJS)…
+    "/": `<h1>Hi</h1>${links}<select><option>1</option><option selected>2</option></select>`,
     "/b": "<h1>Bye!</h1>",
   };
   const newPages: Record<string, string> = {
-    "/": `<h1>Hi</h1>${links}`,
+    // …and by the DOM property (React): the same to a person
+    "/": `<h1>Hi</h1>${links}<select><option>1</option><option>2</option></select>`,
     "/b": "<h1>Bye</h1>",
   };
   const servers: Server[] = [];
@@ -165,7 +167,12 @@ describe("checkPages (real browser)", () => {
     const react = await serve(
       () => `<!doctype html><html><head><title>Shop</title></head><body><div id="root"></div>
 <script>const pages = ${JSON.stringify(newPages)};
-setTimeout(() => { document.getElementById("root").innerHTML = pages[location.pathname] || ""; }, 30);</script></body></html>`,
+setTimeout(() => {
+  document.getElementById("root").innerHTML = pages[location.pathname] || "";
+  const select = document.querySelector("select");
+  if (select) select.value = "2";
+  if (location.pathname === "/b") console.error("boom");
+}, 30);</script></body></html>`,
     );
     const checks = await checkPages(browser, {
       original,
@@ -176,8 +183,9 @@ setTimeout(() => { document.getElementById("root").innerHTML = pages[location.pa
     expect(checks.map((c) => c.path)).toEqual(["/", "/b"]);
     expect(checks[0]?.problems).toEqual([]);
     const lines = checks[1]?.problems.flatMap(formatProblem) ?? [];
-    expect(lines[0]).toBe('h1 > text(): text "Bye!" became "Bye"');
-    expect(lines[1]).toMatch(/^screenshot: \d+ pixels differ/);
+    expect(lines[0]).toBe("browser error: boom"); // first: it explains the rest
+    expect(lines[1]).toBe('h1 > text(): text "Bye!" became "Bye"');
+    expect(lines[2]).toMatch(/^screenshot: \d+ pixels differ/);
     expect(checks[1]?.screenshots?.original.subarray(1, 4).toString()).toBe(
       "PNG",
     );

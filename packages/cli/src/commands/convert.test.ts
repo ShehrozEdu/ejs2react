@@ -15,9 +15,9 @@ import { runConvert } from "./convert";
 const FIXTURES = join(import.meta.dirname, "../../../../fixtures/express");
 
 /** A clean copy of an Express example (without our snapshot folder). */
-function copyOf(app: string): string {
+function copyOf(app: string, base = FIXTURES): string {
   const dir = mkdtempSync(join(tmpdir(), `ejs2react-${app}-`));
-  cpSync(join(FIXTURES, app), dir, { recursive: true });
+  cpSync(join(base, app), dir, { recursive: true });
   rmSync(join(dir, "expected"), { recursive: true, force: true });
   return dir;
 }
@@ -66,6 +66,30 @@ describe("ejs2react convert", () => {
       server: { dir: "apps/server", entry: "index.js" },
       paths: ["/", "/users", "/posts"],
     });
+  });
+
+  it("blog (express-generator, our own): pages verified, app.locals helper moved, started by bin/www", async () => {
+    const dir = copyOf("blog", join(FIXTURES, "../apps"));
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out, verify: true, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code, lines.join("\n")).toBe(0);
+    expect(lines.join("\n")).not.toContain("import by hand");
+    const config = JSON.parse(
+      readFileSync(join(out, "ejs2react.json"), "utf8"),
+    ) as { server: { entry: string }; paths: string[] };
+    expect(config.server.entry).toBe("bin/www");
+    expect(config.paths).toEqual(["/", "/about", "/search", "/posts/new"]);
+    expect(
+      readFileSync(join(out, "apps/web/src/helpers.ts"), "utf8"),
+    ).toContain('"formatDate": function (date) {');
+    expect(readFileSync(join(out, "apps/server/app.js"), "utf8")).toContain(
+      'var app = express();\nrequire("./ejs2react/server.cjs")(app);',
+    );
   });
 
   it("--check needs a folder, not a zip; check needs a converted app", async () => {

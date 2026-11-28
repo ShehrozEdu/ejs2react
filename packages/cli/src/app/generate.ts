@@ -12,6 +12,7 @@ import { isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { componentName, type Shape } from "@ejs2react/core";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
+import { renderHelpersModule } from "./helpers";
 import type { AppScan } from "./scan";
 import type { PageResult } from "./views";
 
@@ -177,6 +178,8 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     }),
   );
 
+  out.set("apps/web/src/helpers.ts", renderHelpersModule(scan.helpers));
+
   // pages and partials, one tree per views folder
   const pageFiles = new Map<string, string>();
   const imports: string[] = [];
@@ -247,7 +250,8 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   out.set(
     "ejs2react.json",
     json({
-      server: { dir: "apps/server", entry: scan.entry },
+      // the file `npm start` runs (bin/www), not the one that creates the app
+      server: { dir: "apps/server", entry: startTarget.replace(/^\.\//, "") },
       paths: startPaths(scan),
     } satisfies CheckConfig),
   );

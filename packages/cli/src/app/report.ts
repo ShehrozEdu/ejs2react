@@ -2,6 +2,7 @@
 // converted, what was proven, what was moved untouched, and what needs a human.
 
 import { formatDiff, type Issue, type Shape } from "@ejs2react/core";
+import type { AppHelper } from "./helpers";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
 import type { PageResult } from "./views";
 
@@ -26,12 +27,25 @@ export function pageVerdict(page: PageResult): PageVerdict {
   return report.verified ? "verified" : "different";
 }
 
-/** Props the page gets as functions (helpers): they can't come as JSON. */
-export function helperProps(props: Shape): string[] {
+/**
+ * Props the page gets as functions (helpers) that weren't moved to the
+ * browser: they can't come as JSON, so a person has to import them.
+ */
+export function helperProps(
+  props: Shape,
+  moved: readonly AppHelper[],
+): string[] {
+  const movedNames = new Set(
+    moved.filter((h) => h.serverNames.length === 0).map((h) => h.name),
+  );
   const out: string[] = [];
   const visit = (shape: Shape, prefix: string) => {
     for (const [key, field] of Object.entries(shape)) {
-      if (field.type.kind === "function") out.push(prefix + key);
+      if (
+        field.type.kind === "function" &&
+        !(prefix === "" && movedNames.has(key))
+      )
+        out.push(prefix + key);
       if (field.type.kind === "object")
         visit(field.type.fields, `${prefix}${key}.`);
     }
@@ -93,7 +107,7 @@ export function renderReport(input: ReportInput): string {
         }
       }
     });
-    const helpers = helperProps(r.props);
+    const helpers = helperProps(r.props, scan.helpers);
     return `${head}
 <p>→ <code>${esc(out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
 <ul>${results.join("")}</ul>
@@ -110,6 +124,11 @@ ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summar
     input.addedDependencies.length
       ? `<li>Added to <code>apps/server/package.json</code> because the code uses them: ${input.addedDependencies.map((d) => `<code>${esc(d)}</code>`).join(", ")}. <strong>Pin their versions.</strong></li>`
       : "",
+    ...scan.helpers.map((h) =>
+      h.serverNames.length === 0
+        ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>): copied unchanged into <code>apps/web/src/helpers.ts</code>, so the pages can call it in the browser. It stays on the server too.</li>`
+        : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. Pages that call it need it imported by hand.</li>`,
+    ),
     input.envNames.length
       ? `<li><code>.env.example</code> lists the variables the server reads: ${input.envNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}. Values are never copied.</li>`
       : "",

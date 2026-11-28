@@ -7,6 +7,7 @@
 
 import { posix } from "node:path";
 import { err, ok, type Result } from "@ejs2react/core";
+import { findHelpers, type AppHelper } from "./helpers";
 import {
   folderPath,
   leavesProject,
@@ -70,6 +71,8 @@ export type AppScan = {
   staticDirs: { mount: string; dir: string }[];
   port: number;
   routes: ScannedRoute[];
+  /** Functions in `app.locals` (formatDate…): moved to the browser when they can be. */
+  helpers: AppHelper[];
   issues: ScanIssue[];
 };
 
@@ -465,6 +468,7 @@ export function scanApp(
     staticDirs,
     port,
     routes,
+    helpers: findHelpers(mainModel.parsed, main.name),
     issues,
   });
 }
