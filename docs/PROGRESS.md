@@ -79,6 +79,8 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`as const` in a conditional spread**: `...(app ? { shell: "fragment" as const } : {})`, so `"fragment"` isn't widened to `string` (`cli/src/commands/verify.ts`)
 - **`typeof globalThis.fetch` as a parameter type**: inject `fetch` in tests with exactly the real one's signature (`cli/src/ai/client.ts`)
 - **Optional call `f?.()`**: `input.onTry?.(attempt)` runs only if given; `(await input.typecheck?.(code)) ?? []` (`core/src/ai/fix.ts`)
+- **Intersection types `A & B`**: `{ out?: string; … } & AiFlags`, one object with the fields of both (`cli/src/program.ts`)
+- **Three states in a return type**: `AiProvider | undefined | null`: not asked for, usage error (already printed), or the client (`cli/src/program.ts`)
 
 ---
 
@@ -90,6 +92,24 @@ _(running list for interview prep: add each new concept with the file where it f
 - **TS concepts learned:**
 - **Open questions:**
 - **Next task:**
+
+---
+
+### 2026-11-28: AI fixer for a whole app (`convert --ai`)
+
+- **Done:** the fourth Phase 4 item (ADR-036).
+  - `convert --ai` runs the fixer on every page that didn't convert or doesn't verify, before the app is generated.
+  - A proven answer becomes a new kind of page, `PageResult` with `status: "ai"`. `generate`, the report and the summary handle it like any page. Adding the status made the `never` checks point at every `switch` that needed a new case.
+  - The report says the AI wrote the page and shows the AI's test data. Pages the model can't fix get handoff tasks, with or without `--handoff`.
+  - Refactors: `cli/src/ai/run.ts` (shared by `file` and `convert`), `typecheckCode`, and `pageOutput` in `generate.ts`. `pageTask` no longer needs the generated app.
+- **Verified by running it:** the shop app through the built CLI, with a local fake OpenAI-compatible server. `/done` was fixed on try 1. `/orders` had its `paid`/`due` swapped on try 1 and was fixed on try 2. `convert` printed `✔ Verified: every page…` with exit 0. Then `ejs2react check` (install, typecheck, build, Chrome) showed `/` and `/orders` the same as the old app.
+- **Found, not fixed:** `/done` still differs in the browser, but only in the tab title (`"shop"` vs `""`). The old page has no `<title>`, and the new app keeps `index.html`'s. This is older than today: the earlier handoff run had the same line, and I didn't mention it then. It affects any page without a `<title>`.
+- **Tests:** 311 (+2), `npm run check` green: 2 new `convert --ai` tests (`handoff-app.test.ts`): every page fixed, then the model unreachable.
+- **TS concepts learned:**
+  - intersection types (`{ out?: string; … } & AiFlags`);
+  - a three-state return, `AiProvider | undefined | null`: no `--ai`, a usage error, or a client (`cli/src/program.ts`).
+- **Open questions:** the title of pages without `<title>`. Also, still untried against a real model.
+- **Next task:** fix the missing-title difference: a page without its own `<title>` should leave the document title empty, as the old page did, in React 18 and 19. Prove it with `check`.
 
 ---
 

@@ -105,6 +105,8 @@ npx ejs2react verify apps/server/views/orders.ejs apps/web/src/pages/Orders.tsx 
 
 `--app` compares the page without `<html>`/`<body>` (the app has those) and, once it verifies, adds it to the app: `views.ts` renders it, and the server sends it only the fields its test data has (ADR-034).
 
+Or `convert --ai ollama|openai --model <name>`: a model fixes each of those pages during the conversion, with the same proof and at most 3 tries per page. Pages it can't fix get a task file. The report marks every page the AI wrote and shows the AI's test data (ADR-036).
+
 ### Settings
 
 ```bash
