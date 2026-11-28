@@ -12,8 +12,9 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { TextDecoder, TextEncoder } from "node:util";
-import { formatDiff } from "@ejs2react/core";
+import { collectTemplates, formatDiff } from "@ejs2react/core";
 import { generateApp } from "../app/generate";
+import { pageModule } from "../app/register";
 import {
   helperProps,
   pageVerdict,
@@ -21,8 +22,15 @@ import {
   renderReport,
 } from "../app/report";
 import { loadRuntime } from "../app/runtime";
-import { scanApp } from "../app/scan";
-import { convertViews, findTemplates } from "../app/views";
+import { scanApp, type AppScan } from "../app/scan";
+import { convertViews, findTemplates, type PageResult } from "../app/views";
+import {
+  failingDatasets,
+  HANDOFF_FILE,
+  renderHandoff,
+  renderHandoffIndex,
+  type PageTask,
+} from "../handoff";
 import { zipFiles } from "../app/zip";
 import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
@@ -43,7 +51,12 @@ export type ConvertOptions = {
   force: boolean;
   /** Then build the new app and compare it with the old one in a browser. */
   check?: boolean;
+  /** Write a task for the person's AI tool per page that isn't verified (ADR-034). */
+  handoff?: boolean;
 };
+
+/** Where the original project sits inside the converted one. */
+const SERVER = "apps/server/";
 
 /** Folders and files that never leave the user's machine. */
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
@@ -145,6 +158,28 @@ export async function runConvert(
     await appToJavaScript(app.files, app.pageFiles);
   const verified =
     config.verify && pages.every((p) => pageVerdict(p) === "verified");
+
+  // 4b. Handoff: one task per page ejs2react couldn't convert or prove
+  const tasks: PageTask[] = [];
+  const taskFiles = new Map<string, string>(); // page template → its task
+  if (options.handoff) {
+    for (const page of pages) {
+      const task = pageTask(page, {
+        scan,
+        templates,
+        pageFiles: app.pageFiles,
+        files: app.files,
+        config,
+      });
+      if (!task) continue;
+      tasks.push(task);
+      taskFiles.set(page.template, task.file);
+      app.files.set(task.file, renderHandoff(task.fix));
+    }
+    if (tasks.length > 0)
+      app.files.set(HANDOFF_FILE, renderHandoffIndex(tasks));
+  }
+
   app.files.set(
     "MIGRATION_REPORT.html",
     renderReport({
@@ -156,6 +191,7 @@ export async function runConvert(
       envNames: app.envNames,
       exists: (p) => files.has(p),
       verified,
+      tasks: taskFiles,
     }),
   );
   app.files.set("README.md", renderReadme(name, scan));
@@ -223,6 +259,17 @@ export async function runConvert(
         ? "✘ Not every page is verified. See above and MIGRATION_REPORT.html."
         : "– Verification skipped (--no-verify).",
   );
+  const needWork = pages.filter((p) =>
+    ["failed", "different"].includes(pageVerdict(p)),
+  ).length;
+  if (tasks.length > 0)
+    io.print(
+      `✎ Wrote ${HANDOFF_FILE} with ${tasks.length} task(s) for your own AI tool (one per page, in ejs2react-fixes/). Each ends with the \`ejs2react verify --app\` command that proves its answer.`,
+    );
+  else if (needWork > 0 && !options.handoff)
+    io.print(
+      `Tip: add --handoff to write a task for your own AI tool per page that isn't verified; \`ejs2react verify --app\` then proves its answer.`,
+    );
   const failed = pages.some((p) => p.status === "failed");
   const code = !config.verify ? (failed ? 1 : 0) : verified ? 0 : 1;
 
@@ -243,6 +290,76 @@ export async function runConvert(
       "  (or: ejs2react check, to build it and compare every page with the old app in a browser)",
     );
   return code;
+}
+
+/**
+ * The task for a page that didn't convert, or converted but renders
+ * differently. Paths are relative to the converted app, where it's run.
+ */
+function pageTask(
+  page: PageResult,
+  ctx: {
+    scan: AppScan;
+    templates: ReadonlyMap<string, string>;
+    pageFiles: ReadonlyMap<string, string>;
+    files: ReadonlyMap<string, string | Uint8Array>;
+    config: ResolvedConfig;
+  },
+): PageTask | undefined {
+  const verdict = pageVerdict(page);
+  if (verdict !== "failed" && verdict !== "different") return undefined;
+  const template = SERVER + page.template;
+  const sources = collectTemplates(template, (p) =>
+    p.startsWith(SERVER)
+      ? ctx.templates.get(p.slice(SERVER.length))
+      : undefined,
+  );
+  if (!sources.ok) return undefined;
+  const module = pageModule(page.template, page.root, ctx.scan.viewsDirs);
+  const slug = module.replaceAll("/", "-");
+  const base = {
+    template,
+    sources: sources.value,
+    react: ctx.config.react,
+    language: ctx.config.language,
+    app: true,
+  };
+  const file = `ejs2react-fixes/${slug}.md`;
+
+  if (page.status === "failed") {
+    const ext = ctx.config.language === "javascript" ? "jsx" : "tsx";
+    return {
+      file,
+      fix: {
+        ...base,
+        problems: [
+          formatIssue({
+            ...page.issue,
+            file: SERVER + (page.issue.file ?? page.template),
+          }),
+        ],
+        component: `apps/web/src/pages/${module}.${ext}`,
+        // Nothing to infer props from: the AI writes the test data too.
+        data: { path: `ejs2react-fixes/${slug}.data.json`, given: false },
+      },
+    };
+  }
+  const component = ctx.pageFiles.get(page.template);
+  const code = component ? ctx.files.get(component) : undefined;
+  const report = page.result.report;
+  if (!component || typeof code !== "string" || !report) return undefined;
+  return {
+    file,
+    fix: {
+      ...base,
+      problems: [
+        "Its component renders differently from the template (see below).",
+      ],
+      component,
+      generated: code,
+      failing: failingDatasets(report, page.result.datasets),
+    },
+  };
 }
 
 /** All project files as bytes, keyed by "/"-separated relative path. */

@@ -15,6 +15,8 @@ export type ReportInput = {
   envNames: readonly string[];
   exists: (path: string) => boolean;
   verified: boolean;
+  /** Page template → its task for the person's AI tool (`convert --handoff`). */
+  tasks?: ReadonlyMap<string, string>;
 };
 
 /** A page's verdict, shared by the report and the CLI summary. */
@@ -83,9 +85,13 @@ export function renderReport(input: ReportInput): string {
 
   const pageSection = (p: PageResult): string => {
     const verdict = pageVerdict(p);
-    const head = `<h3><code>${esc(p.template)}</code> ${badge(verdict)}</h3>`;
+    const taskFile = input.tasks?.get(p.template);
+    const task = taskFile
+      ? `<p class="warn">✎ A task for your AI tool: <a href="${esc(taskFile)}"><code>${esc(taskFile)}</code></a>. Its last step, <code>ejs2react verify --app</code>, proves the answer.</p>`
+      : "";
+    const head = `<h3><code>${esc(p.template)}</code> ${badge(verdict)}</h3>${task}`;
     if (p.status === "failed")
-      return `${head}<p class="bad">Not converted: ${issueLine(p.issue)}</p><p>The route still works on the server; the page shows a "not converted" message until it's fixed by hand.</p>`;
+      return `${head}<p class="bad">Not converted: ${issueLine(p.issue)}</p><p>The route still works on the server; the page shows a "not converted" message until it's fixed${taskFile ? "" : " (by hand, or with a task from <code>convert --handoff</code>)"}.</p>`;
     const r = p.result;
     const out = input.pageFiles.get(p.template) ?? "";
     const results = (r.report?.results ?? []).map((d) => {

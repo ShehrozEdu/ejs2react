@@ -1,0 +1,91 @@
+// Add a page to an app `convert` wrote: one import and one entry in
+// apps/web/src/views.ts (or .js), and its props in the server's views.json.
+// Used by `verify --app` once a hand-written page is proven (ADR-034).
+
+import {
+  componentName,
+  dirname,
+  joinPath,
+  relativePath,
+  type Inferred,
+  type Shape,
+} from "@ejs2react/core";
+
+/** Where a page's module lives, relative to apps/web/src/pages, no extension. */
+export function pageModule(
+  template: string,
+  root: string,
+  viewsDirs: readonly string[],
+): string {
+  // The same rule convertTemplate uses: its folder under the views root, and
+  // the component's name. "views/users/index.ejs" → "users/Index"
+  const rel = relativePath(root, template).replace(/\.[^./]+$/, "");
+  const module = joinPath(dirname(rel), componentName(rel));
+  return viewsDirs.length > 1 ? `${slugify(root || "root")}/${module}` : module;
+}
+
+/** "My App" → "my-app" (package names, page folders). */
+export function slugify(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "app"
+  );
+}
+
+/** The component's name in views.ts: unique among the names already used. */
+export function viewName(module: string, used: ReadonlySet<string>): string {
+  const base = componentName(module.replaceAll("/", "-"));
+  let name = base;
+  for (let i = 2; used.has(name); i++) name = `${base}${i}`;
+  return name;
+}
+
+export const viewImport = (name: string, module: string): string =>
+  `import ${name} from "./pages/${module}";`;
+
+export const viewEntry = (template: string, name: string, props: Shape) =>
+  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props)},\n  },`;
+
+/**
+ * views.ts with one more page. `undefined` when the file doesn't look like
+ * the one ejs2react wrote (then a person adds the two lines).
+ */
+export function addView(
+  source: string,
+  view: { template: string; module: string; props: Shape },
+): { source: string; name: string } | undefined {
+  const used = new Set(
+    [...source.matchAll(/^import (\w+) from /gm)].flatMap((m) =>
+      m[1] ? [m[1]] : [],
+    ),
+  );
+  const name = viewName(view.module, used);
+  const start = source.indexOf("export const VIEWS");
+  const end = source.lastIndexOf("};");
+  if (start < 0 || end < start) return undefined;
+  const lines = [
+    source.slice(0, start).trimEnd(),
+    viewImport(name, view.module),
+    "",
+    source.slice(start, end).trimEnd(),
+    viewEntry(view.template, name, view.props),
+    source.slice(end),
+  ];
+  return { source: lines.join("\n"), name };
+}
+
+/** Fields (a.b.c) with no known type: the server would send them whole. */
+export function untypedFields(shape: Shape, prefix = ""): string[] {
+  const out: string[] = [];
+  const visit = (t: Inferred, path: string): void => {
+    if (t.kind === "unknown") out.push(path);
+    else if (t.kind === "array") visit(t.of, `${path}[]`);
+    else if (t.kind === "object")
+      out.push(...untypedFields(t.fields, `${path}.`));
+  };
+  for (const [key, field] of Object.entries(shape))
+    visit(field.type, prefix + key);
+  return out;
+}
