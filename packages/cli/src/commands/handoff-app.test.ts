@@ -273,7 +273,7 @@ describe("convert --ai", () => {
     const lines: string[] = [];
     const code = await runConvert(
       dir,
-      { out: target, verify: true, force: false, handoff, ai },
+      { out: target, verify: true, force: false, handoff, provider: ai },
       { cwd: dir, print: (l) => lines.push(l) },
     );
     const readOut = (p: string) => readFileSync(join(target, p), "utf8");

@@ -72,7 +72,7 @@ describe("file --ai", () => {
       answer(LIST.replace("<li key={i}>", '<li key={i} className="row">')),
       answer(LIST),
     );
-    const { code, output } = await file("views/list.ejs", { ai });
+    const { code, output } = await file("views/list.ejs", { provider: ai });
     expect(output).toContain("AI fixer: fake model. Sending views/list.ejs.");
     expect(output).toContain(
       "try 1/3: ✘ 2 problem(s), first: data[0]: ul > li[1]: attribute class",
@@ -110,7 +110,7 @@ describe("file --ai", () => {
       LIST.replace("<ul>", "<ol>").replace("</ul>", "</ol>"),
     );
     const { ai, chats } = fakeAi(wrong, wrong, wrong, answer(LIST));
-    const { code, output } = await file("views/list.ejs", { ai });
+    const { code, output } = await file("views/list.ejs", { provider: ai });
     expect(chats).toHaveLength(3);
     expect(output).toContain("✘ The AI fixer gave up after 3 tries.");
     expect(output).toContain("✎ Wrote ejs2react-fixes.md");
@@ -125,7 +125,10 @@ describe("file --ai", () => {
   return <p>{String(flag)}</p>;
 }`;
     const { ai, chats } = fakeAi("```tsx\n" + fixed + "\n```");
-    const { code, output } = await file("p.ejs", { ai, data: "d.json" });
+    const { code, output } = await file("p.ejs", {
+      provider: ai,
+      data: "d.json",
+    });
     expect(output).toContain("the generated code and the failing data");
     expect(chats[0]?.[1]?.content).toContain("Fix `out/P.tsx`");
     expect(chats[0]?.[1]?.content).not.toContain("```json block"); // the data is the person's
@@ -136,7 +139,7 @@ describe("file --ai", () => {
   it("the model can't be reached: the task is written for a person", async () => {
     write("views/list.ejs", WHILE);
     const { ai } = fakeAi();
-    const { code, output } = await file("views/list.ejs", { ai });
+    const { code, output } = await file("views/list.ejs", { provider: ai });
     expect(output).toContain("AI_FAILED");
     expect(output).toContain("✎ Wrote ejs2react-fixes.md");
     expect(code).toBe(1);
@@ -158,5 +161,45 @@ describe("file --ai", () => {
       process.exitCode = undefined;
       if (before !== undefined) process.env.EJS2REACT_AI_MODEL = before;
     }
+  });
+});
+
+describe("the AI fixer from ejs2react.config.ts (question 8)", () => {
+  it('ai: "handoff" writes the task without the flag; --ai off turns it off', async () => {
+    write("views/list.ejs", WHILE);
+    write("ejs2react.config.json", JSON.stringify({ ai: "handoff" }));
+    const first = await file("views/list.ejs", {});
+    expect(first.output).toContain("✎ Wrote ejs2react-fixes.md");
+    rmSync(join(dir, "ejs2react-fixes.md"));
+
+    const off = await file("views/list.ejs", { ai: "off" });
+    expect(off.output).toContain("Tip: add --handoff");
+    expect(existsSync(join(dir, "ejs2react-fixes.md"))).toBe(false);
+  });
+
+  it("a model setting without a model is a usage error, before any work", async () => {
+    write("views/list.ejs", WHILE);
+    write("ejs2react.config.json", JSON.stringify({ ai: "ollama" }));
+    const before = process.env.EJS2REACT_AI_MODEL;
+    delete process.env.EJS2REACT_AI_MODEL;
+    try {
+      const { code, output } = await file("views/list.ejs", {});
+      expect(code).toBe(2);
+      expect(output).toContain("aiModel in ejs2react.config.ts");
+      expect(output).not.toContain("Could not convert");
+    } finally {
+      if (before !== undefined) process.env.EJS2REACT_AI_MODEL = before;
+    }
+  });
+
+  it("a key in the config file is refused: it belongs in EJS2REACT_AI_KEY", async () => {
+    write("views/list.ejs", WHILE);
+    write(
+      "ejs2react.config.json",
+      JSON.stringify({ ai: "openai", aiModel: "m", aiKey: "sk-x" }),
+    );
+    const { code, output } = await file("views/list.ejs", {});
+    expect(code).toBe(2);
+    expect(output).toContain("aiKey");
   });
 });

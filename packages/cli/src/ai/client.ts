@@ -30,7 +30,7 @@ export function aiSettings(
   const model = flags.model ?? env.EJS2REACT_AI_MODEL;
   if (!model)
     return err(
-      `--ai ${provider} needs a model: --model <name> (or EJS2REACT_AI_MODEL)${provider === "ollama" ? ", e.g. one from `ollama list`" : ""}.`,
+      `--ai ${provider} needs a model: --model <name>, aiModel in ejs2react.config.ts, or EJS2REACT_AI_MODEL${provider === "ollama" ? " (one from `ollama list`)" : ""}.`,
     );
   const apiKey = env.EJS2REACT_AI_KEY;
   return ok({
@@ -40,6 +40,26 @@ export function aiSettings(
     model,
     ...(apiKey ? { apiKey } : {}),
   });
+}
+
+/**
+ * The model client the settings ask for: undefined for "off"/"handoff",
+ * an error message for a missing model.
+ */
+export function providerFromConfig(
+  config: { ai: string; aiModel?: string; aiBaseUrl?: string },
+  env: Readonly<Record<string, string | undefined>>,
+): Result<AiProvider | undefined, string> {
+  if (config.ai !== "ollama" && config.ai !== "openai") return ok(undefined);
+  const settings = aiSettings(
+    {
+      ai: config.ai,
+      ...(config.aiModel !== undefined ? { model: config.aiModel } : {}),
+      ...(config.aiBaseUrl !== undefined ? { baseUrl: config.aiBaseUrl } : {}),
+    },
+    env,
+  );
+  return settings.ok ? ok(openAiCompatible(settings.value)) : settings;
 }
 
 export type ClientOptions = AiSettings & {

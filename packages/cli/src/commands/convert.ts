@@ -46,7 +46,13 @@ import { loadConfig, type ResolvedConfig } from "../config";
 import { appToJavaScript, toJavaScript } from "../javascript";
 import { runCheck } from "./check";
 import { unsupported } from "./settings";
-import { formatIssue, type Io } from "./file";
+import {
+  aiFlags,
+  aiProvider,
+  formatIssue,
+  type AiOptions,
+  type Io,
+} from "./file";
 
 export type ConvertOptions = {
   // Flags; unset ones come from the app's ejs2react.config.ts, then defaults.
@@ -62,9 +68,7 @@ export type ConvertOptions = {
   check?: boolean;
   /** Write a task for the person's AI tool per page that isn't verified (ADR-034). */
   handoff?: boolean;
-  /** Let this model fix each page that isn't verified; proven before use (ADR-036). */
-  ai?: AiProvider;
-};
+} & AiOptions; // a model fixes each page that isn't verified (ADR-036)
 
 /** Where the original project sits inside the converted one. */
 const SERVER = "apps/server/";
@@ -91,6 +95,7 @@ export async function runConvert(
     ...(options.language ? { language: options.language } : {}),
     ...(options.react ? { react: options.react } : {}),
     ...(options.output ? { output: options.output } : {}),
+    ...aiFlags(options),
   });
   if (!loaded.ok) {
     io.print(`✘ ${loaded.error}`);
@@ -102,6 +107,9 @@ export async function runConvert(
     io.print(`✘ ${notYet}`);
     return 2;
   }
+  const ai = aiProvider(options, config, io);
+  if (ai === null) return 2;
+  const handoff = options.handoff === true || config.ai === "handoff";
   if (loaded.value.file) io.print(`Settings from ${loaded.value.file}`);
   const out = resolve(io.cwd, config.out);
   const asZip = out.toLowerCase().endsWith(".zip");
@@ -159,8 +167,7 @@ export async function runConvert(
 
   // 3b. The built-in AI fixer: a model writes each page ejs2react couldn't,
   //     and only a proven answer replaces it (ADR-036).
-  if (options.ai) {
-    const ai = options.ai;
+  if (ai) {
     const scratch =
       config.language === "typescript"
         ? mkdtempSync(join(tmpdir(), "ejs2react-ai-"))
@@ -201,7 +208,7 @@ export async function runConvert(
   //     convert or prove
   const tasks: PageTask[] = [];
   const taskFiles = new Map<string, string>(); // page template → its task
-  if (options.handoff || options.ai) {
+  if (handoff || ai) {
     for (const page of pages) {
       const task = await pageTask(page, { scan, templates, config });
       if (!task) continue;
@@ -308,7 +315,7 @@ export async function runConvert(
     io.print(
       `✎ Wrote ${HANDOFF_FILE} with ${tasks.length} task(s) for your own AI tool (one per page, in ejs2react-fixes/). Each ends with the \`ejs2react verify --app\` command that proves its answer.`,
     );
-  else if (needWork > 0 && !options.handoff)
+  else if (needWork > 0 && !handoff)
     io.print(
       `Tip: add --ai to let a model fix the pages that aren't verified, or --handoff to write a task for your own AI tool per page; \`ejs2react verify --app\` then proves its answer.`,
     );

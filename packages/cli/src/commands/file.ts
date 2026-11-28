@@ -16,6 +16,7 @@ import {
   type VerifyReport,
 } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
+import { providerFromConfig } from "../ai/client";
 import { MAX_TRIES, runAiFix } from "../ai/run";
 import { loadConfig, type ResolvedConfig } from "../config";
 import {
@@ -41,9 +42,42 @@ export type FileOptions = {
   typecheck: boolean;
   /** On failure, write ejs2react-fixes.md for the person's own AI tool. */
   handoff?: boolean;
-  /** On failure, ask this model, prove its answer, retry (ADR-035). */
-  ai?: AiProvider;
+} & AiOptions;
+
+/** The AI fixer's settings, shared by `file` and `convert` (ADR-035, ADR-038). */
+export type AiOptions = {
+  /** --ai / --model / --base-url: over ejs2react.config.ts's ai, aiModel, aiBaseUrl. */
+  ai?: ResolvedConfig["ai"];
+  aiModel?: string;
+  aiBaseUrl?: string;
+  /** A model client to use instead of the settings (tests pass a fake). */
+  provider?: AiProvider;
 };
+
+/** The AI settings flags, for loadConfig. */
+export function aiFlags(o: AiOptions): Partial<ResolvedConfig> {
+  return {
+    ...(o.ai !== undefined ? { ai: o.ai } : {}),
+    ...(o.aiModel !== undefined ? { aiModel: o.aiModel } : {}),
+    ...(o.aiBaseUrl !== undefined ? { aiBaseUrl: o.aiBaseUrl } : {}),
+  };
+}
+
+/**
+ * The model to ask, from the settings: undefined when there's none; null
+ * after a settings error (already printed).
+ */
+export function aiProvider(
+  options: AiOptions,
+  config: ResolvedConfig,
+  io: Io,
+): AiProvider | undefined | null {
+  if (options.provider) return options.provider;
+  const made = providerFromConfig(config, process.env);
+  if (made.ok) return made.value;
+  io.print(`✘ ${made.error}`);
+  return null;
+}
 
 export type Io = {
   cwd: string;
@@ -66,6 +100,7 @@ export async function runFile(
     ...(options.verify !== undefined ? { verify: options.verify } : {}),
     ...(options.language ? { language: options.language } : {}),
     ...(options.react ? { react: options.react } : {}),
+    ...aiFlags(options),
   });
   if (!loaded.ok) {
     io.print(`✘ ${loaded.error}`);
@@ -78,6 +113,9 @@ export async function runFile(
     return 2;
   }
   const javascript = config.language === "javascript";
+  const ai = aiProvider(options, config, io);
+  if (ai === null) return 2;
+  const handoff = options.handoff === true || config.ai === "handoff";
 
   const datasets =
     options.data === undefined
@@ -122,8 +160,8 @@ export async function runFile(
     task: Fix,
     known: readonly Dataset[] | undefined,
   ): Promise<number> => {
-    if (options.ai) {
-      const fixed = await aiFix(task, options.ai, {
+    if (ai) {
+      const fixed = await aiFix(task, ai, {
         load,
         datasets: known,
         typecheck: options.typecheck && !javascript,
@@ -131,7 +169,7 @@ export async function runFile(
         io,
       });
       if (fixed) return 0;
-    } else if (!options.handoff) {
+    } else if (!handoff) {
       io.print("");
       io.print(HANDOFF_TIP);
       return 1;
@@ -143,7 +181,7 @@ export async function runFile(
   if (!result.ok) {
     io.print(`✘ Could not convert ${entry}`);
     io.print(`  ${formatIssue(result.error)}`);
-    if (!options.handoff && !options.ai) {
+    if (!handoff && !ai) {
       io.print("");
       io.print(HANDOFF_TIP);
       return 1;

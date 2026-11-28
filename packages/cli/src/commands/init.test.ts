@@ -24,6 +24,14 @@ function fakePrompter(answers: unknown[]) {
       asked.push(q);
       return Promise.resolve(answers.shift() as T | undefined);
     },
+    text: (q) => {
+      asked.push({ message: q.message, options: [] });
+      const answer = answers.shift() as string | undefined;
+      const problem = answer === undefined ? undefined : q.validate?.(answer);
+      if (problem) throw new Error(`invalid answer "${answer}": ${problem}`);
+      return Promise.resolve(answer);
+    },
+    note: (t) => notes.push(t),
   };
   return { prompter, asked, notes };
 }
@@ -41,6 +49,7 @@ describe("ejs2react init", () => {
       "react-express",
       19,
       "javascript",
+      "off",
     ]);
     const code = await runInit(
       undefined,
@@ -56,6 +65,7 @@ describe("ejs2react init", () => {
       "1. What should the app become?",
       "2. Which React version?",
       "3. Which language for the components?",
+      "8. Pages ejs2react can't convert or prove: what should happen to them?",
     ]);
     // planned answers are shown, but can't be picked
     expect(
@@ -66,6 +76,83 @@ describe("ejs2react init", () => {
     ).toEqual([]); // React 18 is built (ADR-030)
     const loaded = loadConfig(dir);
     expect(loaded.ok && loaded.value.config.language).toBe("javascript");
+  });
+
+  it("question 8: a model and its API are saved, the key never is", async () => {
+    const dir = blog();
+    const lines: string[] = [];
+    const { prompter, asked, notes } = fakePrompter([
+      "react-express",
+      19,
+      "typescript",
+      "openai",
+      "llama-3.3-70b",
+      "https://api.groq.com/openai/v1",
+    ]);
+    expect(
+      await runInit(
+        undefined,
+        { yes: false, force: false },
+        io(dir, lines),
+        prompter,
+      ),
+    ).toBe(0);
+    expect(asked.slice(3).map((q) => q.message)).toEqual([
+      "8. Pages ejs2react can't convert or prove: what should happen to them?",
+      "Which model?",
+      "The API's base URL?",
+    ]);
+    expect(notes.join(" ")).toContain("EJS2REACT_AI_KEY");
+    const file = readFileSync(join(dir, "ejs2react.config.ts"), "utf8");
+    expect(file).toContain('ai: "openai"');
+    expect(file).not.toMatch(/key/i);
+    const loaded = loadConfig(dir);
+    expect(loaded.ok && loaded.value.config).toMatchObject({
+      ai: "openai",
+      aiModel: "llama-3.3-70b",
+      aiBaseUrl: "https://api.groq.com/openai/v1",
+    });
+  });
+
+  it("question 8: ollama asks only for the model; a blank model isn't accepted", async () => {
+    const dir = blog();
+    const { prompter } = fakePrompter([
+      "react-express",
+      19,
+      "typescript",
+      "ollama",
+      "qwen2.5-coder",
+    ]);
+    expect(
+      await runInit(
+        undefined,
+        { yes: false, force: false },
+        io(dir, []),
+        prompter,
+      ),
+    ).toBe(0);
+    const loaded = loadConfig(dir);
+    expect(loaded.ok && loaded.value.config).toMatchObject({
+      ai: "ollama",
+      aiModel: "qwen2.5-coder",
+    });
+    expect(loaded.ok && loaded.value.config.aiBaseUrl).toBeUndefined();
+
+    const blank = fakePrompter([
+      "react-express",
+      19,
+      "typescript",
+      "ollama",
+      "  ",
+    ]);
+    await expect(
+      runInit(
+        undefined,
+        { yes: false, force: true },
+        io(blog(), []),
+        blank.prompter,
+      ),
+    ).rejects.toThrow("A model name is needed.");
   });
 
   it("--yes takes the recommended answers without asking", async () => {
