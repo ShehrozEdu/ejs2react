@@ -55,3 +55,18 @@ Written for ejs2react (MIT, like the rest of the repo), to cover what the Expres
 | Folder      | What it covers                                                                                                                                                                                                                                             |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `apps/blog` | express-generator layout (`bin/www`, `routes/*.js`), Express 4, header/footer partials that split `<html>`, an `app.locals` helper, `res.locals` from middleware, a POST form that re-renders with 422 and errors, a GET search form, a 404 handler, dates |
+
+### express-handlebars/express-handlebars examples (Handlebars, ADR-040)
+
+- **Repo:** https://github.com/express-handlebars/express-handlebars
+- **License:** BSD-3-Clause (copied to `handlebars/express-handlebars/LICENSE`)
+- **Commit:** `6a50ed9a77392b2a448eb363879f4747f324da31` (taken 2026-11-28)
+- **Original paths:** `examples/<name>/…` → `fixtures/handlebars/express-handlebars/<name>/…`, the `.handlebars` files only, unchanged
+
+| Page                                                | Expected                                                                                                           |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `basic/views/home.handlebars`                       | converts, type-checks, verifies                                                                                    |
+| `basic/views/layouts/main.handlebars`               | converts, verifies (`{{{body}}}` becomes `dangerouslySetInnerHTML`, with a warning)                                |
+| `advanced/views/home.handlebars`, `yell.handlebars` | verify, with `page/title` and `page/nav` from `partials/` as components, and the `yell` helper                     |
+| `advanced/views/layouts/main.handlebars`            | expected failure: a partial inside `<title>` (`UNSUPPORTED_EJS_POSITION`)                                          |
+| `advanced/views/echo.handlebars`                    | expected failure: `{{> echo}}` comes from `shared/templates`, which the app registers itself (`INCLUDE_NOT_FOUND`) |

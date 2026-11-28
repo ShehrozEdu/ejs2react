@@ -46,6 +46,35 @@ const FIXTURES: Fixture[] = [
   { dir: "express/route-separation", entry: "views/users/edit.ejs" },
   { dir: "express/route-separation", entry: "views/users/view.ejs" },
   { dir: "express/view-locals", entry: "views/index.ejs" },
+  // ── express-handlebars examples (BSD-3-Clause): Handlebars, ADR-040 ──
+  {
+    dir: "handlebars/express-handlebars/basic",
+    entry: "views/home.handlebars",
+  },
+  {
+    dir: "handlebars/express-handlebars/basic",
+    entry: "views/layouts/main.handlebars",
+  },
+  {
+    dir: "handlebars/express-handlebars/advanced",
+    entry: "views/home.handlebars",
+  },
+  {
+    dir: "handlebars/express-handlebars/advanced",
+    entry: "views/yell.handlebars",
+  },
+  // a partial inside <title>: only text goes there
+  {
+    dir: "handlebars/express-handlebars/advanced",
+    entry: "views/layouts/main.handlebars",
+    expectError: "UNSUPPORTED_EJS_POSITION",
+  },
+  // {{> echo}} is registered by the app from shared/templates
+  {
+    dir: "handlebars/express-handlebars/advanced",
+    entry: "views/echo.handlebars",
+    expectError: "INCLUDE_NOT_FOUND",
+  },
 ];
 
 function explain(report: VerifyReport | undefined): string {
