@@ -367,3 +367,15 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **The proof:** the verifier gives the component a stand-in `dompurify` that returns its input. Sanitizing only removes dangerous markup, which the test data doesn't contain, and the real DOMPurify needs a DOM, which the server-side render doesn't have. In the browser (`check`) it's the real library.
 - **Alternatives:** sanitize on the server (the API would change what the route sends, for every client); `isomorphic-dompurify` in the verifier (pulls jsdom into core, which must stay browser-safe); `"sanitize"` as the default for everyone (it can remove things a page needs, such as an embed or a script the app trusts, so it should be a choice someone makes).
 - **Checked:** core tests for all three modes on EJS and on Handlebars `{{{x}}}`, each still verified. `file` with `rawHtml: "sanitize"` passes the strict type check. Express's `auth` example converted with `"sanitize"`: install, typecheck and build passed, and 4/4 pages were the same in Chrome.
+
+## ADR-043: Setup question 9: the converted app uses the project's package manager
+
+- **Date:** 2026-11-28
+- **Decision:** `convert` finds the package manager from the project's `packageManager` field or its lockfile (`pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`). The `packageManager` setting (`init` question 9, recommending what it found) overrides it. npm, pnpm and yarn are built; Bun is detected but shown as planned, and npm is used with a note.
+  - **The root `package.json` scripts:** npm `-w <dir>`, pnpm `--filter ./<dir>`, yarn `workspace <name>`.
+  - **Workspaces:** pnpm gets `pnpm-workspace.yaml` (and no `workspaces` field, which it warns about). Yarn gets `.yarnrc.yml` with `nodeLinker: node-modules`, so Yarn 2+ doesn't use Plug'n'Play, which Vite and Express don't expect.
+  - **Both workspaces get a `version`:** Yarn 1 skips a workspace without one.
+  - **`ejs2react.json` records the manager,** so `check` installs, type-checks and builds with it.
+  - **Instructions:** the README, the report and the `convert` summary use its commands.
+- **Alternatives:** always npm (a pnpm project would get a second lockfile and a different install); `npx`-style detection at run time in `check` (the converted app may not have a lockfile yet).
+- **Checked:** route-separation with a `pnpm-lock.yaml` (pnpm 10.12.1 through corepack) and with a `yarn.lock` (yarn 1.22.22 through corepack). For each, `convert --check` installed, type-checked and built with that manager, and 7/7 pages were the same in Chrome. Yarn 1 enforces `engines` (Node 22.22+), and this machine has Node 22.14, so that one run set `YARN_IGNORE_ENGINES=true` in the shell; the generated app doesn't ignore engines.

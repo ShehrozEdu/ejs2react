@@ -98,6 +98,22 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: setup question 9, package manager (Phase 4)
+
+- **Done (ADR-043):** `app/package-manager.ts`.
+  - The manager comes from the `packageManager` field or the lockfile, and the setting or `init` question 9 overrides it. npm, pnpm and yarn are built; Bun is planned.
+  - It sets the root scripts and workspace files (`pnpm-workspace.yaml`, `.yarnrc.yml`), the record in `ejs2react.json`, `check`'s commands, and the run instructions.
+  - Both workspaces get a `version` (Yarn 1 skips a workspace without one).
+- **Verified by running it:** route-separation with pnpm (10.12.1 via corepack) and with yarn (1.22.22 via corepack). Each installed, type-checked and built with that manager, and all 7 pages were the same in Chrome.
+  - Found along the way: Yarn 1 ignores workspaces without a version (fixed), and it enforces `engines` (Node 22.22+) where npm and pnpm only warn. This machine's Node 22.14 is older, so the yarn run used `YARN_IGNORE_ENGINES=true` in the shell only.
+  - The pnpm and yarn shims are in the session scratchpad (corepack's `--install-directory`), not installed globally.
+- **Tests:** 352 (+5), `npm run check` green: +4 `package-manager.test.ts`, +1 `init` (question 9 from `pnpm-lock.yaml`). The fake prompter now gives a question's default when it has no answer left.
+- **TS concepts learned:** `satisfies Record<PackageManager, Commands>` on a table of functions: each entry's callbacks get typed parameters (`(ws, s) =>`) without annotations, from the `Commands` type.
+- **Open questions:** Bun.
+- **Next task:** Handlebars in app mode (layouts), then the Next.js target.
+
+---
+
 ### 2026-11-28: setup question 7, raw HTML (Phase 4)
 
 - **Done (ADR-042):**
