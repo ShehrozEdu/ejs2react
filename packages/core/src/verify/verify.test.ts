@@ -132,6 +132,15 @@ describe("normalize + diff", () => {
     expect(dropInjectedPreloads(normalizeHtml(html), ejs)).toEqual(ejs);
   });
 
+  it('value="" on a text input is no value; on a button it is (an empty label)', () => {
+    expect(normalizeHtml('<input name="q" value="">')).toEqual(
+      normalizeHtml('<input name="q">'),
+    );
+    expect(normalizeHtml('<input type="submit" value="">')).not.toEqual(
+      normalizeHtml('<input type="submit">'),
+    );
+  });
+
   it("dropTags leaves out elements at any depth, before whitespace is cleaned", () => {
     const tree = normalizeHtml(
       '<div>a <script src="x.js"></script> b<title>T</title></div><style>p{}</style>',
