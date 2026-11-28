@@ -6,6 +6,7 @@ import {
   componentName,
   generateComponent,
   type GeneratedComponent,
+  type ReactVersion,
 } from "./generate/component";
 import type { IncludeTarget } from "./generate/jsx";
 import { inferProps } from "./infer/infer";
@@ -27,6 +28,7 @@ import {
 } from "./paths";
 import { makeDatasets, type Dataset } from "./testdata/make";
 import { verify, type VerifyReport } from "./verify/verify";
+import { majorOf, REACT_19, type ReactRuntime } from "./verify/render-react";
 
 /** Reads a template by "/"-separated path; `undefined` if it doesn't exist. */
 export type LoadTemplate = (path: string) => string | undefined;
@@ -49,6 +51,11 @@ export type ConvertInput = {
    * for pages mounted inside an app (see ir/document.ts).
    */
   shell?: "document" | "fragment";
+  /**
+   * The React to write for and verify with (default: React 19). Pass
+   * REACT_18 from @ejs2react/react18 for React 18 (ADR-030).
+   */
+  react?: ReactRuntime;
 };
 
 export type ConvertedFile = {
@@ -83,6 +90,8 @@ export async function convertTemplate(
   input: ConvertInput,
 ): Promise<Result<ConvertResult, Issue>> {
   const entry = normalizePath(input.entry);
+  const runtime = input.react ?? REACT_19;
+  const reactVersion: ReactVersion = majorOf(runtime) === "18" ? "18" : "19";
   const root =
     input.root !== undefined ? normalizePath(input.root) : dirname(entry);
 
@@ -171,6 +180,7 @@ export async function convertTemplate(
     }
     const generated = await generateComponent(nodes, {
       name: componentName(file.path),
+      reactVersion,
       props: propsOf(file.path, new Set()),
       resolveInclude: (p) =>
         targets.get(p) ?? {
@@ -205,6 +215,7 @@ export async function convertTemplate(
           },
           datasets,
           normalize: { ignoreShellAttributes: input.shell === "fragment" },
+          runtime,
         });
 
   return ok({

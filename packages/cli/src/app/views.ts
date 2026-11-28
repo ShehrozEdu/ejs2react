@@ -6,6 +6,7 @@ import { posix } from "node:path";
 import {
   convertTemplate,
   type ConvertResult,
+  type ReactRuntime,
   type Issue,
 } from "@ejs2react/core";
 import { resolveView, type AppScan } from "./scan";
@@ -49,7 +50,7 @@ export function viewsRootOf(
 export async function convertViews(
   templates: ReadonlyMap<string, string>,
   scan: AppScan,
-  options: { verify: boolean },
+  options: { verify: boolean; react?: ReactRuntime },
 ): Promise<ConvertedViews> {
   const results: PageResult[] = [];
   for (const template of findTemplates(templates.keys(), scan)) {
@@ -60,6 +61,7 @@ export async function convertViews(
       load: (p) => templates.get(p),
       shell: "fragment",
       verify: options.verify,
+      ...(options.react ? { react: options.react } : {}),
     });
     results.push(
       r.ok

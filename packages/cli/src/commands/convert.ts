@@ -24,6 +24,7 @@ import { loadRuntime } from "../app/runtime";
 import { scanApp } from "../app/scan";
 import { convertViews, findTemplates } from "../app/views";
 import { zipFiles } from "../app/zip";
+import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
 import { appToJavaScript } from "../javascript";
 import { runCheck } from "./check";
@@ -128,10 +129,18 @@ export async function runConvert(
   );
   const { pages } = await convertViews(templates, scan, {
     verify: config.verify,
+    ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
 
   // 4. Generate the new project
-  const app = generateApp({ name, files, scan, pages, runtime: loadRuntime() });
+  const app = generateApp({
+    name,
+    files,
+    scan,
+    pages,
+    runtime: loadRuntime(),
+    react: config.react,
+  });
   if (config.language === "javascript")
     await appToJavaScript(app.files, app.pageFiles);
   const verified =

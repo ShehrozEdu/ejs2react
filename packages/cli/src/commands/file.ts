@@ -9,6 +9,7 @@ import {
   type Dataset,
   type Issue,
 } from "@ejs2react/core";
+import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
 import { toJavaScript } from "../javascript";
 import { typecheckFiles } from "../typecheck";
@@ -79,6 +80,7 @@ export async function runFile(
     entry,
     load,
     verify: config.verify,
+    ...(config.react === 18 ? { react: REACT_18 } : {}),
     ...(datasets ? { datasets } : {}),
   });
   if (!result.ok) {

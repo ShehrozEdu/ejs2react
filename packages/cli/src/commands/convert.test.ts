@@ -92,6 +92,30 @@ describe("ejs2react convert", () => {
     );
   });
 
+  it("react 18: verified with React 18, the app gets React 18 and react-router 7", async () => {
+    const dir = copyOf("view-locals");
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out, verify: true, force: false, react: 18 },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code, lines.join("\n")).toBe(0);
+    const web = JSON.parse(
+      readFileSync(join(out, "apps/web/package.json"), "utf8"),
+    ) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    expect(web.dependencies).toEqual({
+      react: "^18.3.1",
+      "react-dom": "^18.3.1",
+      "react-router": "^7.18.7",
+    });
+    expect(web.devDependencies["@types/react"]).toBe("^18.3.32");
+  });
+
   it("--check needs a folder, not a zip; check needs a converted app", async () => {
     const dir = copyOf("ejs");
     const lines: string[] = [];

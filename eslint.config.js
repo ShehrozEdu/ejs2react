@@ -17,6 +17,8 @@ export default defineConfig([
     // third-party example apps (input data for the scanner), not our source
     "fixtures/express/**/*.js",
     "fixtures/apps/**",
+    // a 15-line JS wrapper that exists only for its own node_modules (React 18, ADR-030)
+    "packages/react18/",
     // templates copied into converted apps: the server one is tested by running it
     // (server-runtime.test.ts), the web ones are type-checked inside the generated app
     "packages/cli/runtime/",

@@ -63,7 +63,7 @@ describe("ejs2react init", () => {
     ).toEqual(["nextjs", "react"]);
     expect(
       asked[1]?.options.filter((o) => o.disabled).map((o) => o.value),
-    ).toEqual([18]);
+    ).toEqual([]); // React 18 is built (ADR-030)
     const loaded = loadConfig(dir);
     expect(loaded.ok && loaded.value.config.language).toBe("javascript");
   });
