@@ -10,9 +10,10 @@
 
 import { isBuiltin } from "node:module";
 import { posix } from "node:path";
-import { componentName, type Shape } from "@ejs2react/core";
+import type { Shape } from "@ejs2react/core";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
 import { packageName, renderHelpersModule } from "./helpers";
+import { slugify, viewEntry, viewImport, viewName } from "./register";
 import type { AppScan } from "./scan";
 import type { PageResult } from "./views";
 
@@ -223,14 +224,10 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     }
     const module = `${prefix}${page.result.files[0]?.module ?? ""}`;
     pageFiles.set(page.template, `apps/web/src/pages/${module}.tsx`);
-    let name = componentName(module.replaceAll("/", "-"));
-    for (let i = 2; usedNames.has(name); i++)
-      name = `${componentName(module.replaceAll("/", "-"))}${i}`;
+    const name = viewName(module, usedNames);
     usedNames.add(name);
-    imports.push(`import ${name} from "./pages/${module}";`);
-    entries.push(
-      `  ${JSON.stringify(page.template)}: {\n    component: ${name},\n    props: ${JSON.stringify(page.result.props)},\n  },`,
-    );
+    imports.push(viewImport(name, module));
+    entries.push(viewEntry(page.template, name, page.result.props));
   }
   out.set(
     "apps/web/src/views.ts",
@@ -430,15 +427,6 @@ function environmentNames(files: ReadonlyMap<string, Uint8Array>): string[] {
     });
   }
   return [...names].sort();
-}
-
-function slugify(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "app"
-  );
 }
 
 function json(value: unknown): string {

@@ -173,12 +173,16 @@ export function createProgram(
       "sample data: a JSON object, or an array of objects (default: generated, if ejs2react can read the template)",
     )
     .option("--no-typecheck", "skip type-checking the component")
+    .option(
+      "--app",
+      "in an app `convert` wrote: the component is a page (compared without <html>/<body>), added to the app once it verifies",
+    )
     .addOption(reactOption())
     .action(
       async (
         template: string,
         component: string,
-        opts: { data?: string; typecheck: boolean },
+        opts: { data?: string; typecheck: boolean; app?: boolean },
         cmd: Command,
       ) => {
         const react = asReact(typed(cmd, ["react"]).react);
@@ -188,6 +192,7 @@ export function createProgram(
           {
             ...(opts.data !== undefined ? { data: opts.data } : {}),
             typecheck: opts.typecheck,
+            app: opts.app ?? false,
             ...(react ? { react } : {}),
           },
           io,
@@ -211,12 +216,21 @@ export function createProgram(
       "--check",
       "then install, type-check and build the new app, and compare every page with the old one in a browser",
     )
+    .option(
+      "--handoff",
+      "write ejs2react-fixes.md: a task for your own AI tool per page that isn't verified (check each answer with `verify --app`)",
+    )
     .addOption(languageOption())
     .addOption(reactOption())
     .action(
       async (
         dir: string,
-        opts: { out?: string; force?: boolean; check?: boolean },
+        opts: {
+          out?: string;
+          force?: boolean;
+          check?: boolean;
+          handoff?: boolean;
+        },
         cmd: Command,
       ) => {
         const flags = typed(cmd, ["verify", "language", "react"]);
@@ -233,6 +247,7 @@ export function createProgram(
             ...(react ? { react } : {}),
             force: opts.force ?? false,
             check: opts.check ?? false,
+            handoff: opts.handoff ?? false,
           },
           io,
         );

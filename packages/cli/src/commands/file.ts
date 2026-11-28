@@ -15,6 +15,7 @@ import {
 import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
 import {
+  failingDatasets,
   HANDOFF_FILE,
   renderHandoff,
   verifyCommand,
@@ -191,7 +192,6 @@ export async function runFile(
     io.print(HANDOFF_TIP);
     return 1;
   }
-  const data = new Map(result.value.datasets.map((d) => [d.name, d.data]));
   handOff(
     fix({
       problems: [
@@ -200,25 +200,7 @@ export async function runFile(
       sources: sources.value,
       component: toCore(page),
       generated: contents[0] ?? "",
-      failing: report.results.flatMap((r) =>
-        r.status === "different"
-          ? [
-              {
-                name: r.name,
-                data: data.get(r.name),
-                problems: r.diffs.map(formatDiff),
-              },
-            ]
-          : r.status === "react-failed"
-            ? [
-                {
-                  name: r.name,
-                  data: data.get(r.name),
-                  problems: [r.issue.message],
-                },
-              ]
-            : [],
-      ),
+      failing: failingDatasets(report, result.value.datasets),
       // Without --data, `verify` infers the same test data again.
       ...(givenData ? { data: givenData } : {}),
     }),
