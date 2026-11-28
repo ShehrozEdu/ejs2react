@@ -155,6 +155,18 @@ function normalizeStyle(css: string): string {
     .join("; ");
 }
 
+/**
+ * A browser adds <tbody> to a table only when it has rows, so an EJS loop
+ * with no items leaves none, while React code (which must write <tbody>, or
+ * React warns) leaves an empty one. An empty, attribute-less <tbody> shows
+ * nothing, so it isn't a difference (ADR-033).
+ */
+const isEmptyTbody = (n: NormNode): boolean =>
+  n.type === "element" &&
+  n.tag === "tbody" &&
+  n.attrs.length === 0 &&
+  n.children.length === 0;
+
 const isBlock = (n: NormNode | undefined): boolean =>
   n?.type === "element" && BLOCK_ELEMENTS.has(n.tag);
 
@@ -182,7 +194,12 @@ function cleanChildren(
       );
       out.push({
         ...n,
-        children: n.tag === "head" ? orderHead(children) : children,
+        children:
+          n.tag === "head"
+            ? orderHead(children)
+            : n.tag === "table"
+              ? children.filter((c) => !isEmptyTbody(c))
+              : children,
       });
       return;
     }

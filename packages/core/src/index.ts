@@ -56,4 +56,6 @@ export type {
   LoadTemplate,
 } from "./convert";
 export { combineShapes } from "./infer/types";
+export { collectTemplates, verifyComponent } from "./verify-component";
+export type { ComponentCheck, VerifyComponentInput } from "./verify-component";
 export { relativePath } from "./paths";
