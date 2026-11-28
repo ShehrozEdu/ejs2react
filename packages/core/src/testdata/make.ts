@@ -7,6 +7,25 @@ import type { Inferred, Shape } from "../infer/types";
 
 export type Dataset = { name: string; data: Record<string, unknown> };
 
+/**
+ * Parsed JSON → datasets: one object ("data"), or an array of objects
+ * ("data[0]", "data[1]"…). Anything else: undefined.
+ */
+export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
+  const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  const datasets: Dataset[] = [];
+  for (const [i, item] of list.entries()) {
+    if (typeof item !== "object" || item === null || Array.isArray(item))
+      return undefined;
+    datasets.push({
+      name: list.length === 1 ? "data" : `data[${i}]`,
+      // a non-array object from JSON: string keys, unknown values
+      data: item as Record<string, unknown>,
+    });
+  }
+  return datasets.length > 0 ? datasets : undefined;
+}
+
 type Mode = "full" | "empty" | "single";
 
 /** A string that breaks naive escaping: `&`, `<`, `>`, `'` and `"`. */
