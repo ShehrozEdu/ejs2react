@@ -176,6 +176,23 @@ const PATTERNS: Record<string, string> = {
   "new Date(string)": `<time datetime="<%= created %>"><%= new Date(created).getUTCFullYear() %></time>`,
   images: `<div><img src="/logo.png" alt="logo"><img src="<%= avatar %>" alt=""></div>`,
   "entries()": `<ol><% for (const [i, t] of todos.entries()) { %><li><%= i + 1 %>. <%= t.text %></li><% } %></ol>`,
+  // whitespace next to an if/loop that renders inline content is visible
+  "inline loop after text": `<p>Tags:
+  <% tags.forEach(function (t, i) { %><%= i > 0 ? ', ' : '' %><a href="/t/<%= t %>"><%= t %></a><% }) %>
+</p>`,
+  "inline loop after an element": `<li><a href="/">x</a>
+  <time><%= when %></time>
+  <% tags.forEach(function (t) { %><a class="tag">#<%= t %></a> <% }) %>
+</li>`,
+  "inline if after an input": `<p><label for="t">Title</label>
+  <input id="t" name="t" value="<%= v %>">
+  <% if (err) { %><span class="error"><%= err %></span><% } %>
+</p>`,
+  "block loop keeps line breaks out": `<ul>
+  <% items.forEach(function (x) { %>
+    <li><%= x %></li>
+  <% }) %>
+</ul>`,
 };
 
 describe("real-world patterns convert and verify", () => {

@@ -76,8 +76,8 @@ export class JsxPrinter {
         const prev = nodes[i - 1];
         const next = nodes[i + 1];
         return this.child(n, ctx, {
-          start: prev === undefined ? edges.start : isLayout(prev),
-          end: next === undefined ? edges.end : isLayout(next),
+          start: prev === undefined ? edges.start : isLayout(prev, "end"),
+          end: next === undefined ? edges.end : isLayout(next, "start"),
         });
       })
       .join("");
@@ -364,14 +364,45 @@ function includeArgs(args: string): string {
 
 // ── whitespace ─────────────────────────────────────────────────────────────
 
+type Side = "start" | "end";
+
 /**
- * Neighbors where line-break whitespace is layout, not content: block
- * elements, and EJS blocks/includes (they usually render whole lines).
+ * Is a neighbor "layout" on the side that touches the whitespace, so that
+ * line-break whitespace there is invisible? Block elements are; text and
+ * output aren't. An if/loop is layout only when what it renders at that edge
+ * is (a loop of <li>s: yes; `<% tags.forEach(t => { %><a>…` or an if that
+ * shows a <span>: no, the space between is visible). Includes and scriptlets
+ * count as layout (partials usually render whole lines).
  */
-const isLayout = (n: Node): boolean =>
-  n.kind === "element"
-    ? BLOCK_ELEMENTS.has(n.tag.toLowerCase())
-    : n.kind !== "text" && n.kind !== "expr";
+function isLayout(n: Node, side: Side): boolean {
+  switch (n.kind) {
+    case "element":
+      return BLOCK_ELEMENTS.has(n.tag.toLowerCase());
+    case "text":
+    case "expr":
+      return false;
+    case "include":
+    case "code":
+      return true;
+    case "loop":
+      return edgeIsLayout(n.body, side);
+    case "if":
+      return edgeIsLayout(n.then, side) && edgeIsLayout(n.else ?? [], side);
+    default:
+      return assertNever(n);
+  }
+}
+
+/** The first (or last) node that renders something decides; nothing is layout. */
+function edgeIsLayout(nodes: readonly Node[], side: Side): boolean {
+  const ordered = side === "start" ? nodes : [...nodes].reverse();
+  for (const m of ordered) {
+    if (m.kind === "code" || (m.kind === "text" && /^\s*$/.test(m.value)))
+      continue;
+    return isLayout(m, side);
+  }
+  return true;
+}
 
 /**
  * Whitespace the browser wouldn't show is dropped, the rest collapses to one
@@ -383,8 +414,6 @@ function clean(
   ctx: Ctx,
   edges: Edges = ELEMENT_EDGES,
 ): Node[] {
-  const layout = (m: Node | undefined, edge: boolean): boolean =>
-    m === undefined ? edge : isLayout(m);
   if (ctx.preserve) return [...nodes];
   const out: Node[] = [];
   nodes.forEach((n, i) => {
@@ -392,8 +421,11 @@ function clean(
       out.push(n);
       return;
     }
-    const dropStart = layout(nodes[i - 1], edges.start);
-    const dropEnd = layout(nodes[i + 1], edges.end);
+    const prev = nodes[i - 1];
+    const next = nodes[i + 1];
+    // the previous node touches this text with its end, the next with its start
+    const dropStart = prev === undefined ? edges.start : isLayout(prev, "end");
+    const dropEnd = next === undefined ? edges.end : isLayout(next, "start");
     let value = n.value;
     if (/^\s*$/.test(value)) {
       if (!(value.includes("\n") && (dropStart || dropEnd)))
