@@ -341,3 +341,17 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** compile Handlebars to EJS and reuse everything (two translations to trust instead of one); use Handlebars' own AST (`Handlebars.parse`), which doesn't apply the whitespace rules to locations the HTML builder needs, and is a second dependency on internals. The front end is about 1,000 lines, so writing our own was the smaller risk.
 - **Checked:** 9 tests on templates we wrote, verified against the real engine on full, empty and single datasets. The `express-handlebars` examples (BSD-3-Clause): 4 pages convert, type-check and verify, and 2 fail with the expected, located issues.
 - **Not done:** app mode for Handlebars apps. Both `hbs` and `express-handlebars` wrap every page in a layout (`{{{body}}}`) by default, and `convert` doesn't model layouts yet.
+
+## ADR-041: A library registry; libraries that work document-wide load once in index.html; questions 4–6
+
+- **Date:** 2026-11-28
+- **Decision:** `cli/src/app/libraries.ts` is a typed table (`as const satisfies Record<string, Library>`) of front-end libraries. It covers jQuery, Popper, Bootstrap JS and CSS, Font Awesome, Moment, Lodash/Underscore, Alpine, htmx, Chart.js, Select2 and DataTables. Each entry has a URL pattern, its npm names, a kind and a React alternative. `convert` detects them from the templates' `<script src>`/`<link href>` tags and from `package.json`.
+  - **`global`** (works on any DOM, whenever it appears: event delegation, a MutationObserver): its scripts go into `apps/web/index.html` once, in the table's order (jQuery and Popper before what needs them).
+  - **`per-page`** (a page starts it on its own elements) is listed for a person.
+  - **`style`:** the `<link>` already works.
+  - The report has a "Front-end libraries" section.
+  - Setup questions 4 (CSS), 5 (Bootstrap JS, asked when found) and 6 (jQuery and plugins, asked when found) are in `init` and the config. Only "keep" is built. "modernize", "react-bootstrap" and "replace" are shown as planned and refused in the config with a clear message, like `output: "nextjs"` was.
+- **Why:** React doesn't run a `<script src>` it renders, so a converted page's jQuery or Bootstrap JS never loaded, and its dropdowns stopped opening. The page still looked the same, so `check` couldn't tell.
+- **Alternatives:** move every `<script src>` to index.html, including the app's own (its code usually expects the page's elements at load time, which React renders later, so it would run and quietly do nothing); rewrite to react-bootstrap or React plugins (each library is its own project; these are the planned answers); detect libraries by global names at run time (needs the old app running).
+- **Checked:** our own Bootstrap 5 + jQuery app (CDN): `convert --check` showed the page the same, `index.html` got both scripts in order, and a Chrome script clicked the dropdown in the React app: `jQuery` and `bootstrap` were loaded, and the menu opened.
+- **Limit:** relative script URLs (`js/x.js`, no leading `/`) are kept as written, and from index.html they resolve against the page's URL.

@@ -97,6 +97,8 @@ Add `--check` (or run `ejs2react check` in the new folder) to install, type-chec
 
 Helper functions in `app.locals` (like `formatDate`) are copied to the browser when they only use what a browser has (ADR-028).
 
+Front-end libraries are recognized from the templates' script and link tags: jQuery, Bootstrap's bundle and others that work on the whole page load once in the new app's `index.html` (React doesn't run a `<script src>` it renders), and plugins a page has to start itself (Chart.js, Select2, DataTables…) are listed in the report with their React alternatives (ADR-041).
+
 Add `--handoff` and every page that didn't convert or doesn't verify gets a task for your own AI tool: `ejs2react-fixes.md` lists them, and the report links each page to its task. Each task ends with the command that proves the answer, run in the new folder:
 
 ```bash
