@@ -1,7 +1,7 @@
 // Type-check generated TSX with the TypeScript compiler API (ts.createProgram).
 // A second layer of proof next to the verifier: the code must also compile.
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Issue } from "@ejs2react/core";
@@ -18,6 +18,25 @@ function findReactTypes(): string | undefined {
     if (existsSync(index)) return dirname(index);
   }
   return undefined;
+}
+
+/**
+ * Type-check code that isn't on disk yet (an AI's answer): tsc needs a real
+ * file, so a hidden one in `dir`, removed after.
+ */
+export function typecheckCode(
+  code: string,
+  dir: string,
+  name: string,
+): Issue[] {
+  const scratch = join(dir, `.ejs2react-check-${name}.tsx`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(scratch, code);
+  try {
+    return typecheckFiles([scratch]);
+  } finally {
+    rmSync(scratch, { force: true });
+  }
 }
 
 /** Type-check .tsx files already written to disk. Returns one issue per error. */

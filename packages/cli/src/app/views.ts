@@ -6,8 +6,11 @@ import { posix } from "node:path";
 import {
   convertTemplate,
   type ConvertResult,
+  type Dataset,
   type ReactRuntime,
   type Issue,
+  type Shape,
+  type VerifyReport,
 } from "@ejs2react/core";
 import { resolveView, type AppScan } from "./scan";
 
@@ -18,7 +21,25 @@ export type PageResult =
       status: "converted";
       result: ConvertResult;
     }
-  | { template: string; root: string; status: "failed"; issue: Issue };
+  | { template: string; root: string; status: "failed"; issue: Issue }
+  /** ejs2react couldn't, the AI fixer could: written by a model, then proven. */
+  | { template: string; root: string; status: "ai"; ai: AiPage };
+
+export type AiPage = {
+  /** The page component (one file, TSX or JSX as configured). */
+  code: string;
+  /** What the server sends it: ejs2react's props, or read off the AI's data. */
+  props: Shape;
+  /** The proof, with the data it used. */
+  report: VerifyReport;
+  datasets: readonly Dataset[];
+  /** True when the model wrote the test data too. */
+  dataFromAi: boolean;
+  tries: number;
+  model: string;
+  /** What ejs2react made of it alone. */
+  before: "failed" | "different";
+};
 
 export type ConvertedViews = {
   pages: PageResult[];

@@ -1,22 +1,14 @@
 // `ejs2react file <template>`: convert one page (and its partials), write the
 // .tsx files, type-check them, and verify them against the original.
 
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, relative, resolve, sep } from "node:path";
 import {
   collectTemplates,
   componentName,
   convertTemplate,
   datasetsFromJson,
-  fixWithAi,
   formatDiff,
-  type AiData,
   type AiProvider,
   type Dataset,
   type Issue,
@@ -24,6 +16,7 @@ import {
   type VerifyReport,
 } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
+import { MAX_TRIES, runAiFix } from "../ai/run";
 import { loadConfig, type ResolvedConfig } from "../config";
 import {
   failingDatasets,
@@ -267,67 +260,19 @@ async function aiFix(
 ): Promise<boolean> {
   const { io } = ctx;
   const target = resolve(ctx.cwd, task.component);
-  const name = basename(target).replace(/\.[^.]+$/, "");
-  const data: AiData = ctx.datasets
-    ? { from: "given", datasets: ctx.datasets }
-    : task.data && !task.data.given
-      ? { from: "ai" }
-      : { from: "inferred" };
-  const partials = Object.keys(task.sources).length - 1;
   io.print("");
-  io.print(
-    `AI fixer: ${ai.label}. Sending ${task.template}${partials > 0 ? ` and ${partials} partial(s)` : ""}${task.failing ? ", the generated code and the failing data" : ""}.`,
-  );
-
-  // tsc needs a real file; a hidden one next to the target, removed after.
-  const scratch = join(dirname(target), `.ejs2react-check-${name}.tsx`);
-  const typecheck = ctx.typecheck
-    ? (code: string) => {
-        mkdirSync(dirname(scratch), { recursive: true });
-        writeFileSync(scratch, code);
-        try {
-          return Promise.resolve(typecheckFiles([scratch]));
-        } finally {
-          rmSync(scratch, { force: true });
-        }
-      }
-    : undefined;
-
-  const maxTries = 3;
-  const result = await fixWithAi({
-    entry: task.template,
+  // The type check's scratch file goes next to the target (and is removed).
+  const fixed = await runAiFix(task, ai, {
     load: ctx.load,
-    name,
-    prompt: renderHandoff(task, "chat"),
-    provider: ai,
-    data,
-    language: task.language,
-    maxTries,
-    ...(task.react === 18 ? { react: REACT_18 } : {}),
-    ...(typecheck ? { typecheck } : {}),
-    onTry: (t) => {
-      io.print(
-        t.problems.length === 0
-          ? `  try ${t.n}/${maxTries}: ✔ verified`
-          : `  try ${t.n}/${maxTries}: ✘ ${t.problems.length} problem(s), first: ${t.problems[0] ?? ""}`,
-      );
-    },
+    datasets: ctx.datasets,
+    typecheckDir: ctx.typecheck ? dirname(target) : undefined,
+    io,
   });
-  if (!result.ok) {
-    io.print(`✘ ${formatIssue(result.error)}`);
-    return false;
-  }
-  const fixed = result.value;
-  if (!fixed.verified) {
-    io.print(
-      `✘ The AI fixer gave up after ${fixed.tries} tries. The last answer still had ${fixed.problems.length} problem(s).`,
-    );
-    return false;
-  }
+  if (!fixed) return false;
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, `${fixed.code}\n`);
   io.print(
-    `✔ Verified: ${task.component}, written by the AI fixer (try ${fixed.tries} of ${maxTries}), renders the same as ${task.template}${ctx.typecheck ? " and type-checks" : ""}.`,
+    `✔ Verified: ${task.component}, written by the AI fixer (try ${fixed.tries} of ${MAX_TRIES}), renders the same as ${task.template}${ctx.typecheck ? " and type-checks" : ""}.`,
   );
   if (fixed.data && task.data && !task.data.given) {
     const dataFile = resolve(ctx.cwd, task.data.path);

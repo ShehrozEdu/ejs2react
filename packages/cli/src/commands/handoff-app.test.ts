@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { err, ok, type AiProvider } from "@ejs2react/core";
 import { runConvert } from "./convert";
 import { runVerify } from "./verify";
 
@@ -237,5 +238,115 @@ describe("convert --handoff, then verify --app", () => {
     expect((await verifyInApp("Orders.tsx")).output).toContain(
       "the component is a page in apps/web/src/pages/",
     );
+  });
+});
+
+describe("convert --ai", () => {
+  /** A model that gives the replies in order. */
+  const fakeAi = (...replies: string[]): AiProvider => ({
+    label: "fake model",
+    complete: () => {
+      const next = replies.shift();
+      return Promise.resolve(
+        next === undefined
+          ? err({ code: "AI_FAILED", message: "the fake is out of replies" })
+          : ok(next),
+      );
+    },
+  });
+  const DONE = `export default function Done({ count }: { count: number }) {
+  return <p>{String(count > 0)}</p>;
+}`;
+  const block = (code: string, data?: unknown) =>
+    "```tsx\n" +
+    code +
+    "\n```" +
+    (data ? "\n```json\n" + JSON.stringify(data) + "\n```" : "");
+
+  async function convertWith(ai: AiProvider, handoff = false) {
+    const dir = mkdtempSync(join(tmpdir(), "ejs2react-shop-ai-"));
+    for (const [path, content] of Object.entries(APP)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), content);
+    }
+    const target = join(dir, "out");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out: target, verify: true, force: false, handoff, ai },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    const readOut = (p: string) => readFileSync(join(target, p), "utf8");
+    return { code, output: lines.join("\n"), readOut, target, dir };
+  }
+
+  it("the model fixes both pages; each is proven, then put in the app like any other", async () => {
+    // Pages go in order: done.ejs (renders differently), then orders.ejs (not converted)
+    const wrongOrders = ORDERS.replace("<h1>", "<h2>").replace(
+      "</h1>",
+      "</h2>",
+    );
+    const { code, output, readOut, dir } = await convertWith(
+      fakeAi(
+        block(DONE),
+        block(wrongOrders, ORDERS_DATA),
+        block(ORDERS, ORDERS_DATA),
+      ),
+    );
+    try {
+      expect(output).toContain(
+        "AI fixer: fake model. Sending apps/server/views/done.ejs, the generated code and the failing data.",
+      );
+      expect(output).toContain(
+        "AI fixer: fake model. Sending apps/server/views/orders.ejs.",
+      );
+      expect(output).toContain("  try 1/3: ✘");
+      expect(output).toContain(
+        "✔ views/orders.ejs → apps/web/src/pages/Orders.tsx",
+      );
+      expect(output).toContain(
+        "✎ written by the AI fixer (try 2), proven with the AI's own test data",
+      );
+      expect(output).toContain("! no test data gave coupon a value");
+      expect(output).toContain(
+        "✔ Verified: every page renders the same DOM as its EJS template.",
+      );
+      expect(code, output).toBe(0);
+      expect(existsSync(join(dir, "out/ejs2react-fixes.md"))).toBe(false);
+
+      expect(readOut("apps/web/src/pages/Orders.tsx")).toBe(ORDERS);
+      expect(readOut("apps/web/src/pages/Done.tsx")).toBe(`${DONE}\n`);
+      const views = readOut("apps/web/src/views.ts");
+      expect(views).toContain('import Orders from "./pages/Orders";');
+      expect(views).toContain('import Done from "./pages/Done";');
+      const json = JSON.parse(readOut("apps/server/ejs2react/views.json")) as {
+        views: Record<string, { props: Record<string, unknown> }>;
+      };
+      expect(
+        Object.keys(json.views["views/orders.ejs"]?.props ?? {}).sort(),
+      ).toEqual(["coupon", "orders", "user"]);
+      expect(json.views["views/done.ejs"]?.props).toHaveProperty("count");
+
+      const report = readOut("MIGRATION_REPORT.html");
+      expect(report).toContain("The AI fixer (<code>fake model</code>) wrote");
+      expect(report).toContain("The AI's test data");
+      expect(report).toContain("Ann &lt;&amp;&gt;");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the model can't be reached: each page gets a task instead, even without --handoff", async () => {
+    const { code, output, readOut, dir } = await convertWith(fakeAi());
+    try {
+      expect(output).toContain("AI_FAILED");
+      expect(output).toContain("✎ Wrote ejs2react-fixes.md with 2 task(s)");
+      expect(readOut("ejs2react-fixes/Orders.md")).toContain(
+        "Write `apps/web/src/pages/Orders.tsx`",
+      );
+      expect(code).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
