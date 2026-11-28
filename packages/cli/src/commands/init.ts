@@ -6,6 +6,11 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { scanApp } from "../app/scan";
 import { detectLibraries, type LibraryId } from "../app/libraries";
+import {
+  detectPackageManager,
+  PACKAGE_MANAGERS,
+  type PackageManager,
+} from "../app/package-manager";
 import { findTemplates } from "../app/views";
 import {
   BUILT_OUTPUTS,
@@ -250,6 +255,25 @@ export async function runInit(
     const ai = await askAi(prompter);
     if (ai === undefined) return cancelled(io);
     Object.assign(answers, ai);
+
+    // Question 9 (ADR-043): what the lockfile says, preselected
+    const detected = detectPackageManager((f) => existsSync(join(root, f)));
+    const recommended: PackageManager =
+      detected === undefined || detected === "bun" ? "npm" : detected;
+    const pm = await prompter.select<PackageManager | "bun">({
+      message: `9. Package manager for the new app${detected ? ` (${detected} found from the lockfile)` : ""}?`,
+      initialValue: recommended,
+      options: [
+        ...PACKAGE_MANAGERS.map((m) => ({
+          value: m,
+          label: m,
+          ...(m === recommended ? { hint: "recommended" } : {}),
+        })),
+        { value: "bun", label: "bun", hint: "planned", disabled: true },
+      ],
+    });
+    if (pm === undefined) return cancelled(io);
+    if (pm !== "bun") answers.packageManager = pm;
   }
 
   // 3. Save the answers, even when they're the defaults, so the file shows
@@ -262,6 +286,9 @@ export async function runInit(
     ...(asked.bootstrapJs ? { bootstrapJs: answers.bootstrapJs } : {}),
     ...(asked.jqueryPlugins ? { jqueryPlugins: answers.jqueryPlugins } : {}),
     ...(asked.rawHtml ? { rawHtml: answers.rawHtml } : {}),
+    ...(answers.packageManager
+      ? { packageManager: answers.packageManager }
+      : {}),
     ai: answers.ai,
     ...(answers.aiModel !== undefined ? { aiModel: answers.aiModel } : {}),
     ...(answers.aiBaseUrl !== undefined

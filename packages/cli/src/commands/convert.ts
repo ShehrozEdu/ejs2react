@@ -24,6 +24,11 @@ import {
 import { runAiFix } from "../ai/run";
 import { generateApp } from "../app/generate";
 import { detectLibraries } from "../app/libraries";
+import {
+  COMMANDS,
+  detectPackageManager,
+  type PackageManager,
+} from "../app/package-manager";
 import { pageModule, untypedFields } from "../app/register";
 import {
   helperProps,
@@ -194,10 +199,23 @@ export async function runConvert(
 
   // Front-end libraries the templates load (ADR-041)
   const libraries = detectLibraries(templates, pkg.deps);
+  // The package manager: the setting, else the project's lockfile (ADR-043)
+  const detected = detectPackageManager(
+    (f) => files.has(f),
+    pkg.packageManager,
+  );
+  const pm: PackageManager =
+    config.packageManager ??
+    (detected === "bun" || !detected ? "npm" : detected);
+  if (detected === "bun" && !config.packageManager)
+    io.print(
+      "! The project uses Bun, which ejs2react doesn't set up yet: the new app uses npm.",
+    );
 
   // 4. Generate the new project
   const app = generateApp({
     libraries,
+    packageManager: pm,
     name,
     files,
     scan,
@@ -239,9 +257,10 @@ export async function runConvert(
       verified,
       tasks: taskFiles,
       libraries,
+      packageManager: pm,
     }),
   );
-  app.files.set("README.md", renderReadme(name, scan));
+  app.files.set("README.md", renderReadme(name, scan, pm));
 
   // 5. Write it
   const encoder = new TextEncoder();
@@ -342,7 +361,7 @@ export async function runConvert(
   io.print(
     `  cd ${relative(io.cwd, asZip ? dirname(out) : out) || "."}${asZip ? ` && unzip ${basename(out)}` : ""}`,
   );
-  io.print("  npm install && npm run dev");
+  io.print(`  ${COMMANDS[pm].install} && ${COMMANDS[pm].run("dev")}`);
   if (!asZip)
     io.print(
       "  (or: ejs2react check, to build it and compare every page with the old app in a browser)",
@@ -501,14 +520,19 @@ function readProject(root: string, out: string): Map<string, Uint8Array> {
 function readPackage(
   bytes: Uint8Array | undefined,
   decoder: TextDecoder,
-): { name?: string; main?: string; deps: string[] } {
+): { name?: string; main?: string; deps: string[]; packageManager?: string } {
   if (!bytes) return { deps: [] };
   try {
     const raw: unknown = JSON.parse(decoder.decode(bytes));
     if (typeof raw !== "object" || raw === null) return { deps: [] };
-    const result: { name?: string; main?: string; deps: string[] } = {
-      deps: [],
-    };
+    const result: {
+      name?: string;
+      main?: string;
+      deps: string[];
+      packageManager?: string;
+    } = { deps: [] };
+    if ("packageManager" in raw && typeof raw.packageManager === "string")
+      result.packageManager = raw.packageManager;
     const add = (deps: unknown) => {
       if (typeof deps === "object" && deps !== null)
         result.deps.push(...Object.keys(deps));

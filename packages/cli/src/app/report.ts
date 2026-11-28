@@ -10,6 +10,7 @@ import {
 import type { AppHelper } from "./helpers";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
 import type { DetectedLibrary } from "./libraries";
+import { COMMANDS, type PackageManager } from "./package-manager";
 import type { PageResult } from "./views";
 
 export type ReportInput = {
@@ -25,6 +26,8 @@ export type ReportInput = {
   tasks?: ReadonlyMap<string, string>;
   /** Front-end libraries the templates load (ADR-041). */
   libraries?: readonly DetectedLibrary[];
+  /** The app's package manager (ADR-043); default npm. */
+  packageManager?: PackageManager;
 };
 
 /** A page's verdict, shared by the report and the CLI summary. */
@@ -191,7 +194,7 @@ table { border-collapse: collapse; width: 100%; } td, th { text-align: left; ver
 
 <h2>How the new app works</h2>
 <p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
-<p>Run it: <code>npm install</code>, then <code>npm run dev</code> (React on Vite, API on port ${scan.port}). For production: <code>npm run build</code>, then <code>npm start</code>.</p>
+<p>Run it: <code>${COMMANDS[input.packageManager ?? "npm"].install}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("dev")}</code> (React on Vite, API on port ${scan.port}). For production: <code>${COMMANDS[input.packageManager ?? "npm"].run("build")}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("start")}</code>.</p>
 
 <h2>Routes</h2>
 <table><tr><th>Method</th><th>Path</th><th>Renders</th><th>Source</th></tr>
@@ -262,7 +265,12 @@ export function esc(s: string): string {
 }
 
 /** README.md of the converted app. */
-export function renderReadme(name: string, scan: AppScan): string {
+export function renderReadme(
+  name: string,
+  scan: AppScan,
+  pm: PackageManager = "npm",
+): string {
+  const c = COMMANDS[pm];
   return `# ${name} (React)
 
 Converted from Express + EJS by [ejs2react](https://github.com/ShehrozEdu/ejs2react).
@@ -273,15 +281,15 @@ Converted from Express + EJS by [ejs2react](https://github.com/ShehrozEdu/ejs2re
 Needs Node.js 22.22 or newer.
 
 \`\`\`bash
-npm install
-npm run dev        # React on http://localhost:5173, the API on port ${scan.port}
+${c.install}
+${c.run("dev")}        # React on http://localhost:5173, the API on port ${scan.port}
 \`\`\`
 
 Production:
 
 \`\`\`bash
-npm run build      # builds apps/web
-npm start          # Express serves the API and the React build on port ${scan.port}
+${c.run("build")}      # builds apps/web
+${c.run("start")}          # Express serves the API and the React build on port ${scan.port}
 \`\`\`
 
 ## What's where

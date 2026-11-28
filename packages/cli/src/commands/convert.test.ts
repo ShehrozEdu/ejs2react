@@ -65,6 +65,7 @@ describe("ejs2react convert", () => {
     ).toEqual({
       server: { dir: "apps/server", entry: "index.js" },
       paths: ["/", "/users", "/posts"],
+      packageManager: "npm",
     });
   });
 
