@@ -52,6 +52,11 @@ function project(options: { build?: boolean } = {}): {
   writeFileSync(join(root, "views", "users.ejs"), "");
   writeFileSync(join(root, "views", "posts", "index.ejs"), "");
   writeFileSync(join(root, "views", "404.ejs"), "");
+  // not in views.json: ejs2react couldn't convert it, so it stays EJS
+  writeFileSync(
+    join(root, "views", "legacy.ejs"),
+    "<p>Still EJS, <%= name %> & <%= site %></p>",
+  );
   cpSync(RUNTIME, join(root, "ejs2react", "server.cjs"));
   const props = (fields: Record<string, unknown>) => fields;
   writeFileSync(
@@ -87,7 +92,10 @@ function project(options: { build?: boolean } = {}): {
   );
   if (options.build) {
     mkdirSync(join(root, "dist", "assets"), { recursive: true });
-    writeFileSync(join(root, "dist", "index.html"), "<div id=root></div>");
+    writeFileSync(
+      join(root, "dist", "index.html"),
+      "<html><head><title>x</title></head><body><div id=root></div></body></html>",
+    );
     writeFileSync(join(root, "dist", "assets", "app.js"), "console.log(1)");
     writeFileSync(join(root, "secret.txt"), "do not serve");
   }
@@ -130,6 +138,15 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
   });
   app.post("/login", (_req, res) => {
     res.redirect("/users");
+  });
+  app.get("/legacy", (_req, res) => {
+    res.render("legacy", { name: "<Ann>" });
+  });
+  app.post("/legacy", (_req, res) => {
+    res.render("legacy", { name: "posted" });
+  });
+  app.get("/tricky", (_req, res) => {
+    res.render("404", { url: "</script><script>alert(1)</script>" });
   });
   app.get("/old", (_req, res) => {
     res.send("old page");
@@ -199,12 +216,36 @@ describe("ejs2react server runtime", () => {
     expect(await (await fetch(`${base}/old`)).text()).toBe("old page");
   });
 
-  it("with a build: index.html for pages, files from dist, nothing outside it", async () => {
+  it("with a build: a converted page is the React app with its data inside; files from dist, nothing outside it", async () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));
-    expect(await (await fetch(`${base}/users/7`, page)).text()).toBe(
-      "<div id=root></div>",
-    );
+    const users = await fetch(`${base}/users`, page);
+    expect(users.status).toBe(200);
+    const html = await users.text();
+    expect(html).toContain("<div id=root></div>");
+    const inline =
+      /<script id="ejs2react-page" type="application\/json">(.*?)<\/script><\/head>/.exec(
+        html,
+      )?.[1] ?? "";
+    expect(JSON.parse(inline)).toEqual({
+      url: "/users",
+      status: 200,
+      view: "views/users.ejs",
+      data: {
+        title: "Users",
+        site: "Example",
+        users: [{ name: "Ann", joined: "2024-01-02T00:00:00.000Z" }],
+      },
+    });
+    // the app's own 404 handler renders a converted view: React, status 404
+    const missing = await fetch(`${base}/users/7`, page);
+    expect(missing.status).toBe(404);
+    const body = await missing.text();
+    expect(body).toContain('"view":"views/404.ejs"');
+    // data can't end the <script> it sits in
+    const tricky = await (await fetch(`${base}/tricky`, page)).text();
+    expect(tricky).not.toContain("</script><script>alert");
+    expect(tricky).toContain("\\u003c/script>\\u003cscript>alert(1)");
     expect(await (await fetch(`${base}/assets/app.js`)).text()).toBe(
       "console.log(1)",
     );
@@ -215,6 +256,33 @@ describe("ejs2react server runtime", () => {
       view: string;
     };
     expect(api.view).toBe("views/posts/index.ejs");
+  });
+
+  it("page by page: a view that's still EJS is served as EJS; so are redirects and res.send", async () => {
+    const { root, middleware } = project({ build: true });
+    const base = await start(exampleApp(root, middleware));
+    const legacy = await fetch(`${base}/legacy`, page);
+    expect(await legacy.text()).toBe("<p>Still EJS, &lt;Ann&gt; & Example</p>");
+    expect(await (await fetch(`${base}/old`, page)).text()).toBe("old page");
+    const login = await fetch(`${base}/login`, {
+      ...page,
+      method: "GET",
+      redirect: "manual",
+    });
+    expect(login.status).toBe(404); // GET /login isn't a route: the app's 404
+  });
+
+  it("/api for a view that's still EJS: { legacy, html }, for GET and for a form's POST", async () => {
+    const { root, middleware } = project();
+    const base = await start(exampleApp(root, middleware));
+    expect(await (await fetch(`${base}/api/legacy`, page)).json()).toEqual({
+      legacy: "views/legacy.ejs",
+      html: "<p>Still EJS, &lt;Ann&gt; & Example</p>",
+    });
+    const posted = await fetch(`${base}/api/legacy`, { method: "POST" });
+    expect(await posted.json()).toMatchObject({
+      html: "<p>Still EJS, posted & Example</p>",
+    });
   });
 
   it("EJS2REACT_MODE=original: the app runs as before (no /api, no build)", async () => {

@@ -268,8 +268,10 @@ export async function runConvert(
       verdict === "verified" ? "✔" : verdict === "unverified" ? "–" : "✘";
     const target = app.pageFiles.get(p.template);
     io.print(`  ${mark} ${p.template}${target ? ` → ${target}` : ""}`);
-    if (p.status === "failed") io.print(`      ${formatIssue(p.issue)}`);
-    else if (p.status === "ai") {
+    if (p.status === "failed") {
+      io.print(`      ${formatIssue(p.issue)}`);
+      io.print("      → stays an EJS page in the new app until it's converted");
+    } else if (p.status === "ai") {
       io.print(
         `      ✎ written by the AI fixer (try ${p.ai.tries}), proven${p.ai.dataFromAi ? " with the AI's own test data: read it in MIGRATION_REPORT.html" : ""}`,
       );

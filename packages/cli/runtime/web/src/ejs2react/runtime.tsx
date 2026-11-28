@@ -52,6 +52,8 @@ type Page =
     }
   /** Not a page: res.send(html), an error page, plain text. */
   | { kind: "other"; body: string; type: string; status: number }
+  /** A view that's still EJS (page by page, ADR-039): its rendered HTML. */
+  | { kind: "legacy"; view: string; html: string }
   | { kind: "error"; message: string };
 
 type Answer = Page | { kind: "redirect"; to: string };
@@ -83,6 +85,12 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
       data: json.data,
       status: res.status,
     };
+  if (
+    isRecord(json) &&
+    typeof json.legacy === "string" &&
+    typeof json.html === "string"
+  )
+    return { kind: "legacy", view: json.legacy, html: json.html };
   if (isRecord(json) && typeof json.error === "string")
     return { kind: "error", message: json.error };
   return {
@@ -91,6 +99,51 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
     type: res.headers.get("Content-Type") ?? "",
     status: res.status,
   };
+}
+
+/**
+ * The first page's answer, when the server put it in the HTML (a page load
+ * of a built app): used once, for that URL, instead of asking /api.
+ */
+function takeInlinePage(url: string): Page | undefined {
+  const script = document.getElementById("ejs2react-page");
+  if (!script) return undefined;
+  script.remove();
+  const json = parseJson(script.textContent ?? "");
+  if (
+    !isRecord(json) ||
+    json.url !== url ||
+    typeof json.view !== "string" ||
+    !isRecord(json.data)
+  )
+    return undefined;
+  return {
+    kind: "view",
+    view: json.view,
+    data: json.data,
+    status: typeof json.status === "number" ? json.status : 200,
+  };
+}
+
+/**
+ * A link to a page that's still EJS: load it for real, so its own scripts
+ * run. If that lands here again (Vite's dev server answers every URL with
+ * the React app), show its HTML in the app instead of reloading forever.
+ */
+function loadLegacyPage(url: string): boolean {
+  const key = `ejs2react:legacy:${url}`;
+  try {
+    const last = Number(sessionStorage.getItem(key));
+    if (Date.now() - last < 10_000) {
+      sessionStorage.removeItem(key);
+      return false;
+    }
+    sessionStorage.setItem(key, String(Date.now()));
+  } catch {
+    return false; // no storage: no way to notice a loop, so don't risk one
+  }
+  window.location.replace(url);
+  return true;
 }
 
 /** React 19 and later put a component's <title> into <head> themselves. */
@@ -130,10 +183,16 @@ function CurrentPage({ views, helpers }: AppProps) {
       setShown({ page: posted, key });
       return;
     }
+    const inline = takeInlinePage(url);
+    if (inline) {
+      setShown({ page: inline, key });
+      return;
+    }
     let cancelled = false;
     void request(url).then((answer) => {
       if (cancelled) return;
       if (answer.kind === "redirect") go(answer.to, navigate, true);
+      else if (answer.kind === "legacy" && loadLegacyPage(url)) return;
       else {
         setShown({ page: answer, key });
         if (!location.hash) window.scrollTo(0, 0);
@@ -217,6 +276,18 @@ function CurrentPage({ views, helpers }: AppProps) {
   if (page.kind === "error")
     return <p style={{ color: "crimson", padding: 16 }}>{page.message}</p>;
   if (page.kind === "other") return <OtherAnswer page={page} />;
+  // A form's answer that's still EJS (or the dev server): its HTML, in place
+  if (page.kind === "legacy")
+    return (
+      <OtherAnswer
+        page={{
+          kind: "other",
+          body: page.html,
+          type: "text/html",
+          status: 200,
+        }}
+      />
+    );
   const entry = views[page.view];
   if (!entry)
     return (

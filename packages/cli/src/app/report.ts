@@ -108,7 +108,7 @@ export function renderReport(input: ReportInput): string {
     const head = `<h3><code>${esc(p.template)}</code> ${badge(verdict)}</h3>${task}`;
     const out = input.pageFiles.get(p.template) ?? "";
     if (p.status === "failed")
-      return `${head}<p class="bad">Not converted: ${issueLine(p.issue)}</p><p>The route still works on the server; the page shows a "not converted" message until it's fixed${taskFile ? "" : " (by hand, with a task from <code>convert --handoff</code>, or by <code>convert --ai</code>)"}.</p>`;
+      return `${head}<p class="bad">Not converted: ${issueLine(p.issue)}</p><p>It stays an EJS page: the new app's server renders it as before, and links to it load it like any page, so the app works while you move to React one page at a time. Convert it${taskFile ? " with the task above" : " by hand, with a task from <code>convert --handoff</code>, or with <code>convert --ai</code>"}.</p>`;
     if (p.status === "ai") {
       const a = p.ai;
       return `${head}
@@ -187,7 +187,7 @@ table { border-collapse: collapse; width: 100%; } td, th { text-align: left; ver
 </div>
 
 <h2>How the new app works</h2>
-<p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: for every URL it asks <code>/api</code> + that URL, then renders the converted component. Sessions, middleware and error handlers keep working, because they're still your code.</p>
+<p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
 <p>Run it: <code>npm install</code>, then <code>npm run dev</code> (React on Vite, API on port ${scan.port}). For production: <code>npm run build</code>, then <code>npm start</code>.</p>
 
 <h2>Routes</h2>

@@ -256,4 +256,20 @@ document.addEventListener("click", (e) => {
       "PNG",
     );
   }, 60_000);
+
+  it("a page the new app still serves as EJS (no #root) is compared whole, and marked", async (ctx) => {
+    if (!browser) {
+      ctx.skip(`no browser: ${skipped}`);
+      return;
+    }
+    const page = () =>
+      `<!doctype html><html><head><title>Shop</title></head><body><h1>Old</h1><p>same</p></body></html>`;
+    const checks = await checkPages(browser, {
+      original: await serve(page),
+      react: await serve(page),
+      paths: ["/"],
+      maxPages: 1,
+    });
+    expect(checks).toEqual([{ path: "/", problems: [], ejs: true }]);
+  }, 60_000);
 });

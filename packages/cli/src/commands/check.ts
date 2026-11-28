@@ -95,7 +95,9 @@ export async function runCheck(
         maxPages: options.maxPages,
       },
       (c) => {
-        io.print(`  ${c.problems.length === 0 ? "✔" : "✘"} ${c.path}`);
+        io.print(
+          `  ${c.problems.length === 0 ? "✔" : "✘"} ${c.path}${c.ejs ? " (still EJS)" : ""}`,
+        );
         for (const line of c.problems.flatMap(formatProblem).slice(0, 5))
           io.print(`      ${line}`);
       },
@@ -105,12 +107,17 @@ export async function runCheck(
     const out = join(root, CHECK_DIR);
     writeReport(out, checks);
     const bad = checks.filter((c) => c.problems.length > 0).length;
+    const ejs = checks.filter((c) => c.ejs).length;
     io.print("");
     io.print(
       bad === 0
         ? `✔ Browser check: all ${checks.length} pages look the same in the old and the new app.`
         : `✘ Browser check: ${bad} of ${checks.length} pages differ. Screenshots in ${relative(io.cwd, join(out, "index.html"))}`,
     );
+    if (ejs > 0)
+      io.print(
+        `  ${ejs} of them ${ejs === 1 ? "is" : "are"} still EJS in the new app (not converted yet): the server renders ${ejs === 1 ? "it" : "them"} as before.`,
+      );
     return bad === 0 ? 0 : 1;
   } finally {
     await Promise.all(servers.map((s) => s.stop()));
