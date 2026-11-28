@@ -98,6 +98,22 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: Handlebars apps with layouts (Phase 4)
+
+- **Done (ADR-044):**
+  - `convertTemplate({ layout })` splices the page into the layout's `{{{body}}}`. The old side renders the page, then the layout with `body`.
+  - App mode finds `layout.hbs` / `layouts/main.handlebars`, and doesn't treat a layout as a page. `file --layout <file>`.
+  - `convert` now reads `.hbs`/`.handlebars` files. Before, the hbs app converted 0 pages and only worked because unconverted pages are served as before.
+  - `check` says "(served as before)" for pages React doesn't render; that includes a 404 page.
+- **Verified by running it:** core tests; the express-handlebars `basic` fixture with its layout (verifies) and `advanced` (the expected `<title>` failure). A Handlebars Express app on the `hbs` package with a layout, a partial and two routes: `convert --check` showed 2/2 pages verified, built, and the same in Chrome.
+- **Also fixed:** I broke `convert.test.ts`'s ✔ characters by rewriting it with PowerShell's `Get-Content` (it read UTF-8 as ANSI). I restored it from git and redid the edits; the lesson is to edit files with the Edit tool, not PowerShell `Set-Content`.
+- **Tests:** 357 (+5), `npm run check` green: +2 core layout tests, +2 fixtures, +1 `convert` (hbs app).
+- **TS concepts learned:** a recursive `flatMap` that returns `Node[]` from every case, with a `never` check, to replace one node by many (`spliceBody`). Also, TypeScript doesn't see a closure assign a local `let`, and narrows it to its first value; a field on an object (`seen.found`) avoids that.
+- **Open questions:** per-render layouts (`layout: false`) and hbs's registered helpers.
+- **Next task:** the Next.js target, the last Phase 4 item.
+
+---
+
 ### 2026-11-28: setup question 9, package manager (Phase 4)
 
 - **Done (ADR-043):** `app/package-manager.ts`.

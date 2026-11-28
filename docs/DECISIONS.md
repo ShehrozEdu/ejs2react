@@ -379,3 +379,15 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
   - **Instructions:** the README, the report and the `convert` summary use its commands.
 - **Alternatives:** always npm (a pnpm project would get a second lockfile and a different install); `npx`-style detection at run time in `check` (the converted app may not have a lockfile yet).
 - **Checked:** route-separation with a `pnpm-lock.yaml` (pnpm 10.12.1 through corepack) and with a `yarn.lock` (yarn 1.22.22 through corepack). For each, `convert --check` installed, type-checked and built with that manager, and 7/7 pages were the same in Chrome. Yarn 1 enforces `engines` (Node 22.22+), and this machine has Node 22.14, so that one run set `YARN_IGNORE_ENGINES=true` in the shell; the generated app doesn't ignore engines.
+
+## ADR-044: Handlebars layouts are spliced into each page; Handlebars apps convert
+
+- **Date:** 2026-11-28
+- **Decision:** `convertTemplate` takes an optional `layout`. The layout is parsed with its partials, and the page's nodes replace the layout's `{{{body}}}`, so each page's component holds its layout, as EJS layout partials are spliced (ADR-021). The layout's own partials stay components, and the layout's data (`title`…) becomes the page's props. The old side renders the way hbs and express-handlebars do: the page, then the layout with the same data plus `body`.
+  - **In app mode,** a Handlebars page gets the engines' default layout when it exists: `layout.<ext>` (hbs) or `layouts/main.<ext>` (express-handlebars) at the views root. Those files aren't pages.
+  - **In `file` mode,** `--layout <file>` sets it.
+  - **`convert` now reads `.hbs`/`.handlebars` files.** Before, it saw no Handlebars templates, and the app still worked only because unconverted pages are served as before (ADR-039).
+  - **`check`'s label** for a page the new app doesn't render with React is now "(served as before)": that covers a view that isn't converted, and a response that isn't a page, such as Express's own 404.
+- **Alternatives:** a shared `Layout` component taking `children` (nicer code, but the layout reads the page's data, so every page would pass its props through, and the proof would need a second kind of composition); converting the layout as a page (it isn't one).
+- **Limits:** a per-render layout (`res.render(view, { layout: "other" })` or `layout: false`) isn't read, and the default layout is assumed. Helpers registered with `hbs.registerHelper` aren't moved to the browser (EJS's `app.locals` helpers are, ADR-028).
+- **Checked:** core tests (page + layout verified, the layout's fields as props, no `{{{body}}}` reported). Fixtures: express-handlebars `basic` home inside `layouts/main` verifies; `advanced` with its layout fails on its `<title>` partial, as expected. A Handlebars Express app with the `hbs` package (layout, partial, a loop, two routes): `convert --check` showed both pages verified, built, and the same in Chrome.
