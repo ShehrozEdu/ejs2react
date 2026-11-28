@@ -475,6 +475,16 @@ class SequenceBuilder {
         );
         return;
       case "rawText":
+        // <title>, <script>, <textarea> hold text only: a partial can't be a
+        // component there
+        if (includeNode(t)) {
+          this.fail(
+            "UNSUPPORTED_EJS_POSITION",
+            `A partial inside <${this.rawTag}> can't be converted: <${this.rawTag}> only holds text. Print a value there instead.`,
+            t.loc,
+          );
+          return;
+        }
         this.flushText(t.loc.start);
         this.append({
           kind: "expr",

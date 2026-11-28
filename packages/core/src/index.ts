@@ -37,6 +37,12 @@ export type { IncludeTarget } from "./generate/jsx";
 export { verify } from "./verify/verify";
 export type { DatasetResult, VerifyInput, VerifyReport } from "./verify/verify";
 export { renderEjs } from "./verify/render-ejs";
+export { renderHandlebars } from "./verify/render-hbs";
+export {
+  isHandlebars,
+  parseHandlebars,
+  partialNames,
+} from "./parsers/hbs/parse";
 export type { TemplateFiles } from "./verify/render-ejs";
 export { majorOf, REACT_19, renderReact } from "./verify/render-react";
 export type { ReactRuntime } from "./verify/render-react";
@@ -47,7 +53,13 @@ export { diffTrees, formatDiff } from "./verify/diff";
 export type { DomDiff } from "./verify/diff";
 export { makeDatasets, TRICKY_STRING } from "./testdata/make";
 export type { Dataset } from "./testdata/make";
-export { dirname, joinPath, normalizePath, resolveIncludePath } from "./paths";
+export {
+  dirname,
+  joinPath,
+  normalizePath,
+  resolveIncludePath,
+  resolvePartialPath,
+} from "./paths";
 export { convertTemplate } from "./convert";
 export type {
   ConvertedFile,
