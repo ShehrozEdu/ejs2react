@@ -32,7 +32,7 @@ The tool scans first, then asks each question with a recommended default already
 8. AI fixer: off · ollama · openai-compatible (Groq, Gemini, OpenRouter) · handoff
 9. Package manager: detected from the lockfile
 
-**v1 implements only questions 1–3.**
+**v1 implements only questions 1–3. Question 8 was added with the AI fixer (ADR-038).**
 
 ### Pipeline (6 stages)
 
@@ -284,7 +284,8 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] AI fixer, handoff in app mode: `convert --handoff` writes one task per page it couldn't convert or verify, `verify --app` proves and adds it (2026-11-28, ADR-034)
 - [x] AI fixer, built in, for one template: `file --ai ollama|openai`, each answer checked by `verifyComponent`, at most 3 tries (2026-11-28, ADR-035)
 - [x] AI fixer, built in, for a whole app: `convert --ai`, every page that isn't verified, proven before it goes in the app (2026-11-28, ADR-036)
-- [ ] Wizard questions 4–9
+- [x] Wizard question 8 (AI fixer: off · handoff · ollama · openai), saved in the config (2026-11-28, ADR-038)
+- [ ] Wizard questions 4–7 and 9 (each needs its feature first)
 - [ ] Library registry (`satisfies`)
 - [ ] Next.js target
 - [ ] Handlebars parser (a new parser producing the same IR)

@@ -306,3 +306,11 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** keep the app name as the default title (a difference on every page without a `<title>`, and a stale title after in-app navigation on React 18); render the React app in quirks mode (a single-page app can't switch modes per page, and Vite's page needs a doctype); ignore pixel differences on quirks pages (hides a real difference).
 - **Why:** found while browser-checking `convert --ai` on the shop app. `/done` (a bare `<p>`) differed in its title and, after that fix, by 254 pixels: the text sat 8px lower. Both are now explained or fixed.
 - **Checked:** shop (React 19 and 18), route-separation (19 and 18, 7 pages each), blog (19 and 18, 10 each), todos (19, 5): all the same in Chrome, and `/done` the same once its template has a doctype.
+
+## ADR-038: Setup question 8 (the AI fixer) is in `init` and `ejs2react.config.ts`
+
+- **Date:** 2026-11-28
+- **Decision:** the config has `ai: "off" | "handoff" | "ollama" | "openai"` (default `"off"`), `aiModel` and `aiBaseUrl`. `init` asks question 8 after 1–3. For a model it also asks the model name and, for an OpenAI-compatible API, the base URL, then says the key goes in `EJS2REACT_AI_KEY`. `--ai` accepts the same four values and, like every flag, wins over the file (`--ai off` turns a configured fixer off). `--model` and `--base-url` win over `aiModel` and `aiBaseUrl`. `file` and `convert` resolve the model client after loading the config. A model setting without a model is a usage error (exit 2) before any work.
+- **The key is never in the file:** there's no key setting, and the strict schema refuses unknown keys, so `aiKey: "…"` is an error, not a silently committed secret.
+- **Alternatives:** a nested `ai: { provider, model, baseUrl }` (flags are layered one key deep, so a nested object would be replaced whole by one flag); keeping the AI settings flag-only (they'd have to be typed on every run).
+- **Why now:** CLAUDE.md held the later questions back until their features existed. The AI fixer exists (ADR-035, ADR-036), and question 8 configures only that. Questions 4–7 and 9 still wait for theirs.
