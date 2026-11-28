@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %> · <%= siteName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a href="/" class="brand"><img src="/static/logo.svg" alt="" width="24" height="24"> <%= siteName %></a>
+  <nav>
+    <a href="/">Posts</a>
+    <a href="/posts/new">Write</a>
+    <a href="/search">Search</a>
+    <a href="/about">About</a>
+  </nav>
+  <% if (reader) { %>
+    <span class="reader">Hi, <%= reader %></span>
+  <% } %>
+</header>
+<main>

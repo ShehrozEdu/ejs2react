@@ -16,6 +16,7 @@ export default defineConfig([
     "fixtures/**/expected/",
     // third-party example apps (input data for the scanner), not our source
     "fixtures/express/**/*.js",
+    "fixtures/apps/**",
     // templates copied into converted apps: the server one is tested by running it
     // (server-runtime.test.ts), the web ones are type-checked inside the generated app
     "packages/cli/runtime/",

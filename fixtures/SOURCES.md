@@ -36,3 +36,11 @@ Every fixture is either written by us or copied from an open-source project. CLA
 That's 15 open-source pages; all convert, type-check and verify.
 
 For app mode (`ejs2react convert`), the server files of `route-separation`, `ejs`, `auth`, `error-pages` and `view-locals` (`*.js`, plus `public/` stylesheets) were added from the same commit, unchanged. They're input data for the scanner, not run by the tests. `express/mvc` has no server files (it loads controllers with `fs.readdirSync`, which a static scan can't follow).
+
+### Our own apps
+
+Written for ejs2react (MIT, like the rest of the repo), to cover what the Express examples don't.
+
+| Folder      | What it covers                                                                                                                                                                                                                                             |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/blog` | express-generator layout (`bin/www`, `routes/*.js`), Express 4, header/footer partials that split `<html>`, an `app.locals` helper, `res.locals` from middleware, a POST form that re-renders with 422 and errors, a GET search form, a 404 handler, dates |
