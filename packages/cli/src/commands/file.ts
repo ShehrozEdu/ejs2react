@@ -9,14 +9,20 @@ import {
   type Dataset,
   type Issue,
 } from "@ejs2react/core";
+import { loadConfig, type ResolvedConfig } from "../config";
+import { toJavaScript } from "../javascript";
 import { typecheckFiles } from "../typecheck";
+import { unsupported } from "./settings";
 
 export type FileOptions = {
   /** JSON file with sample data: one object, or an array of objects. */
   data?: string;
   /** Output folder for the .tsx files. */
   out: string;
-  verify: boolean;
+  /** Flags; unset ones come from ejs2react.config.ts, then the defaults. */
+  verify?: boolean;
+  language?: ResolvedConfig["language"];
+  react?: ResolvedConfig["react"];
   typecheck: boolean;
 };
 
@@ -37,6 +43,23 @@ export async function runFile(
     return 2;
   }
 
+  const loaded = loadConfig(io.cwd, {
+    ...(options.verify !== undefined ? { verify: options.verify } : {}),
+    ...(options.language ? { language: options.language } : {}),
+    ...(options.react ? { react: options.react } : {}),
+  });
+  if (!loaded.ok) {
+    io.print(`✘ ${loaded.error}`);
+    return 2;
+  }
+  const config = loaded.value.config;
+  const notYet = unsupported(config);
+  if (notYet) {
+    io.print(`✘ ${notYet}`);
+    return 2;
+  }
+  const javascript = config.language === "javascript";
+
   const datasets =
     options.data === undefined
       ? undefined
@@ -55,7 +78,7 @@ export async function runFile(
   const result = await convertTemplate({
     entry,
     load,
-    verify: options.verify,
+    verify: config.verify,
     ...(datasets ? { datasets } : {}),
   });
   if (!result.ok) {
@@ -65,13 +88,18 @@ export async function runFile(
   }
   const { files, warnings, report } = result.value;
 
-  // Write the components.
+  // Write the components (JavaScript: the same code, types stripped).
   const outDir = resolve(io.cwd, options.out);
   const written: string[] = [];
   for (const f of files) {
-    const target = resolve(outDir, `${f.module}.tsx`);
+    const target = resolve(outDir, `${f.module}.${javascript ? "jsx" : "tsx"}`);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, f.component.code);
+    writeFileSync(
+      target,
+      javascript
+        ? await toJavaScript(f.component.code, `${f.module}.tsx`)
+        : f.component.code,
+    );
     written.push(target);
     io.print(`✔ ${f.template} → ${relative(io.cwd, target)}`);
   }
@@ -82,7 +110,7 @@ export async function runFile(
     for (const w of warnings) io.print(`  ${formatIssue(w)}`);
   }
 
-  if (options.typecheck) {
+  if (options.typecheck && !javascript) {
     const typeErrors = typecheckFiles(written);
     io.print("");
     if (typeErrors.length === 0) io.print("✔ Type check passed (tsc, strict).");

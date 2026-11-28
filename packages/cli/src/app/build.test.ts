@@ -1,12 +1,16 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildApp, buildSteps, runCommand } from "./build";
 
 describe("build step", () => {
-  it("installs only when node_modules is missing", () => {
+  it("installs only when node_modules is missing; type-checks only a TypeScript app", () => {
     const dir = mkdtempSync(join(tmpdir(), "ejs2react-build-"));
+    const scripts = (s: Record<string, string>) => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: s }));
+    };
+    scripts({ typecheck: "tsc", build: "vite build" });
     expect(buildSteps(dir).map((s) => s.name)).toEqual([
       "install",
       "typecheck",
@@ -14,6 +18,8 @@ describe("build step", () => {
     ]);
     mkdirSync(join(dir, "node_modules"));
     expect(buildSteps(dir).map((s) => s.name)).toEqual(["typecheck", "build"]);
+    scripts({ build: "vite build" }); // --language javascript
+    expect(buildSteps(dir).map((s) => s.name)).toEqual(["build"]);
   });
 
   it("stops at the first step that fails", async () => {

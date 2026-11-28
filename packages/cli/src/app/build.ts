@@ -3,7 +3,7 @@
 // Windows) with fixed commands; only the folder comes from the user.
 
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type CommandResult = { code: number; output: string };
@@ -46,9 +46,31 @@ export function buildSteps(dir: string): BuildStep[] {
     ...(existsSync(join(dir, "node_modules"))
       ? []
       : [{ name: "install", command: "npm install --no-audit --no-fund" }]),
-    { name: "typecheck", command: "npm run typecheck" },
+    // a JavaScript app has no typecheck script
+    ...(scriptsOf(dir).has("typecheck")
+      ? [{ name: "typecheck", command: "npm run typecheck" }]
+      : []),
     { name: "build", command: "npm run build" },
   ];
+}
+
+function scriptsOf(dir: string): Set<string> {
+  try {
+    const pkg: unknown = JSON.parse(
+      readFileSync(join(dir, "package.json"), "utf8"),
+    );
+    if (
+      typeof pkg === "object" &&
+      pkg !== null &&
+      "scripts" in pkg &&
+      typeof pkg.scripts === "object" &&
+      pkg.scripts !== null
+    )
+      return new Set(Object.keys(pkg.scripts));
+  } catch {
+    // no package.json: no scripts
+  }
+  return new Set();
 }
 
 /** Run the steps in order and stop at the first that fails. */

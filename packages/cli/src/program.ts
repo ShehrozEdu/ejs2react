@@ -1,8 +1,61 @@
-import { Command } from "commander";
+import * as clack from "@clack/prompts";
+import { Command, Option } from "commander";
 import { runCheck } from "./commands/check";
 import { runConvert } from "./commands/convert";
 import { runFile, type Io } from "./commands/file";
+import { runInit, type Prompter } from "./commands/init";
+import type { ResolvedConfig } from "./config";
 import { CLI_VERSION } from "./version";
+
+/** The real prompts (clack). `init --yes` and tests don't use them. */
+const terminalPrompter: Prompter = {
+  intro: (title) => {
+    clack.intro(title);
+  },
+  select: async ({ message, options, initialValue }) => {
+    const answer = await clack.select({
+      message,
+      initialValue,
+      // clack's option type depends on the value type; ours always has a label
+      options: options as clack.Option<typeof initialValue>[],
+    });
+    return clack.isCancel(answer) ? undefined : answer;
+  },
+  outro: (message) => {
+    clack.outro(message);
+  },
+};
+
+/** Settings flags shared by `file` and `convert` (they override the config). */
+const languageOption = () =>
+  new Option("--language <language>", "component language").choices([
+    "typescript",
+    "javascript",
+  ]);
+const reactOption = () =>
+  new Option("--react <version>", "React version").choices(["19", "18"]);
+
+/**
+ * Only flags the person actually typed count: a flag's default must not
+ * override ejs2react.config.ts.
+ */
+function typed<K extends string>(
+  cmd: Command,
+  names: readonly K[],
+): Partial<Record<K, unknown>> {
+  const out: Partial<Record<K, unknown>> = {};
+  for (const name of names)
+    if (cmd.getOptionValueSource(name) === "cli") {
+      const value: unknown = cmd.getOptionValue(name);
+      out[name] = value;
+    }
+  return out;
+}
+
+const asLanguage = (v: unknown): ResolvedConfig["language"] | undefined =>
+  v === "typescript" || v === "javascript" ? v : undefined;
+const asReact = (v: unknown): ResolvedConfig["react"] | undefined =>
+  v === "19" ? 19 : v === "18" ? 18 : undefined;
 
 /**
  * Builds the `ejs2react` command-line program.
@@ -16,6 +69,7 @@ export function createProgram(
       console.log(line);
     },
   },
+  prompter: Prompter = terminalPrompter,
 ): Command {
   const program = new Command();
 
@@ -31,6 +85,31 @@ export function createProgram(
     });
 
   program
+    .command("init")
+    .description(
+      "scan the app, ask the setup questions, and save ejs2react.config.ts",
+    )
+    .argument("[dir]", "the app's folder", ".")
+    .option("-y, --yes", "take the recommended answers without asking")
+    .option("--force", "replace an existing config file")
+    .action(async (dir: string, opts: { yes?: boolean; force?: boolean }) => {
+      const yes = opts.yes ?? false;
+      if (!yes && prompter === terminalPrompter && !process.stdin.isTTY) {
+        io.print(
+          "✘ init asks questions, but this isn't an interactive terminal. Add --yes for the recommended answers.",
+        );
+        process.exitCode = 2;
+        return;
+      }
+      process.exitCode = await runInit(
+        dir,
+        { yes, force: opts.force ?? false },
+        io,
+        prompter,
+      );
+    });
+
+  program
     .command("file")
     .description(
       "convert one EJS template (and its partials) to React, then verify it",
@@ -40,20 +119,34 @@ export function createProgram(
       "-d, --data <json>",
       "sample data: a JSON object, or an array of objects (default: generated)",
     )
-    .option("-o, --out <dir>", "where to write the .tsx files", "ejs2react-out")
+    .option("-o, --out <dir>", "where to write the components", "ejs2react-out")
     .option("--no-verify", "skip rendering and comparing old vs new")
     .option("--no-typecheck", "skip type-checking the generated code")
+    .addOption(languageOption())
+    .addOption(reactOption())
     .action(
       async (
         template: string,
-        opts: {
-          data?: string;
-          out: string;
-          verify: boolean;
-          typecheck: boolean;
-        },
+        opts: { data?: string; out: string; typecheck: boolean },
+        cmd: Command,
       ) => {
-        process.exitCode = await runFile(template, opts, io);
+        const flags = typed(cmd, ["verify", "language", "react"]);
+        const language = asLanguage(flags.language);
+        const react = asReact(flags.react);
+        process.exitCode = await runFile(
+          template,
+          {
+            ...(opts.data !== undefined ? { data: opts.data } : {}),
+            out: opts.out,
+            typecheck: opts.typecheck,
+            ...(typeof flags.verify === "boolean"
+              ? { verify: flags.verify }
+              : {}),
+            ...(language ? { language } : {}),
+            ...(react ? { react } : {}),
+          },
+          io,
+        );
       },
     );
 
@@ -65,8 +158,7 @@ export function createProgram(
     .argument("[dir]", "the app's folder", ".")
     .option(
       "-o, --out <path>",
-      "a folder, or a path ending in .zip",
-      "ejs2react-app",
+      "a folder, or a path ending in .zip (default: ejs2react-app)",
     )
     .option("--no-verify", "skip rendering and comparing old vs new")
     .option("--force", "write into an output folder that isn't empty")
@@ -74,21 +166,26 @@ export function createProgram(
       "--check",
       "then install, type-check and build the new app, and compare every page with the old one in a browser",
     )
+    .addOption(languageOption())
+    .addOption(reactOption())
     .action(
       async (
         dir: string,
-        opts: {
-          out: string;
-          verify: boolean;
-          force?: boolean;
-          check?: boolean;
-        },
+        opts: { out?: string; force?: boolean; check?: boolean },
+        cmd: Command,
       ) => {
+        const flags = typed(cmd, ["verify", "language", "react"]);
+        const language = asLanguage(flags.language);
+        const react = asReact(flags.react);
         process.exitCode = await runConvert(
           dir,
           {
-            out: opts.out,
-            verify: opts.verify,
+            ...(opts.out !== undefined ? { out: opts.out } : {}),
+            ...(typeof flags.verify === "boolean"
+              ? { verify: flags.verify }
+              : {}),
+            ...(language ? { language } : {}),
+            ...(react ? { react } : {}),
             force: opts.force ?? false,
             check: opts.check ?? false,
           },

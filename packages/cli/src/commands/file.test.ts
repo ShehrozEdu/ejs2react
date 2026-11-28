@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createProgram } from "../program";
 import { runFile, type FileOptions } from "./file";
 
 let dir: string;
@@ -76,6 +77,31 @@ describe("ejs2react file", () => {
     write("d.json", "[1, 2]");
     expect((await run("p.ejs", { data: "d.json" })).output).toContain(
       "--data must be a JSON object",
+    );
+  });
+
+  it("language javascript (from ejs2react.config.ts) writes .jsx; a typed flag wins", async () => {
+    write("p.ejs", "<b><%= x %></b>");
+    write(
+      "ejs2react.config.ts",
+      'import { defineConfig } from "ejs2react";\nexport default defineConfig({ language: "javascript" });\n',
+    );
+    const js = await run("p.ejs");
+    expect(js.code, js.output).toBe(0);
+    expect(js.output).toContain("p.ejs → out");
+    expect(js.output).not.toContain("Type check");
+    expect(readFileSync(join(dir, "out/P.jsx"), "utf8")).toBe(
+      "export default function P(props) {\n  const { x } = props;\n  return <b>{x}</b>;\n}\n",
+    );
+
+    const lines: string[] = [];
+    await createProgram({ cwd: dir, print: (l) => lines.push(l) }).parseAsync(
+      ["file", "p.ejs", "--out", "ts-out", "--language", "typescript"],
+      { from: "user" },
+    );
+    expect(lines.join("\n")).toContain("ts-out");
+    expect(readFileSync(join(dir, "ts-out/P.tsx"), "utf8")).toContain(
+      "props: PProps",
     );
   });
 
