@@ -19,8 +19,8 @@ import {
   type IncludeTarget,
 } from "./jsx";
 
-/** React versions we can emit. "18" joins in Phase 3 (ADR-008). */
-export type ReactVersion = "19";
+/** React versions we can emit (ADR-008, ADR-030). */
+export type ReactVersion = "19" | "18";
 
 /** Everything an emitter needs to write one component file. */
 export type ComponentParts = {
@@ -59,8 +59,19 @@ const react19: Emitter = (p) => {
   ].join("\n");
 };
 
-/** One emitter per React version. Adding "18" to ReactVersion forces adding it here. */
-export const EMITTERS: Record<ReactVersion, Emitter> = { "19": react19 };
+/**
+ * React 18 gets the same code: the components use nothing React 19-only (no
+ * `ref` prop, no `use`, no actions), and EJS rendered <title>/<meta> in
+ * place, which is what React 18 does. What differs is the renderer that
+ * verifies them, and the app runtime (it sets document.title itself).
+ */
+const react18: Emitter = react19;
+
+/** One emitter per React version. Adding to ReactVersion forces adding it here. */
+export const EMITTERS: Record<ReactVersion, Emitter> = {
+  "19": react19,
+  "18": react18,
+};
 
 export type GenerateOptions = {
   /** Component name, e.g. from `componentName("views/user-list.ejs")`. */

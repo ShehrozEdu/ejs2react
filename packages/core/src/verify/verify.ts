@@ -10,7 +10,11 @@ import {
   type NormalizeOptions,
 } from "./normalize";
 import { renderEjs, type TemplateFiles } from "./render-ejs";
-import { renderReact, type ComponentModules } from "./render-react";
+import {
+  renderReact,
+  type ComponentModules,
+  type ReactRuntime,
+} from "./render-react";
 
 export type VerifyInput = {
   ejs: { entry: string; files: TemplateFiles };
@@ -18,6 +22,8 @@ export type VerifyInput = {
   datasets: readonly Dataset[];
   /** Passed to the normalizer for both sides. */
   normalize?: NormalizeOptions;
+  /** The React to render with (default: React 19). */
+  runtime?: ReactRuntime;
 };
 
 export type DatasetResult =
@@ -53,7 +59,12 @@ export function verify(input: VerifyInput): VerifyReport {
   const results = input.datasets.map((d): DatasetResult => {
     const old = renderEjs(input.ejs.entry, input.ejs.files, d.data);
     if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
-    const neu = renderReact(input.react.entry, input.react.modules, d.data);
+    const neu = renderReact(
+      input.react.entry,
+      input.react.modules,
+      d.data,
+      input.runtime,
+    );
     if (!neu.ok)
       return {
         name: d.name,

@@ -99,7 +99,7 @@ export async function runInit(
       initialValue: 19,
       options: [
         { value: 19, label: "React 19", hint: "recommended" },
-        { value: 18, label: "React 18", hint: "planned", disabled: true },
+        { value: 18, label: "React 18", hint: "react-router 7 in the app" },
       ],
     });
     if (react === undefined) return cancelled(io);

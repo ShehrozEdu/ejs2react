@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@ejs2react/core": "0.0.0",
+    "@ejs2react/react18": "^0.0.0",
     "@types/node": "^22.20.5",
     "express": "^5.3.0"
   },

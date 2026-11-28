@@ -2,7 +2,6 @@
 // (ts.transpileModule, browser-safe), run it with a tiny CommonJS loader,
 // and call renderToStaticMarkup.
 
-import { createElement, type ComponentType } from "react";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -21,6 +20,37 @@ export type ReactRender = {
 
 type ModuleRecord = { exports: Record<string, unknown> };
 
+/**
+ * The React a component is rendered with. React 19 by default; the CLI
+ * passes React 18 from @ejs2react/react18 (ADR-030). Loosely typed: core
+ * has only React 19's types, and the generated code reaches React only
+ * through `require` below.
+ */
+export type ReactRuntime = {
+  /** e.g. "19.3.1" */
+  version: string;
+  /** What `require("react")` returns inside the generated code. */
+  React: unknown;
+  /** What `require("react/jsx-runtime")` returns. */
+  jsxRuntime: unknown;
+  createElement: (type: unknown, props: unknown) => unknown;
+  renderToStaticMarkup: (element: never) => string;
+};
+
+export const REACT_19: ReactRuntime = {
+  version: React.version,
+  React,
+  jsxRuntime,
+  createElement: React.createElement as ReactRuntime["createElement"],
+  renderToStaticMarkup:
+    renderToStaticMarkup as ReactRuntime["renderToStaticMarkup"],
+};
+
+/** "18.3.1" → "18"; the emitter for that major version. */
+export function majorOf(runtime: ReactRuntime): string {
+  return runtime.version.split(".")[0] ?? "";
+}
+
 const COMPILER_OPTIONS: ts.CompilerOptions = {
   jsx: ts.JsxEmit.ReactJSX,
   module: ts.ModuleKind.CommonJS,
@@ -32,6 +62,7 @@ export function renderReact(
   entry: string,
   modules: ComponentModules,
   props: Record<string, unknown>,
+  runtime: ReactRuntime = REACT_19,
 ): Result<ReactRender, Issue> {
   const sources = new Map(
     Object.entries(modules).map(([p, s]) => [normalizePath(p), s]),
@@ -51,8 +82,8 @@ export function renderReact(
     const record: ModuleRecord = { exports: {} };
     cache.set(path, record);
     const require = (spec: string): unknown => {
-      if (spec === "react") return React;
-      if (spec === "react/jsx-runtime") return jsxRuntime;
+      if (spec === "react") return runtime.React;
+      if (spec === "react/jsx-runtime") return runtime.jsxRuntime;
       if (spec.startsWith("."))
         return load(
           joinPath(dirname(path), spec.replace(/\.(tsx|jsx|ts|js)$/, "")),
@@ -79,8 +110,8 @@ export function renderReact(
     console.error = (...args: unknown[]) => {
       warnings.push(args.map(String).join(" "));
     };
-    const html = renderToStaticMarkup(
-      createElement(component as ComponentType<Record<string, unknown>>, props),
+    const html = runtime.renderToStaticMarkup(
+      runtime.createElement(component, props) as never,
     );
     return ok({ html, warnings });
   } catch (e: unknown) {

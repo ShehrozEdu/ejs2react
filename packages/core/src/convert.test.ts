@@ -1,6 +1,8 @@
+import { REACT_18 } from "@ejs2react/react18";
 import { describe, expect, it } from "vitest";
 import { convertTemplate, type LoadTemplate } from "./convert";
 import { formatDiff } from "./verify/diff";
+import { renderReact } from "./verify/render-react";
 import type { VerifyReport } from "./verify/verify";
 
 const loader =
@@ -210,4 +212,39 @@ describe("real-world patterns convert and verify", () => {
       expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
     });
   }
+});
+
+describe("React 18 (ADR-030)", () => {
+  const page = {
+    "views/p.ejs": `<p>Hi <%= name %></p><title><%= title %></title>
+<ul><% items.forEach(function (x) { %><li><%= x %></li><% }) %></ul>`,
+  };
+
+  it("writes the same components, and verifies them with React 18 itself", async () => {
+    const r18 = await convertTemplate({
+      entry: "views/p.ejs",
+      load: loader(page),
+      react: REACT_18,
+    });
+    const r19 = await convertTemplate({
+      entry: "views/p.ejs",
+      load: loader(page),
+    });
+    if (!r18.ok || !r19.ok) throw new Error("didn't convert");
+    expect(r18.value.files[0]?.component.code).toBe(
+      r19.value.files[0]?.component.code,
+    );
+    expect(r18.value.report?.verified, explain(r18.value.report)).toBe(true);
+  });
+
+  it("really renders with React 18: <title> stays where it is (React 19 moves it)", () => {
+    const modules = {
+      P: `export default function P() { return <><p>x</p><title>T</title></>; }`,
+    };
+    const html18 = renderReact("P", modules, {}, REACT_18);
+    const html19 = renderReact("P", modules, {});
+    expect(REACT_18.version).toMatch(/^18\./);
+    expect(html18.ok && html18.value.html).toBe("<p>x</p><title>T</title>");
+    expect(html19.ok && html19.value.html).not.toBe("<p>x</p><title>T</title>");
+  });
 });

@@ -30,6 +30,7 @@
     "typescript": "^6.0.3"
   },
   "devDependencies": {
+    "@ejs2react/react18": "^0.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0"
   }

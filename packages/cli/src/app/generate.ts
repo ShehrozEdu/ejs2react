@@ -31,6 +31,19 @@ export const VERSIONS = {
   ejs: "^7.0.2",
 } as const;
 
+/**
+ * React 18 apps (ADR-030): react-router 8 needs React 19.2.7+, so they get
+ * react-router 7, which supports React 18 and has the same API we use.
+ */
+export const REACT_18_VERSIONS: Partial<Record<keyof typeof VERSIONS, string>> =
+  {
+    react: "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router": "^7.18.7",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+  };
+
 export type OutputFiles = Map<string, string | Uint8Array>;
 
 export type GenerateAppInput = {
@@ -42,6 +55,8 @@ export type GenerateAppInput = {
   pages: readonly PageResult[];
   /** The runtime templates, keyed like "server/ejs2react-server.cjs". */
   runtime: ReadonlyMap<string, string>;
+  /** The React version the app runs (default 19). */
+  react?: 18 | 19;
 };
 
 export type GeneratedApp = {
@@ -167,14 +182,20 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
         typecheck: "tsc --noEmit",
         preview: "vite preview",
       },
-      dependencies: versions(["react", "react-dom", "react-router"]),
-      devDependencies: versions([
-        "@types/react",
-        "@types/react-dom",
-        "@vitejs/plugin-react",
-        "typescript",
-        "vite",
-      ]),
+      dependencies: versions(
+        ["react", "react-dom", "react-router"],
+        input.react,
+      ),
+      devDependencies: versions(
+        [
+          "@types/react",
+          "@types/react-dom",
+          "@vitejs/plugin-react",
+          "typescript",
+          "vite",
+        ],
+        input.react,
+      ),
     }),
   );
 
@@ -423,11 +444,13 @@ function sortKeys(r: Record<string, string>): Record<string, string> {
   );
 }
 
-/** versions(["react"]) → { react: "^19.3.1" } */
+/** versions(["react"]) → { react: "^19.3.1" }; with 18, React 18's versions. */
 function versions(
   keys: readonly (keyof typeof VERSIONS)[],
+  react: 18 | 19 = 19,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const k of keys) out[k] = VERSIONS[k];
+  for (const k of keys)
+    out[k] = (react === 18 ? REACT_18_VERSIONS[k] : undefined) ?? VERSIONS[k];
   return out;
 }

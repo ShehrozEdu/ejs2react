@@ -6,7 +6,12 @@
 // forms inside the pages are handled here too, so the old <a href> and
 // <form action> keep working without a full page load.
 
-import { useEffect, useState, type ComponentType } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ComponentType,
+} from "react";
 import {
   BrowserRouter,
   Route,
@@ -133,6 +138,14 @@ function CurrentPage({ views, helpers }: AppProps) {
     };
     // location.key: clicking the same link again reloads the page, like before
   }, [url, location.key, location.hash, posted, navigate]);
+
+  // A page's <title>: React 19 moves it into <head>. React 18 renders it
+  // where it is, inside the page, where the browser ignores it (titles are
+  // hidden in <body>, and index.html's comes first). Copy it over.
+  useLayoutEffect(() => {
+    const own = document.querySelector("#root title");
+    if (own) document.title = own.textContent ?? "";
+  });
 
   // Links and forms in the converted pages
   useEffect(() => {
