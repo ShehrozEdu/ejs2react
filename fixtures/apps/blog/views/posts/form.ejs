@@ -1,0 +1,24 @@
+<%- include('../partials/header') %>
+<h1>Write a post</h1>
+<% if (Object.keys(errors).length) { %>
+  <div class="errors" role="alert">Please fix <%= Object.keys(errors).length %> problem<%= Object.keys(errors).length === 1 ? '' : 's' %>.</div>
+<% } %>
+<form method="post" action="/posts" novalidate>
+  <p>
+    <label for="title">Title</label>
+    <input id="title" name="title" value="<%= values.title || '' %>" class="<%= errors.title ? 'invalid' : '' %>">
+    <% if (errors.title) { %><span class="error"><%= errors.title %></span><% } %>
+  </p>
+  <p>
+    <label for="body">Body</label>
+    <textarea id="body" name="body" rows="5"><%= values.body || '' %></textarea>
+    <% if (errors.body) { %><span class="error"><%= errors.body %></span><% } %>
+  </p>
+  <p>
+    <label for="tags">Tags</label>
+    <input id="tags" name="tags" value="<%= values.tags || '' %>" placeholder="comma, separated">
+  </p>
+  <p><label><input type="checkbox" name="draft" <%= values.draft ? 'checked' : '' %>> Save as draft</label></p>
+  <p><button type="submit">Publish</button></p>
+</form>
+<%- include('../partials/footer') %>
