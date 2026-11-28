@@ -289,4 +289,4 @@ Each task ends with a passing test (or a green check) and a commit.
 - [ ] Library registry (`satisfies`)
 - [ ] Next.js target
 - [ ] Handlebars parser (a new parser producing the same IR)
-- [ ] Page-by-page migration mode (old and new apps side by side)
+- [x] Page-by-page migration: a page that isn't converted stays an EJS page in the new app (2026-11-28, ADR-039)

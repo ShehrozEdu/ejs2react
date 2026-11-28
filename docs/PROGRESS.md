@@ -98,6 +98,25 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: page-by-page migration (Phase 4)
+
+- **Done (ADR-039):** a page that isn't converted stays an EJS page in the new app, so the app is usable before every page is converted.
+  - **Server:** a page load runs the original route. A converted view sends the React app with its data inside. A view that isn't converted renders with EJS. Redirects, `res.send` and 404s go out as before, with their real status. Under `/api`, a view that isn't converted answers `{ legacy, html }`.
+  - **Runtime:** reads the inline data on the first render. A link to a page that's still EJS does a real page load, with a guard against loops. A form's EJS answer is shown in the app.
+  - **`check`:** a page without `#root` is compared whole and marked "(still EJS)".
+  - The report and the `convert` summary now say an unconverted page "stays an EJS page".
+- **Verified by running it:**
+  - The shop app with links between pages and `/orders` not converted: `check` showed `/orders (still EJS)` the same as the old app.
+  - A Chrome script: React `/` → click → EJS `/orders` (a real page load) → click → React `/` (inline data used) → Back → `/orders`. Every step showed the right page.
+  - Regression in Chrome: route-separation 19 and 18, blog 19, todos 18, auth, error-pages: 37 pages, all the same.
+  - **Not run in a browser:** a form posted to a page that's still EJS. Only the server half (`/api` answers `{ legacy, html }` for a POST) is tested.
+- **Tests:** 320 (+3), `npm run check` green. Server runtime: inline data with `</script>` escaping, the EJS fallbacks, `/api` for EJS pages for GET and POST; `check` marks a page without `#root`).
+- **TS concepts learned:** none new in TypeScript; the server runtime is plain CommonJS. One escaping lesson: a JSON string inside `<script>` only needs `<` escaped (to `<`), because it's read with `JSON.parse` and never run.
+- **Open questions:** see ADR-039's cost (a link to a page that's still EJS runs its GET route twice).
+- **Next task:** the remaining Phase 4 items are large: the Handlebars parser, the Next.js target, the library registry, and questions 4–7 and 9.
+
+---
+
 ### 2026-11-28: setup question 8 (AI fixer) in `init` and the config; work moves to the `phase-4` branch
 
 - **Git:** a new branch, `phase-4`. The 72 unpushed commits went to `origin/phase-4` in 4 batches of 18, oldest first, and `main` is untouched. CI only runs on `main` and on pull requests, so the branch hasn't been through CI. Opening a PR from `phase-4` would run it.
@@ -107,7 +126,7 @@ _(running list for interview prep: add each new concept with the file where it f
   - `--ai` takes the same four values and wins over the file.
   - `file` and `convert` resolve the model client after loading the config. A model setting without a model stops with exit 2 before any work. A key in the config file is refused (strict schema).
 - **Verified by running it:** the built CLI, with only `ejs2react.config.json` (no AI flags), against the local fake OpenAI-compatible server: try 1 wrong, try 2 verified and written, exit 0. `init` is tested with a fake prompter only; the real terminal prompts weren't run here (no interactive terminal).
-- **Tests:** 317 (+5 since 312; one more config default assertion), `npm run check` green. New: `init.test.ts` question 8: openai, ollama, blank model; `ai-fix.test.ts`: config handoff with `--ai off`, missing model, key refused).
+- **Tests:** 317 (+5), `npm run check` green. New: `init.test.ts` question 8 (openai; ollama and a blank model), and `ai-fix.test.ts` (config handoff with `--ai off`, missing model, key refused).
 - **TS concepts learned:**
   - `Pick<ResolvedConfig, "ai" | "aiModel" | "aiBaseUrl">` for a function's partial result;
   - `AI_FIXERS.find((f) => f === opts.ai)` turns a `string` into the literal union safely: `find` with an inferred type predicate, so no cast.

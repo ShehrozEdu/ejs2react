@@ -314,3 +314,17 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **The key is never in the file:** there's no key setting, and the strict schema refuses unknown keys, so `aiKey: "…"` is an error, not a silently committed secret.
 - **Alternatives:** a nested `ai: { provider, model, baseUrl }` (flags are layered one key deep, so a nested object would be replaced whole by one flag); keeping the AI settings flag-only (they'd have to be typed on every run).
 - **Why now:** CLAUDE.md held the later questions back until their features existed. The AI fixer exists (ADR-035, ADR-036), and question 8 configures only that. Questions 4–7 and 9 still wait for theirs.
+
+## ADR-039: Page by page: a page that isn't converted stays an EJS page in the new app
+
+- **Date:** 2026-11-28
+- **Decision:** in a built app, a page load runs the original route on the server, instead of sending `index.html` for every URL. `res.render` decides per view:
+  - **Converted view:** sends the React app with the page's answer inside it (`<script id="ejs2react-page" type="application/json">`, with `<` escaped). The runtime uses it once for the first render, so the route doesn't run a second time for `/api`.
+  - **View that isn't converted:** renders with EJS exactly as before.
+  - **Anything else** (redirects, `res.send`, Express's own 404) goes out as before, with its real status.
+  - **Under `/api`:** a view that isn't converted answers `{ legacy, html }`. For a link, the runtime loads the page for real (`location.replace`), so its own scripts run. A guard (sessionStorage, 10 s) shows the HTML in the app instead if that would loop, as on Vite's dev server. A form's answer is shown in the app from that HTML, so the POST isn't sent twice.
+  - **`check`:** a page without `#root` in the new app is compared whole and marked "(still EJS)".
+- **Alternatives:** keep `index.html` for every URL (a page that isn't converted showed an error, so the app wasn't usable until every page was converted); decide by URL ahead of time (which view a URL renders is only known by running the route); run the route for the page load and again for `/api` (side effects twice; the inline data avoids that).
+- **Why:** the plan's page-by-page mode, and it makes the converted app usable from day one. It also fixed something along the way: status codes and non-template answers (a 404 page, `res.send`) now come from the route on a page load, not from a 200 `index.html`.
+- **Cost:** a link to a page that's still EJS runs its GET route twice: once under `/api` to learn the view, then for the real page load. GET routes are expected to be safe to repeat. The browser only goes back and forth between the two kinds of pages with full page loads.
+- **Checked:** the shop app with a page that isn't converted (`/orders`) and links between all pages: `check` showed `/orders (still EJS)` the same as the old app. A Chrome script clicked React `/` → EJS `/orders` (a real page load) → React `/` (inline data used) → Back to `/orders`, and every step showed the right page. Regression: route-separation 19/18, blog 19, todos 18, auth, error-pages: 37 pages, all the same.
