@@ -74,6 +74,9 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Errors as values across `await`**: `async verifyComponent(): Promise<Result<ComponentCheck, Issue>>`, and `if (!x.ok) return x;` still narrows after an `await` (`core/src/verify-component.ts`)
 - **Overloads picked by an option's literal type**: `readdirSync(dir, { withFileTypes: true })` returns `Dirent[]`, without it `string[]` (`cli/src/commands/verify.ts`)
 - **`Omit` with a union of keys for a builder**: `fix(more: Omit<Fix, "template" | "react" | "language">): Fix` fills in the shared fields (`cli/src/commands/file.ts`)
+- **Explicit type argument on `reduce`**: `value.reduce<Inferred>(merge, { kind: "unknown" })`. Without it, TypeScript types the accumulator from the start value (`{ kind: string }`), and returning an `Inferred` doesn't fit (`core/src/infer/from-data.ts`)
+- **`NonNullable<T["field"]>`**: the type of an optional field without `undefined`, as a return type (`cli/src/handoff.ts`)
+- **`as const` in a conditional spread**: `...(app ? { shell: "fragment" as const } : {})`, so `"fragment"` isn't widened to `string` (`cli/src/commands/verify.ts`)
 
 ---
 
@@ -85,6 +88,24 @@ _(running list for interview prep: add each new concept with the file where it f
 - **TS concepts learned:**
 - **Open questions:**
 - **Next task:**
+
+---
+
+### 2026-11-28: AI fixer, handoff in app mode (`convert --handoff` + `verify --app`)
+
+- **Done:** the second Phase 4 item (ADR-034).
+  - `convert --handoff` writes one task per page that didn't convert or doesn't verify, in `ejs2react-fixes/<Page>.md`, plus a checklist, `ejs2react-fixes.md`. The report links each page to its task. Paths in the tasks are the converted app's own (`apps/server/views/…` → `apps/web/src/pages/…`).
+  - `verify --app` compares the page without the document shell (core: `verifyComponent({ shell: "fragment" })`). Once the page verifies and type-checks, it adds the page to the app: `views.ts`/`views.js` and the server's `views.json`.
+  - The page's props come from the data that proved it (core: `shapeOfData`, new). The server then sends only those fields, and `verify --app` warns about a field that never had a value.
+  - `cli/src/app/register.ts` holds the views-file helpers, now shared with `generate.ts`.
+- **Verified by running it:** a small shop app we wrote, with a `while` page (not converted), a boolean page (converted, differs) and a plain page. `convert --handoff` wrote 2 tasks. I played the AI tool on the `while` page and ran the task's command: `✔ Verified`, then `✔ Added to the app`. Then `ejs2react check` (npm install, typecheck, build, Chrome) showed `/orders` the same as the old app. `/done` still differed, because I didn't fix it on purpose. `GET /api/orders` sent `user.name`, `id` and `paid`, but not the route's `passwordHash` or `card`.
+- **Tests:** 284 (+17): 5 app-flow tests (`commands/handoff-app.test.ts`), 6 in `register.test.ts`, 5 in `from-data.test.ts`, 1 in `verify-component.test.ts`. `npm run check` green.
+- **TS concepts learned:**
+  - an explicit type argument on `reduce<Inferred>(…)`, so the accumulator isn't typed from the start value;
+  - `NonNullable<Fix["failing"]>`, the type of an optional field without `undefined`;
+  - `"fragment" as const` inside a conditional spread, which keeps the literal type.
+- **Open questions:** a page that calls `app.locals` helpers or reads dates can't be handed off (JSON data has neither). After `verify --app` adds a page, restart the server; it reads `views.json` once.
+- **Next task:** the built-in AI fixer (ollama / openai-compatible). It sends a task file, checks the answer with `verifyComponent`, and makes at most 3 tries.
 
 ---
 

@@ -281,7 +281,7 @@ Each task ends with a passing test (or a green check) and a commit.
 ### Phase 4: later
 
 - [x] AI fixer, handoff for one template: `file --handoff` writes `ejs2react-fixes.md`, `verify <template> <component>` proves the answer (2026-11-28, ADR-033)
-- [ ] AI fixer, handoff in app mode: `convert` writes one task per page it couldn't convert or verify
+- [x] AI fixer, handoff in app mode: `convert --handoff` writes one task per page it couldn't convert or verify, `verify --app` proves and adds it (2026-11-28, ADR-034)
 - [ ] AI fixer, built in: ollama / openai-compatible, each answer checked by `verifyComponent`, at most 3 tries
 - [ ] Wizard questions 4–9
 - [ ] Library registry (`satisfies`)
