@@ -41,7 +41,13 @@ export type CheckProblem =
   | { kind: "title"; expected: string; actual: string }
   | { kind: "stylesheets"; expected: string[]; actual: string[] }
   | { kind: "dom"; diffs: DomDiff[] }
-  | { kind: "pixels"; different: number; total: number }
+  | {
+      kind: "pixels";
+      different: number;
+      total: number;
+      /** The old page was drawn in quirks mode (no doctype), the new one not. */
+      quirks?: boolean;
+    }
   | { kind: "error"; message: string }
   /** Reached through an in-app link, the new page differs from its page load. */
   | { kind: "navigation"; url: string; loadUrl: string; diffs: DomDiff[] };
@@ -166,6 +172,10 @@ export function compareNavigation(
  */
 export const PIXEL_TOLERANCE = 0;
 
+/** Why a page with no doctype can't look the same in a React app. */
+const QUIRKS =
+  ". The old page has no <!DOCTYPE html>, so the browser draws it in quirks mode (other margins and sizes); the React app is in standards mode. Adding <!DOCTYPE html> to the template makes the old page draw like the new one.";
+
 export function formatProblem(p: CheckProblem): string[] {
   switch (p.kind) {
     case "url":
@@ -180,7 +190,7 @@ export function formatProblem(p: CheckProblem): string[] {
       return p.diffs.map(formatDiff);
     case "pixels":
       return [
-        `screenshot: ${p.different} pixels differ (${((p.different / p.total) * 100).toFixed(2)}%)`,
+        `screenshot: ${p.different} pixels differ (${((p.different / p.total) * 100).toFixed(2)}%)${p.quirks ? QUIRKS : ""}`,
       ];
     case "error":
       return [p.message];
@@ -417,7 +427,11 @@ export async function checkPages(
           again.screenshot,
         );
         if (pixels.different > Math.max(PIXEL_TOLERANCE, self.different))
-          problems.push({ kind: "pixels", ...pixels });
+          problems.push({
+            kind: "pixels",
+            ...pixels,
+            ...(before.quirks && !after.quirks ? { quirks: true } : {}),
+          });
         check = {
           path,
           problems,
@@ -541,9 +555,16 @@ async function snapshot(
   page: Page,
   url: string,
   selector: "body" | "#root",
-): Promise<{ page: PageSnapshot; links: string[]; screenshot: Buffer }> {
+): Promise<{
+  page: PageSnapshot;
+  links: string[];
+  screenshot: Buffer;
+  /** Drawn in quirks mode: the page has no doctype. */
+  quirks: boolean;
+}> {
   await load(page, url, selector);
   const { links, ...rest } = await read(page, selector);
+  const quirks = (await page.evaluate("document.compatMode")) === "BackCompat";
   // React renders `Email: {email}` as two text nodes, and Chrome can place a
   // few glyphs a sub-pixel apart across that split: invisible, but not the
   // same pixels. Merge neighboring text nodes on both sides before the
@@ -551,7 +572,7 @@ async function snapshot(
   // React still holds those nodes, so this page is never navigated in-app.
   await page.evaluate("document.body.normalize()");
   const screenshot = await page.screenshot({ fullPage: true });
-  return { page: rest, links, screenshot };
+  return { page: rest, links, screenshot, quirks };
 }
 
 /**

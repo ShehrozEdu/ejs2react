@@ -94,6 +94,22 @@ describe("compareNavigation", () => {
   });
 });
 
+describe("formatProblem: screenshots", () => {
+  it("says why when the old page was drawn in quirks mode", () => {
+    expect(
+      formatProblem({ kind: "pixels", different: 10, total: 1000 }),
+    ).toEqual(["screenshot: 10 pixels differ (1.00%)"]);
+    const [line] = formatProblem({
+      kind: "pixels",
+      different: 10,
+      total: 1000,
+      quirks: true,
+    });
+    expect(line).toContain("(1.00%). The old page has no <!DOCTYPE html>");
+    expect(line).toContain("quirks mode");
+  });
+});
+
 describe("pagePath", () => {
   const base = "http://localhost:4000";
   it("keeps same-origin pages, drops files, other sites and #hash", () => {
