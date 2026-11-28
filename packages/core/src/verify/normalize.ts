@@ -104,14 +104,28 @@ function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
   return out;
 }
 
+const BUTTON_INPUTS = new Set(["submit", "reset", "button"]);
+
 function normalizeAttrs(
   tag: string,
   attrs: readonly { name: string; value: string }[],
 ): [string, string][] {
   const out: [string, string][] = [];
+  const type = attrs
+    .find((a) => a.name.toLowerCase() === "type")
+    ?.value.toLowerCase();
   for (const { name, value } of attrs) {
     const lower = name.toLowerCase();
     if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
+    // React leaves out an empty defaultValue; an empty text field looks the
+    // same either way. On a button, value="" is an empty label: keep it.
+    if (
+      tag === "input" &&
+      lower === "value" &&
+      value === "" &&
+      !BUTTON_INPUTS.has(type ?? "")
+    )
+      continue;
     // React 19 leaves out an empty src (and href, except on <a>); a browser
     // loads nothing for either, so src="" and no src look the same.
     if (value === "" && (lower === "src" || (lower === "href" && tag !== "a")))
