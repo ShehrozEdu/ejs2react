@@ -92,6 +92,38 @@ describe("ejs2react convert", () => {
     );
   });
 
+  it("todos (passport/todos-express-password): conditional attributes, an npm helper, inline handlers", async () => {
+    const dir = copyOf("todos", join(FIXTURES, "../apps"));
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out, verify: true, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    expect(code, lines.join("\n")).toBe(0);
+    expect(lines.join("\n")).not.toContain("import by hand");
+    // app.locals.pluralize = require('pluralize'): imported in the browser
+    expect(
+      readFileSync(join(out, "apps/web/src/helpers.ts"), "utf8"),
+    ).toContain('import helper0 from "pluralize";');
+    const web = JSON.parse(
+      readFileSync(join(out, "apps/web/package.json"), "utf8"),
+    ) as { dependencies: Record<string, string> };
+    expect(web.dependencies.pluralize).toBe("^8.0.0");
+    const index = readFileSync(
+      join(out, "apps/web/src/pages/Index.tsx"),
+      "utf8",
+    );
+    // <li <%- todo.completed ? 'class="completed"' : '' %>>
+    expect(index).toContain(
+      'className={todo.completed ? "completed" : undefined}',
+    );
+    expect(index).toContain(
+      'ref={inlineHandlers({ onchange: "this.form.submit();" })}',
+    );
+  });
+
   it("react 18: verified with React 18, the app gets React 18 and react-router 7", async () => {
     const dir = copyOf("view-locals");
     const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");

@@ -37,6 +37,17 @@ That's 15 open-source pages; all convert, type-check and verify.
 
 For app mode (`ejs2react convert`), the server files of `route-separation`, `ejs`, `auth`, `error-pages` and `view-locals` (`*.js`, plus `public/` stylesheets) were added from the same commit, unchanged. They're input data for the scanner, not run by the tests. `express/mvc` has no server files (it loads controllers with `fs.readdirSync`, which a static scan can't follow).
 
+### passport/todos-express-password
+
+- **Repo:** https://github.com/passport/todos-express-password
+- **License:** Unlicense (public domain; copied to `apps/todos/LICENSE`)
+- **Commit:** `0505c28e2295ec2c642dc9e8e0f6107e7ba0f8aa` (2023-02-25)
+- **Copied:** `app.js`, `db.js`, `package.json`, `bin/`, `routes/`, `views/`, `public/`, `LICENSE` → `fixtures/apps/todos/`, files unchanged (left out: `README.md`, `.github/`)
+
+| Folder       | What it covers                                                                                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `apps/todos` | A real app (TodoMVC with sign-in): Passport sessions in SQLite, `csurf` tokens, `res.locals` from middleware, `<li <%- … ? 'class="completed"' : '' %>>`, inline `onchange`/`ondblclick` handlers, `app.locals.pluralize = require('pluralize')` |
+
 ### Our own apps
 
 Written for ejs2react (MIT, like the rest of the repo), to cover what the Express examples don't.
