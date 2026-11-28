@@ -81,6 +81,7 @@ describe("Issue", () => {
       | "REACT_RENDER_FAILED"
       | "TYPE_ERROR"
       | "NEEDS_DATA"
+      | "AI_FAILED"
     >();
   });
 

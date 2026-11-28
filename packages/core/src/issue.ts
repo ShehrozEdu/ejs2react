@@ -41,7 +41,9 @@ export type IssueCode =
   /** `tsc` found a type error in the generated TSX (cli). */
   | "TYPE_ERROR"
   /** Checking a hand-written component: no data given, and none can be inferred. */
-  | "NEEDS_DATA";
+  | "NEEDS_DATA"
+  /** The AI fixer's model couldn't be reached, or gave no usable reply. */
+  | "AI_FAILED";
 
 /** A problem found in a template. Returned as a value, never thrown. */
 export type Issue = {

@@ -1,0 +1,247 @@
+// The built-in AI fixer (PLAN.md Phase 4, ADR-035): ask a model for the
+// component, prove the answer with verifyComponent, send back what's wrong,
+// and stop after a few tries. The model is behind `AiProvider`, so this file
+// knows nothing about HTTP (and stays browser-safe).
+
+import type { Issue } from "../issue";
+import type { LoadTemplate } from "../convert";
+import { ok, type Result } from "../result";
+import { datasetsFromJson, type Dataset } from "../testdata/make";
+import { formatDiff } from "../verify/diff";
+import type { ReactRuntime } from "../verify/render-react";
+import type { VerifyReport } from "../verify/verify";
+import { verifyComponent } from "../verify-component";
+
+export type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string;
+};
+
+/** Anything that answers a chat: ollama, an OpenAI-compatible API, a test fake. */
+export type AiProvider = {
+  /** Shown to the person, e.g. "ollama qwen2.5-coder at localhost:11434". */
+  label: string;
+  complete(messages: readonly ChatMessage[]): Promise<Result<string, Issue>>;
+};
+
+/** Where the test data comes from. With "ai", the model writes it too. */
+export type AiData =
+  | { from: "given"; datasets: readonly Dataset[] }
+  | { from: "inferred" }
+  | { from: "ai" };
+
+export type AiFixInput = {
+  /** The page template, and how to read it and its partials. */
+  entry: string;
+  load: LoadTemplate;
+  /** The component's name (its module key while it's checked). */
+  name: string;
+  /** The task: what the model must write (the handoff text, chat form). */
+  prompt: string;
+  provider: AiProvider;
+  data: AiData;
+  language?: "typescript" | "javascript";
+  react?: ReactRuntime;
+  shell?: "document" | "fragment";
+  /** Default 3 (PLAN.md). */
+  maxTries?: number;
+  /** Type errors in an answer; the CLI runs tsc. None: not type-checked. */
+  typecheck?: (code: string) => Promise<readonly Issue[]>;
+  /** Called after each try, for progress output. */
+  onTry?: (attempt: AiAttempt) => void;
+};
+
+export type AiAttempt = {
+  n: number;
+  /** The component in the reply (undefined: the reply had none). */
+  code: string | undefined;
+  /** Empty when the answer is proven. */
+  problems: string[];
+};
+
+export type AiFixResult = {
+  verified: boolean;
+  tries: number;
+  /** The last answer's component ("" if it had none). */
+  code: string;
+  /** The model's data, when it wrote it (data.from === "ai"). */
+  data?: Dataset[];
+  /** What was still wrong with the last answer. */
+  problems: string[];
+  /** The last answer's verification, if it got that far. */
+  report?: VerifyReport;
+};
+
+const SYSTEM =
+  "You convert EJS templates to React function components. You reply with code blocks only: no explanations.";
+
+/** At most this many differences go back to the model per try. */
+const MAX_PROBLEMS = 20;
+
+export async function fixWithAi(
+  input: AiFixInput,
+): Promise<Result<AiFixResult, Issue>> {
+  const maxTries = input.maxTries ?? 3;
+  const lang = input.language === "javascript" ? "jsx" : "tsx";
+  const messages: ChatMessage[] = [
+    { role: "system", content: SYSTEM },
+    { role: "user", content: input.prompt },
+  ];
+  let last: AiFixResult = {
+    verified: false,
+    tries: 0,
+    code: "",
+    problems: [],
+  };
+
+  for (let n = 1; n <= maxTries; n++) {
+    const reply = await input.provider.complete(messages);
+    if (!reply.ok) return reply;
+    messages.push({ role: "assistant", content: reply.value });
+
+    const answer = parseAnswer(reply.value);
+    const checked = await check(input, answer, lang);
+    last = { tries: n, code: answer.code ?? "", ...checked };
+    input.onTry?.({ n, code: answer.code, problems: checked.problems });
+    if (checked.verified) return ok(last);
+    if (n < maxTries)
+      messages.push({
+        role: "user",
+        content: feedback(checked.problems, lang, input.data.from === "ai"),
+      });
+  }
+  return ok(last);
+}
+
+/** One answer through the same proof as `ejs2react verify`. */
+async function check(
+  input: AiFixInput,
+  answer: Answer,
+  lang: string,
+): Promise<Omit<AiFixResult, "tries" | "code">> {
+  const fromAi = input.data.from === "ai";
+  const problems: string[] = [];
+  if (answer.code === undefined)
+    problems.push(`Your reply has no \`\`\`${lang} block with the component.`);
+  let datasets: readonly Dataset[] | undefined;
+  switch (input.data.from) {
+    case "given":
+      datasets = input.data.datasets;
+      break;
+    case "inferred":
+      break;
+    case "ai":
+      datasets = answer.data;
+      if (!datasets)
+        problems.push(
+          "Your reply has no ```json block with the sample data (an array of data objects).",
+        );
+      else if (datasets.length < 2)
+        problems.push(
+          "Give 2 to 4 data objects, so the check runs more than one branch.",
+        );
+      break;
+    default: {
+      const never: never = input.data;
+      return never;
+    }
+  }
+  const data = fromAi && answer.data ? { data: answer.data } : {};
+  if (answer.code === undefined || (fromAi && !datasets))
+    return { verified: false, problems, ...data };
+
+  const verified = await verifyComponent({
+    entry: input.entry,
+    load: input.load,
+    component: {
+      entry: input.name,
+      modules: { [input.name]: answer.code },
+    },
+    ...(datasets ? { datasets } : {}),
+    ...(input.react ? { react: input.react } : {}),
+    ...(input.shell ? { shell: input.shell } : {}),
+  });
+  if (!verified.ok)
+    return { verified: false, problems: [verified.error.message], ...data };
+  const { report } = verified.value;
+  problems.push(...reportProblems(report, fromAi));
+  for (const e of (await input.typecheck?.(answer.code)) ?? [])
+    problems.push(
+      `Type error${e.loc ? ` on line ${e.loc.line}` : ""}: ${e.message}`,
+    );
+  if (problems.length === 0 && !report.verified)
+    problems.push("No dataset could be compared.");
+  return {
+    verified: problems.length === 0,
+    problems: problems.slice(0, MAX_PROBLEMS),
+    report,
+    ...data,
+  };
+}
+
+function reportProblems(report: VerifyReport, fromAi: boolean): string[] {
+  return report.results.flatMap((r) => {
+    switch (r.status) {
+      case "equal":
+        return [];
+      case "different":
+        return r.diffs.map((d) => `${r.name}: ${formatDiff(d)}`);
+      case "react-failed":
+        return [`${r.name}: the component threw: ${r.issue.message}`];
+      case "skipped":
+        // Data the person gave or ejs2react made isn't the model's to fix.
+        return fromAi
+          ? [
+              `${r.name}: the EJS template throws with this data (${lastLine(r.issue.message)}). Fix the data: every variable the template reads needs a key.`,
+            ]
+          : [];
+      default: {
+        const never: never = r;
+        return never;
+      }
+    }
+  });
+}
+
+function feedback(problems: readonly string[], lang: string, data: boolean) {
+  return [
+    "ejs2react rendered the EJS template and your component with the same data, and they don't match yet. Old EJS → your React:",
+    "",
+    ...problems.map((p) => `- ${p}`),
+    "",
+    `Reply with the whole corrected component in one \`\`\`${lang} block${data ? ", then the whole data in one ```json block" : ""}.`,
+  ].join("\n");
+}
+
+type Answer = { code?: string; data?: Dataset[] };
+
+const CODE = new Set(["tsx", "jsx", "ts", "js", "typescript", "javascript"]);
+
+/** The component (and the data, if any) in a model's reply. */
+export function parseAnswer(reply: string): Answer {
+  const blocks = [...reply.matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)```/g)].map(
+    (m) => ({ lang: (m[1] ?? "").toLowerCase(), body: (m[2] ?? "").trim() }),
+  );
+  const answer: Answer = {};
+  const code =
+    blocks.find((b) => CODE.has(b.lang))?.body ??
+    blocks.find((b) => b.lang === "")?.body ??
+    (blocks.length === 0 && /export\s+default/.test(reply)
+      ? reply.trim()
+      : undefined);
+  if (code !== undefined) answer.code = code;
+  const json = blocks.find((b) => b.lang === "json");
+  if (json) {
+    try {
+      const data = datasetsFromJson(JSON.parse(json.body));
+      if (data) answer.data = data;
+    } catch {
+      // Not JSON: no data. The feedback asks for it again.
+    }
+  }
+  return answer;
+}
+
+function lastLine(s: string): string {
+  return s.split("\n").filter(Boolean).at(-1) ?? s;
+}
