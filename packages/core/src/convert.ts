@@ -8,7 +8,7 @@ import {
   type GeneratedComponent,
   type ReactVersion,
 } from "./generate/component";
-import type { IncludeTarget } from "./generate/jsx";
+import type { IncludeTarget, RawHtml } from "./generate/jsx";
 import { inferProps } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
 import { unwrapDocument } from "./ir/document";
@@ -58,6 +58,8 @@ export type ConvertInput = {
    * REACT_18 from @ejs2react/react18 for React 18 (ADR-030).
    */
   react?: ReactRuntime;
+  /** Raw HTML output: trust (default), sanitize or todo (ADR-042). */
+  rawHtml?: RawHtml;
 };
 
 export type ConvertedFile = {
@@ -186,6 +188,7 @@ export async function convertTemplate(
       name: componentName(file.path),
       reactVersion,
       props: propsOf(file.path, new Set()),
+      ...(input.rawHtml ? { rawHtml: input.rawHtml } : {}),
       resolveInclude: (p) =>
         targets.get(p) ?? {
           name: componentName(p),

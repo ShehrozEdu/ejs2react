@@ -84,6 +84,13 @@ export function renderReact(
     const require = (spec: string): unknown => {
       if (spec === "react") return runtime.React;
       if (spec === "react/jsx-runtime") return runtime.jsxRuntime;
+      // Sanitizing isn't part of the proof (ADR-042): it only removes what's
+      // dangerous, which the test data doesn't hold, and it needs a DOM
+      if (spec === "dompurify")
+        return {
+          __esModule: true, // so `import DOMPurify from` gets `default`
+          default: { sanitize: (html: unknown) => String(html) },
+        };
       if (spec.startsWith("."))
         return load(
           joinPath(dirname(path), spec.replace(/\.(tsx|jsx|ts|js)$/, "")),
