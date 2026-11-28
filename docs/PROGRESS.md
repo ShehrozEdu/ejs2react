@@ -77,6 +77,8 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Explicit type argument on `reduce`**: `value.reduce<Inferred>(merge, { kind: "unknown" })`. Without it, TypeScript types the accumulator from the start value (`{ kind: string }`), and returning an `Inferred` doesn't fit (`core/src/infer/from-data.ts`)
 - **`NonNullable<T["field"]>`**: the type of an optional field without `undefined`, as a return type (`cli/src/handoff.ts`)
 - **`as const` in a conditional spread**: `...(app ? { shell: "fragment" as const } : {})`, so `"fragment"` isn't widened to `string` (`cli/src/commands/verify.ts`)
+- **`typeof globalThis.fetch` as a parameter type**: inject `fetch` in tests with exactly the real one's signature (`cli/src/ai/client.ts`)
+- **Optional call `f?.()`**: `input.onTry?.(attempt)` runs only if given; `(await input.typecheck?.(code)) ?? []` (`core/src/ai/fix.ts`)
 
 ---
 
@@ -88,6 +90,23 @@ _(running list for interview prep: add each new concept with the file where it f
 - **TS concepts learned:**
 - **Open questions:**
 - **Next task:**
+
+---
+
+### 2026-11-28: AI fixer, built in (`file --ai ollama|openai`)
+
+- **Done:** the third Phase 4 item (ADR-035).
+  - Core: `fixWithAi` asks a model through an `AiProvider` interface and proves each answer with `verifyComponent` (plus an injected type check). It sends the differences back and stops after 3 tries. `parseAnswer` takes the code and JSON blocks out of a reply. There's a new issue code, `AI_FAILED`.
+  - CLI: `ai/client.ts` is one client for ollama and any OpenAI-compatible API. It retries on 429/503 as `Retry-After` says, or backs off. The key comes only from `EJS2REACT_AI_KEY` and is never printed.
+  - `file --ai`: the prompt is the handoff task in chat form (`renderHandoff(fix, "chat")`). Only a proven answer is written; otherwise `ejs2react-fixes.md` is written for a person.
+  - When the model writes the data too, the data must render in the old template and have 2 or more datasets.
+- **Verified by running it:** the built CLI against a local fake server that speaks the OpenAI API. It answered 429 once, then a wrong answer (no `paid`/`due` class), then the right one. The client waited out the 429 and sent the key as a Bearer token. Both row differences went back to the model, and try 2 verified, type-checked and was written. **Not tried against a real model:** there's no ollama or API key on this machine.
+- **Tests:** 309 (+25), `npm run check` green: 10 `fix.test.ts` (fake provider), 10 `client.test.ts` (fake fetch), 5 `ai-fix.test.ts` (`file --ai` end to end).
+- **TS concepts learned:**
+  - `typeof globalThis.fetch` as the type of an injected function;
+  - optional call `input.onTry?.(…)`, and `(await input.typecheck?.(code)) ?? []`.
+- **Open questions:** which model to recommend. That needs a real run with a few local models.
+- **Next task:** `convert --ai`, the same loop per page that isn't verified, followed by `verify --app`'s wiring. Or try `file --ai` with a real ollama model first, if you have one installed.
 
 ---
 
