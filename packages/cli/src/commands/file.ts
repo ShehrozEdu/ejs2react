@@ -384,7 +384,7 @@ export function printVerification(
   io.print("");
   io.print(
     report.verified
-      ? "✔ Verified: the React output matches the EJS output for every dataset that rendered."
+      ? "✔ Verified: the React output matches the original template's output for every dataset that rendered."
       : "✘ Not verified. See the differences above.",
   );
 }
