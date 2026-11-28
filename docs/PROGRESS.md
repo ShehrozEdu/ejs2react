@@ -81,6 +81,8 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Optional call `f?.()`**: `input.onTry?.(attempt)` runs only if given; `(await input.typecheck?.(code)) ?? []` (`core/src/ai/fix.ts`)
 - **Intersection types `A & B`**: `{ out?: string; … } & AiFlags`, one object with the fields of both (`cli/src/program.ts`)
 - **`noUncheckedIndexedAccess` on `split()`**: `version.split(".")[0]` is `string | undefined`; `Number(undefined)` is `NaN`, and `NaN >= 19` is false (`cli/runtime/web/src/ejs2react/runtime.tsx`)
+- **`find` as a safe narrowing**: `AI_FIXERS.find((f) => f === opts.ai)` gives `"off" | "handoff" | … | undefined` from a plain `string`, with no cast (`cli/src/program.ts`)
+- **`Pick<T, K>`**: `Pick<ResolvedConfig, "ai" | "aiModel" | "aiBaseUrl">`, some fields of a type (`cli/src/commands/init.ts`)
 - **Three states in a return type**: `AiProvider | undefined | null`: not asked for, usage error (already printed), or the client (`cli/src/program.ts`)
 
 ---
@@ -93,6 +95,24 @@ _(running list for interview prep: add each new concept with the file where it f
 - **TS concepts learned:**
 - **Open questions:**
 - **Next task:**
+
+---
+
+### 2026-11-28: setup question 8 (AI fixer) in `init` and the config; work moves to the `phase-4` branch
+
+- **Git:** a new branch, `phase-4`. The 72 unpushed commits went to `origin/phase-4` in 4 batches of 18, oldest first, and `main` is untouched. CI only runs on `main` and on pull requests, so the branch hasn't been through CI. Opening a PR from `phase-4` would run it.
+- **Done (ADR-038):**
+  - The config has `ai` (`off` · `handoff` · `ollama` · `openai`), `aiModel` and `aiBaseUrl`.
+  - `init` asks question 8. For a model it also asks the model and the API's URL, and says the key goes in `EJS2REACT_AI_KEY`.
+  - `--ai` takes the same four values and wins over the file.
+  - `file` and `convert` resolve the model client after loading the config. A model setting without a model stops with exit 2 before any work. A key in the config file is refused (strict schema).
+- **Verified by running it:** the built CLI, with only `ejs2react.config.json` (no AI flags), against the local fake OpenAI-compatible server: try 1 wrong, try 2 verified and written, exit 0. `init` is tested with a fake prompter only; the real terminal prompts weren't run here (no interactive terminal).
+- **Tests:** 317 (+5 since 312; one more config default assertion), `npm run check` green. New: `init.test.ts` question 8: openai, ollama, blank model; `ai-fix.test.ts`: config handoff with `--ai off`, missing model, key refused).
+- **TS concepts learned:**
+  - `Pick<ResolvedConfig, "ai" | "aiModel" | "aiBaseUrl">` for a function's partial result;
+  - `AI_FIXERS.find((f) => f === opts.ai)` turns a `string` into the literal union safely: `find` with an inferred type predicate, so no cast.
+- **Open questions:** questions 4–7 and 9 need their features first, and pnpm, yarn and bun aren't installed here to prove question 9.
+- **Next task:** the next Phase 4 item. Either the Handlebars parser (a second template language into the same IR, proven the same way), or question 7 (sanitize `<%- %>` with DOMPurify).
 
 ---
 

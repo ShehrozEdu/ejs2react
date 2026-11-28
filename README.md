@@ -110,11 +110,11 @@ Or `convert --ai ollama|openai --model <name>`: a model fixes each of those page
 ### Settings
 
 ```bash
-node packages/cli/dist/cli.js init path/to/express-app        # asks 3 questions, saves ejs2react.config.ts
+node packages/cli/dist/cli.js init path/to/express-app        # asks 4 questions, saves ejs2react.config.ts
 node packages/cli/dist/cli.js convert path/to/express-app --language javascript   # flags win over the file
 ```
 
-`ejs2react.config.ts` sets `output`, `react`, `language`, `out` and `verify` (validated, so typos are errors). `language: "javascript"` writes `.jsx`: the verified TSX with the types removed. `react: 18` verifies with React 18 itself and gives the app React 18 + react-router 7 (ADR-030). Next.js and React-only output are planned; `init` shows them, but they can't be picked yet.
+`ejs2react.config.ts` sets `output`, `react`, `language`, `out`, `verify` and the AI fixer: `ai` (`"off"`, `"handoff"`, `"ollama"` or `"openai"`), `aiModel`, `aiBaseUrl` (validated, so typos are errors; the API key is never in it, only in `EJS2REACT_AI_KEY`). `language: "javascript"` writes `.jsx`: the verified TSX with the types removed. `react: 18` verifies with React 18 itself and gives the app React 18 + react-router 7 (ADR-030). Next.js and React-only output are planned; `init` shows them, but they can't be picked yet.
 
 ### Playground
 
