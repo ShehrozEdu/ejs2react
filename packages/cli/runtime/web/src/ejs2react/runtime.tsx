@@ -45,7 +45,7 @@ type Page =
       status: number;
     }
   /** Not a page: res.send(html), an error page, plain text. */
-  | { kind: "other"; body: string; status: number }
+  | { kind: "other"; body: string; type: string; status: number }
   | { kind: "error"; message: string };
 
 type Answer = Page | { kind: "redirect"; to: string };
@@ -79,20 +79,34 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
     };
   if (isRecord(json) && typeof json.error === "string")
     return { kind: "error", message: json.error };
-  return { kind: "other", body, status: res.status };
+  return {
+    kind: "other",
+    body,
+    type: res.headers.get("Content-Type") ?? "",
+    status: res.status,
+  };
 }
 
-export function Ejs2ReactApp({ views }: { views: Record<string, ViewEntry> }) {
+type AppProps = {
+  views: Record<string, ViewEntry>;
+  /** app.locals helper functions (src/helpers.ts): JSON can't carry them. */
+  helpers: Record<string, unknown>;
+};
+
+export function Ejs2ReactApp({ views, helpers }: AppProps) {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="*" element={<CurrentPage views={views} />} />
+        <Route
+          path="*"
+          element={<CurrentPage views={views} helpers={helpers} />}
+        />
       </Routes>
     </BrowserRouter>
   );
 }
 
-function CurrentPage({ views }: { views: Record<string, ViewEntry> }) {
+function CurrentPage({ views, helpers }: AppProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [page, setPage] = useState<Page>();
@@ -180,8 +194,7 @@ function CurrentPage({ views }: { views: Record<string, ViewEntry> }) {
   if (!page) return null;
   if (page.kind === "error")
     return <p style={{ color: "crimson", padding: 16 }}>{page.message}</p>;
-  if (page.kind === "other")
-    return <div dangerouslySetInnerHTML={{ __html: page.body }} />;
+  if (page.kind === "other") return <OtherAnswer page={page} />;
   const entry = views[page.view];
   if (!entry)
     return (
@@ -190,7 +203,48 @@ function CurrentPage({ views }: { views: Record<string, ViewEntry> }) {
       </p>
     );
   const Component = entry.component;
-  return <Component {...reviveFields(page.data, entry.props)} />;
+  // like Express: app.locals (here: its helpers) < the route's data.
+  // key: every navigation (and every form answer) mounts the page afresh,
+  // like a page load did, so inputs show the server's defaultValue again.
+  return (
+    <Component
+      key={location.key}
+      {...helpers}
+      {...reviveFields(page.data, entry.props)}
+    />
+  );
+}
+
+/**
+ * A route that didn't render a template (res.send, Express's own 404 page):
+ * shown the way the browser showed it before. HTML keeps its title and
+ * styles; anything else is text, in a <pre> like the browser's text view.
+ * The wrapper has `display: contents` (no box of its own) and a marker
+ * attribute that ejs2react's checks ignore.
+ */
+function OtherAnswer({ page }: { page: Extract<Page, { kind: "other" }> }) {
+  if (!page.type.includes("html"))
+    return (
+      <pre style={{ wordWrap: "break-word", whiteSpace: "pre-wrap" }}>
+        {page.body}
+      </pre>
+    );
+  const doc = new DOMParser().parseFromString(page.body, "text/html");
+  const styles = [
+    ...doc.head.querySelectorAll('style, link[rel="stylesheet"]'),
+  ].map((e) => e.outerHTML);
+  return (
+    <>
+      {doc.title ? <title>{doc.title}</title> : null}
+      <div
+        data-ejs2react-raw=""
+        style={{ display: "contents" }}
+        dangerouslySetInnerHTML={{
+          __html: styles.join("") + doc.body.innerHTML,
+        }}
+      />
+    </>
+  );
 }
 
 /** Same-origin redirects stay in the app; others leave it. */

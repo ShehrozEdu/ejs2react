@@ -271,15 +271,27 @@ export async function checkPages(
       open(),
       open(),
     ]);
-    const errors: string[] = [];
-    newPage.on("pageerror", (e) => errors.push(e.message));
+    // Errors each side logs. React reports a crashed render with
+    // console.error, not as an uncaught error, so both are collected; the
+    // new side's errors that the old side doesn't have are problems.
+    const oldErrors: string[] = [];
+    const newErrors: string[] = [];
+    const listen = (page: Page, into: string[]) => {
+      page.on("pageerror", (e) => into.push(e.message));
+      page.on("console", (m) => {
+        if (m.type() === "error") into.push(m.text());
+      });
+    };
+    listen(oldPage, oldErrors);
+    listen(newPage, newErrors);
 
     const queue = [...new Set(o.paths)].slice(0, o.maxPages);
     const seen = new Set(queue);
     const checks: PageCheck[] = [];
     for (let i = 0; i < queue.length; i++) {
       const path = queue[i] ?? "/";
-      errors.length = 0;
+      oldErrors.length = 0;
+      newErrors.length = 0;
       let check: PageCheck;
       try {
         const before = await snapshot(oldPage, o.original + path, "body");
@@ -292,9 +304,16 @@ export async function checkPages(
           }
         }
         const after = await snapshot(newPage, o.react + path, "#root");
-        const problems = compareSnapshots(before.page, after.page);
-        for (const message of errors)
-          problems.push({ kind: "error", message: `page error: ${message}` });
+        const known = new Set(oldErrors);
+        const problems: CheckProblem[] = [
+          ...[...new Set(newErrors)]
+            .filter((m) => !known.has(m))
+            .map((m): CheckProblem => ({
+              kind: "error",
+              message: `browser error: ${firstLines(m, 3, 300)}`,
+            })),
+          ...compareSnapshots(before.page, after.page),
+        ];
         const pixels = await pixelDiff(
           diffPage,
           before.screenshot,
@@ -334,6 +353,11 @@ export async function checkPages(
   }
 }
 
+function firstLines(text: string, lines: number, chars: number): string {
+  const short = text.split("\n").slice(0, lines).join(" | ");
+  return short.length > chars ? `${short.slice(0, chars)}…` : short;
+}
+
 /** Same-origin page links as "/path?query"; files and other sites: undefined. */
 export function pagePath(href: string, base: string): string | undefined {
   let url: URL;
@@ -348,8 +372,16 @@ export function pagePath(href: string, base: string): string | undefined {
 }
 
 // Runs in the page. `selector` picks the content root.
+// What's shown, not how it was set: React sets `selected`/`checked` as DOM
+// properties, EJS as attributes. Copy the live state into the attributes
+// (on both sides) before reading the HTML; nothing visible changes.
 const SNAPSHOT_JS = `(selector) => {
   const root = document.querySelector(selector);
+  if (root) {
+    for (const o of root.querySelectorAll("option")) o.toggleAttribute("selected", o.selected);
+    for (const i of root.querySelectorAll("input[type=checkbox], input[type=radio]"))
+      i.toggleAttribute("checked", i.checked);
+  }
   const stylesheets = [...document.styleSheets].map((s) => {
     if (s.href) { const u = new URL(s.href); return u.pathname + u.search; }
     const text = (s.ownerNode && s.ownerNode.textContent) || "";

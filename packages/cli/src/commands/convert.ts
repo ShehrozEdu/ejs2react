@@ -165,7 +165,7 @@ export async function runConvert(
         if (r.status === "react-failed")
           io.print(`      ${r.name}: ${r.issue.message}`);
       }
-      const helpers = helperProps(p.result.props);
+      const helpers = helperProps(p.result.props, scan.helpers);
       if (helpers.length)
         io.print(
           `      ! helper functions to import by hand: ${helpers.join(", ")}`,
