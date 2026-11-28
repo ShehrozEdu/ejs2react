@@ -27,6 +27,11 @@ export type VerifyComponentInput = {
   datasets?: readonly Dataset[];
   /** The React to render with (default: React 19). */
   react?: ReactRuntime;
+  /**
+   * "fragment": the component is a page inside an app, which renders what's
+   * in <body> (the app owns <html>/<head>/<body> and their attributes).
+   */
+  shell?: "document" | "fragment";
 };
 
 export type ComponentCheck = {
@@ -58,6 +63,7 @@ export async function verifyComponent(
     ejs: { entry, files: files.value },
     react: input.component,
     datasets,
+    normalize: { ignoreShellAttributes: input.shell === "fragment" },
     ...(input.react ? { runtime: input.react } : {}),
   });
   return ok({
