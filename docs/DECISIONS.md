@@ -247,3 +247,19 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** npm aliases `react-18`/`react-dom-18` (ADR-008's plan: react-dom-18's peer `react` resolves to the root's React 19, so it breaks); a second emitter with `useEffect` titles in every page (changes the verified code for a runtime concern).
 - **Why:** the proof uses the React version the app will run, with one code path for the components.
 - **Cost:** the CLI bundle grows by ~700 KB (React 18's development and production builds).
+
+## ADR-031: Inline event handlers are put back with a ref
+
+- **Date:** 2026-11-28
+- **Decision:** `onclick="…"` and the other `on*` attributes become one `ref={inlineHandlers({ onclick: "…" })}` per element. The small helper sets them as real attributes when the element mounts (and removes a conditional one that's gone), so the browser compiles and runs them exactly like the old page: `this` is the element, `this.form.submit()` works, `event` is there. Values with `<%= %>` become template literals. `INLINE_EVENT_HANDLER` stays as a warning that suggests a React prop.
+- **Alternatives:** drop them with a warning (before: a real app lost ticking and editing todos); rewrite them as React props (`onChange={() => …}`): React's `onChange` fires on every keystroke, not on change; `this` would have to be rewritten; code in a string would need `new Function`.
+- **Why:** the same behavior with no rewriting, and nothing changes for `verify` (server rendering doesn't run refs).
+- **Cost:** string code in attributes, like before: a strict Content-Security-Policy without `'unsafe-inline'` blocks it in the new app as it did in the old one.
+
+## ADR-032: The browser check skips what changes by itself, and visits pages in-app too
+
+- **Date:** 2026-11-28
+- **Decision:** each old page is loaded twice. An attribute or text that differs between the two loads (a CSRF token, a nonce, the time) isn't compared, and the screenshot may differ by as many pixels as the old page differs from itself. `autofocus` isn't compared; the element that has focus is (React calls `.focus()` and never writes the attribute). In a separate tab, the new app goes from page to page through its own link handling (a link outside `#root` is clicked), and each page reached that way must match its page load.
+- **Alternatives:** a list of known token names (`_csrf`, `authenticity_token`…), which always misses one; a mode that renders the new app with the old app's session (the apps must not share state); only full page loads (missed a real bug: inputs re-used across pages).
+- **Why:** nothing to configure, and it works for any value the app makes per request.
+- **Cost:** one more load per old page, and one more per new page (the in-app tab).

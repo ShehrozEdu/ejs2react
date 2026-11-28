@@ -275,7 +275,7 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] 3.10 Playwright route comparison (DOM + screenshot): old and new app side by side, GET routes + links crawled (ADR-027)
 - [x] 3.11 `MIGRATION_REPORT.html` (routes, pages with per-dataset results, server changes, scanner notes)
 - [x] 3.12 Zip (own small writer instead of archiver, ADR-026; excludes `.env`, `.git`, `node_modules`)
-- **Gate:** one real open-source Express + EJS app migrates and runs, and its report shows which routes passed.
+- **Gate:** one real open-source Express + EJS app migrates and runs, and its report shows which routes passed. ✅ Passed 2026-11-28: passport/todos-express-password (Unlicense, `fixtures/apps/todos`): 5/5 pages the same in Chrome, and the signed-in flow (18 steps) the same in both apps.
 
 ### Phase 4: later
 
