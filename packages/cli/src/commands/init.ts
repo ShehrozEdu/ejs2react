@@ -1,6 +1,6 @@
-// 3.8: `ejs2react init [dir]`: scan the app, ask setup questions 1–3 with
-// the recommended answer preselected, and save ejs2react.config.ts. (The
-// later questions are planned, not built: PLAN.md §1.)
+// 3.8: `ejs2react init [dir]`: scan the app, ask setup questions 1–3 and 8
+// with the recommended answer preselected, and save ejs2react.config.ts.
+// (Questions 4–7 and 9 are planned, not built: PLAN.md §1.)
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -30,6 +30,14 @@ export type Prompter = {
     options: Choice<T>[];
     initialValue: T;
   }) => Promise<T | undefined>;
+  /** A typed answer; `validate` returns a message for a bad one. */
+  text: (q: {
+    message: string;
+    placeholder?: string;
+    initialValue?: string;
+    validate?: (value: string) => string | undefined;
+  }) => Promise<string | undefined>;
+  note: (message: string) => void;
   outro: (message: string) => void;
 };
 
@@ -75,6 +83,7 @@ export async function runInit(
     language: "typescript",
     out: "ejs2react-app",
     verify: true,
+    ai: "off",
   };
   if (!options.yes) {
     prompter.intro(`ejs2react init: ${found}`);
@@ -121,14 +130,24 @@ export async function runInit(
     });
     if (language === undefined) return cancelled(io);
     Object.assign(answers, { output, react, language });
+
+    // Questions 4–7 are planned (PLAN.md §1); 8 is built (ADR-038).
+    const ai = await askAi(prompter);
+    if (ai === undefined) return cancelled(io);
+    Object.assign(answers, ai);
   }
 
-  // 3. Save the three answers, even when they're the defaults, so the file
-  // shows what was chosen.
+  // 3. Save the answers, even when they're the defaults, so the file shows
+  // what was chosen. Never a key: that stays in EJS2REACT_AI_KEY.
   const config: Ejs2ReactConfig = {
     output: answers.output,
     react: answers.react,
     language: answers.language,
+    ai: answers.ai,
+    ...(answers.aiModel !== undefined ? { aiModel: answers.aiModel } : {}),
+    ...(answers.aiBaseUrl !== undefined
+      ? { aiBaseUrl: answers.aiBaseUrl }
+      : {}),
   };
   const target = join(root, "ejs2react.config.ts");
   writeFileSync(target, renderConfigFile(config));
@@ -136,6 +155,60 @@ export async function runInit(
   if (options.yes) io.print(`✔ ${message}`);
   else prompter.outro(message);
   return 0;
+}
+
+type AiAnswers = Pick<ResolvedConfig, "ai" | "aiModel" | "aiBaseUrl">;
+
+/** Question 8, and the model (and API) when a model is picked. */
+async function askAi(prompter: Prompter): Promise<AiAnswers | undefined> {
+  const ai = await prompter.select<ResolvedConfig["ai"]>({
+    message:
+      "8. Pages ejs2react can't convert or prove: what should happen to them?",
+    initialValue: "off",
+    options: [
+      {
+        value: "off",
+        label: "Nothing: list them in the report",
+        hint: "recommended to start",
+      },
+      {
+        value: "handoff",
+        label: "Write a task for my own AI tool",
+        hint: "ejs2react-fixes.md; `verify` proves its answer",
+      },
+      {
+        value: "ollama",
+        label: "Ask a local model (ollama)",
+        hint: "nothing leaves your machine",
+      },
+      {
+        value: "openai",
+        label: "Ask an OpenAI-compatible API",
+        hint: "OpenAI, Groq, OpenRouter…; key in EJS2REACT_AI_KEY",
+      },
+    ],
+  });
+  if (ai === undefined) return undefined;
+  if (ai === "off" || ai === "handoff") return { ai };
+
+  const aiModel = await prompter.text({
+    message: "Which model?",
+    placeholder: ai === "ollama" ? "one from `ollama list`" : "its model id",
+    validate: (v) => (v.trim() ? undefined : "A model name is needed."),
+  });
+  if (aiModel === undefined) return undefined;
+  if (ai === "ollama") return { ai, aiModel: aiModel.trim() };
+
+  const aiBaseUrl = await prompter.text({
+    message: "The API's base URL?",
+    initialValue: "https://api.openai.com/v1",
+    validate: (v) => (URL.canParse(v.trim()) ? undefined : "That isn't a URL."),
+  });
+  if (aiBaseUrl === undefined) return undefined;
+  prompter.note(
+    "Put the API key in the EJS2REACT_AI_KEY environment variable. It's never saved in the config file.",
+  );
+  return { ai, aiModel: aiModel.trim(), aiBaseUrl: aiBaseUrl.trim() };
 }
 
 function cancelled(io: Io): number {

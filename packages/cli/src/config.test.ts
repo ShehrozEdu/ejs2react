@@ -23,6 +23,7 @@ describe("loadConfig", () => {
           language: "typescript",
           out: "ejs2react-app",
           verify: true,
+          ai: "off",
         },
       },
     });

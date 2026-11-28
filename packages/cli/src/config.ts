@@ -11,6 +11,7 @@ import { z } from "zod";
 /** What can be built today; the others are planned (PLAN.md §1). */
 export const OUTPUTS = ["react-express", "nextjs", "react"] as const;
 export const BUILT_OUTPUTS: ReadonlySet<Output> = new Set(["react-express"]);
+export const AI_FIXERS = ["off", "handoff", "ollama", "openai"] as const;
 
 export const ConfigSchema = z
   .object({
@@ -26,6 +27,15 @@ export const ConfigSchema = z
     out: z.string().min(1).default("ejs2react-app"),
     /** Render and compare old vs new while converting. */
     verify: z.boolean().default(true),
+    /**
+     * Question 8: pages ejs2react can't convert or prove. "handoff": a task
+     * for your own AI tool; "ollama"/"openai": ask that model (ADR-035).
+     */
+    ai: z.enum(AI_FIXERS).default("off"),
+    /** The model for "ollama"/"openai". */
+    aiModel: z.string().min(1).optional(),
+    /** An OpenAI-compatible API's URL (Groq, OpenRouter…). */
+    aiBaseUrl: z.url().optional(),
   })
   .strict();
 
