@@ -12,7 +12,7 @@ Tools that turn HTML into JSX only fix syntax. They don't understand EJS logic (
 
 ejs2react converts each EJS template into a typed React component. Then it **verifies** the result: it renders the old template (with the real EJS engine) and the new component (with `react-dom/server`) using the same data, normalizes both HTML outputs, and diffs the DOM trees.
 
-_AI rewrites it, the tool proves it._ ejs2react converts with rules. What it can't convert becomes a task for your own AI tool (`--handoff`), and `verify` proves the answer.
+_AI rewrites it, the tool proves it._ ejs2react converts with rules. What it can't convert goes to a model (`--ai`) or becomes a task for your own AI tool (`--handoff`), and either way the answer is proven before it counts.
 
 ## Usage
 
@@ -38,13 +38,14 @@ Verification (generated test data):
 ✔ Verified: the React output matches the EJS output for every dataset that rendered.
 ```
 
-| Option              | Meaning                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------- |
-| `-d, --data <json>` | Your own sample data: a JSON object, or an array of objects. Default: generated data. |
-| `-o, --out <dir>`   | Where to write the `.tsx` files (default `ejs2react-out`).                            |
-| `--no-verify`       | Only convert.                                                                         |
-| `--no-typecheck`    | Skip type-checking the output.                                                        |
-| `--handoff`         | If it can't convert or verify: write `ejs2react-fixes.md` for your own AI tool.       |
+| Option              | Meaning                                                                                |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| `-d, --data <json>` | Your own sample data: a JSON object, or an array of objects. Default: generated data.  |
+| `-o, --out <dir>`   | Where to write the `.tsx` files (default `ejs2react-out`).                             |
+| `--no-verify`       | Only convert.                                                                          |
+| `--no-typecheck`    | Skip type-checking the output.                                                         |
+| `--handoff`         | If it can't convert or verify: write `ejs2react-fixes.md` for your own AI tool.        |
+| `--ai <provider>`   | If it can't convert or verify: ask `ollama` or an `openai`-compatible API (see below). |
 
 Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
 
@@ -71,6 +72,15 @@ Verification (your data):
       table > tbody > tr[2]: attribute class "due" became "paid"
   ✔ data[1]: same DOM
 ```
+
+Or let ejs2react ask a model itself, with ollama or any OpenAI-compatible API (OpenAI, Groq, OpenRouter…):
+
+```bash
+node packages/cli/dist/cli.js file views/orders.ejs --ai ollama --model qwen2.5-coder
+EJS2REACT_AI_KEY=… node packages/cli/dist/cli.js file views/orders.ejs --ai openai --base-url https://api.groq.com/openai/v1 --model llama-3.3-70b-versatile
+```
+
+Each answer is rendered, compared and type-checked, and the differences go back to the model, at most 3 tries. Only a proven answer is written; otherwise you get `ejs2react-fixes.md`. The key is read only from `EJS2REACT_AI_KEY`. What's sent: the template, its partials, ejs2react's own code and the test data (your `--data`, if you gave it) (ADR-035).
 
 `verify` works for any component, AI-written or not. It generates the test data when ejs2react can read the template; otherwise it needs `--data` (the task asks the AI tool to write it). Nothing is sent anywhere: the AI tool is yours (ADR-033).
 
