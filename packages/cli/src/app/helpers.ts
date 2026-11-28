@@ -2,7 +2,10 @@
 // them, but a function can't travel as JSON, so a converted page would crash.
 // Helpers that only use what a browser also has are copied, as they are, into
 // the React app; the others are listed in the report with the names they need.
+// A helper that is a whole npm package (`app.locals.pluralize =
+// require("pluralize")`) is imported in the React app from the same package.
 
+import { builtinModules } from "node:module";
 import { childNodes, walkJs, type AnyNode, type ParsedFile } from "./js";
 
 export type AppHelper = {
@@ -13,7 +16,39 @@ export type AppHelper = {
   line: number;
   /** Names it uses that the browser wouldn't have. Empty: it can move. */
   serverNames: string[];
+  /** Set when the helper is an npm package's export: the import specifier. */
+  package?: string;
 };
+
+/** "lodash/fp" → "lodash", "@scope/x/y" → "@scope/x". */
+export function packageName(specifier: string): string {
+  const parts = specifier.split("/");
+  return (
+    specifier.startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1)
+  ).join("/");
+}
+
+/** A specifier npm installs (not "./file", not a Node module like "fs"). */
+function isNpmPackage(specifier: string): boolean {
+  if (specifier.startsWith(".") || specifier.startsWith("/")) return false;
+  if (specifier.startsWith("node:")) return false;
+  return !builtinModules.includes(packageName(specifier));
+}
+
+/** `require("x")` → "x". */
+function requiredSpecifier(n: AnyNode): string | undefined {
+  if (
+    n.type !== "CallExpression" ||
+    n.callee.type !== "Identifier" ||
+    n.callee.name !== "require" ||
+    n.arguments.length !== 1
+  )
+    return undefined;
+  const [arg] = n.arguments;
+  return arg?.type === "Literal" && typeof arg.value === "string"
+    ? arg.value
+    : undefined;
+}
 
 /** Globals that exist in every browser and mean the same there. */
 const BROWSER_GLOBALS = new Set([
@@ -69,17 +104,26 @@ const isFunction = (n: AnyNode): n is FunctionNode =>
 
 /**
  * `app.locals.name = function…`, `= (x) => …`, or `= name` where `name` is a
- * function declared at the top of the same file. `appName` is the variable
- * the app is in (`app`).
+ * function declared at the top of the same file. Also `= require("pkg")`, or
+ * `= name` where `name` is `require("pkg")` / `import name from "pkg"` at the
+ * top. `appName` is the variable the app is in (`app`).
  */
 export function findHelpers(file: ParsedFile, appName: string): AppHelper[] {
   const topLevel = new Map<string, FunctionNode>();
+  const packages = new Map<string, string>(); // local name → specifier
   for (const s of file.program.body) {
     if (s.type === "FunctionDeclaration") topLevel.set(s.id.name, s);
     if (s.type === "VariableDeclaration")
-      for (const d of s.declarations)
-        if (d.id.type === "Identifier" && d.init && isFunction(d.init))
-          topLevel.set(d.id.name, d.init);
+      for (const d of s.declarations) {
+        if (d.id.type !== "Identifier" || !d.init) continue;
+        if (isFunction(d.init)) topLevel.set(d.id.name, d.init);
+        const specifier = requiredSpecifier(d.init);
+        if (specifier !== undefined) packages.set(d.id.name, specifier);
+      }
+    if (s.type === "ImportDeclaration" && typeof s.source.value === "string")
+      for (const spec of s.specifiers)
+        if (spec.type === "ImportDefaultSpecifier")
+          packages.set(spec.local.name, s.source.value);
   }
 
   const helpers: AppHelper[] = [];
@@ -87,6 +131,21 @@ export function findHelpers(file: ParsedFile, appName: string): AppHelper[] {
     if (n.type !== "AssignmentExpression" || n.operator !== "=") return;
     const name = localsKey(n.left, appName);
     if (name === undefined) return;
+    const specifier =
+      requiredSpecifier(n.right) ??
+      (n.right.type === "Identifier" ? packages.get(n.right.name) : undefined);
+    if (specifier !== undefined) {
+      if (isNpmPackage(specifier))
+        helpers.push({
+          name,
+          source: file.source.slice(n.right.start, n.right.end),
+          file: file.path,
+          line: n.loc?.start.line ?? 0,
+          serverNames: [],
+          package: specifier,
+        });
+      return;
+    }
     const fn = isFunction(n.right)
       ? n.right
       : n.right.type === "Identifier"
@@ -219,15 +278,22 @@ export function freeNames(fn: AnyNode): string[] {
  */
 export function renderHelpersModule(helpers: readonly AppHelper[]): string {
   const movable = helpers.filter((h) => h.serverNames.length === 0);
-  const entries = movable.map(
-    (h) =>
-      `  // ${h.file}:${h.line}\n  ${JSON.stringify(h.name)}: ${h.source.replaceAll("\n", "\n  ")},`,
-  );
+  const imports: string[] = [];
+  const entries = movable.map((h) => {
+    let value = h.source.replaceAll("\n", "\n  ");
+    if (h.package !== undefined) {
+      // a default import is what `require()` gives for a CommonJS package
+      value = `helper${imports.length}`;
+      imports.push(`import ${value} from ${JSON.stringify(h.package)};`);
+    }
+    return `  // ${h.file}:${h.line}\n  ${JSON.stringify(h.name)}: ${value},`;
+  });
   return `// @ts-nocheck
 // These functions are copied unchanged from the server's JavaScript
 // (app.locals), so they have no types. They only use what a browser also
-// has; ejs2react checked that before copying them.
-
+// has; ejs2react checked that before copying them. Helpers that were npm
+// packages on the server are imported from the same packages.
+${imports.length ? `\n${imports.join("\n")}\n` : ""}
 /** app.locals helpers, passed to every page like Express passed them. */
 export const HELPERS: Record<string, unknown> = {
 ${entries.join("\n")}
