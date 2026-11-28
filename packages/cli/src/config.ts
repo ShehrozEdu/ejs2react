@@ -37,6 +37,12 @@ export const ConfigSchema = z
     /** Question 6: jQuery plugins. "keep": listed for a person; "replace" is planned. */
     jqueryPlugins: z.enum(["keep", "replace"]).default("keep"),
     /**
+     * Question 7: raw output (`<%- x %>`, `{{{x}}}`). "trust" as is (the
+     * default, as before), "sanitize" with DOMPurify, "todo" as is with a
+     * TODO in the code (ADR-042).
+     */
+    rawHtml: z.enum(["trust", "sanitize", "todo"]).default("trust"),
+    /**
      * Question 8: pages ejs2react can't convert or prove. "handoff": a task
      * for your own AI tool; "ollama"/"openai": ask that model (ADR-035).
      */

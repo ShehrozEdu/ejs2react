@@ -37,6 +37,8 @@ export const VERSIONS = {
   concurrently: "^10.0.7",
   express: "^5.3.0",
   ejs: "^7.0.2",
+  // pages that sanitize raw HTML (rawHtml: "sanitize", ADR-042)
+  dompurify: "^3.5.0",
 } as const;
 
 /**
@@ -205,6 +207,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       },
       dependencies: sortKeys({
         ...versions(["react", "react-dom", "react-router"], input.react),
+        ...(sanitizes(input.pages, scan) ? versions(["dompurify"]) : {}),
         // helpers imported from npm packages: the version the server uses
         ...Object.fromEntries(
           scan.helpers.flatMap((h) => {
@@ -488,6 +491,15 @@ function pageOutput(
       return never;
     }
   }
+}
+
+/** Some page's code imports DOMPurify (rawHtml: "sanitize"). */
+function sanitizes(pages: readonly PageResult[], scan: AppScan): boolean {
+  return pages.some((p) =>
+    (pageOutput(p, scan)?.files ?? []).some((f) =>
+      f.code.includes('from "dompurify"'),
+    ),
+  );
 }
 
 function escapeAttr(s: string): string {

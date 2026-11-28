@@ -136,6 +136,7 @@ export async function runFile(
     entry,
     load,
     verify: config.verify,
+    rawHtml: config.rawHtml,
     ...(config.react === 18 ? { react: REACT_18 } : {}),
     ...(datasets ? { datasets } : {}),
   });

@@ -39,9 +39,20 @@ export function typecheckCode(
   }
 }
 
+/** A file inside a package installed with the CLI, or undefined. */
+function findPackageFile(name: string, file: string): string | undefined {
+  const require = createRequire(import.meta.url);
+  for (const dir of require.resolve.paths(name) ?? []) {
+    const path = join(dir, name, file);
+    if (existsSync(path)) return path;
+  }
+  return undefined;
+}
+
 /** Type-check .tsx files already written to disk. Returns one issue per error. */
 export function typecheckFiles(paths: readonly string[]): Issue[] {
   const reactTypes = findReactTypes();
+  const purifyTypes = findPackageFile("dompurify", "dist/purify.es.d.mts");
   if (!reactTypes) {
     return [
       {
@@ -64,6 +75,8 @@ export function typecheckFiles(paths: readonly string[]): Issue[] {
     paths: {
       react: [join(reactTypes, "index.d.ts")],
       "react/jsx-runtime": [join(reactTypes, "jsx-runtime.d.ts")],
+      // pages that sanitize raw HTML import it (ADR-042)
+      ...(purifyTypes ? { dompurify: [purifyTypes] } : {}),
     },
   };
   const program = ts.createProgram(paths, options);

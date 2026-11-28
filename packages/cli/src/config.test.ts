@@ -26,6 +26,7 @@ describe("loadConfig", () => {
           styling: "keep",
           bootstrapJs: "keep",
           jqueryPlugins: "keep",
+          rawHtml: "trust",
           ai: "off",
         },
       },

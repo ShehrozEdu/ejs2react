@@ -7,6 +7,7 @@ import {
   convertTemplate,
   type ConvertResult,
   type Dataset,
+  type RawHtml,
   type ReactRuntime,
   type Issue,
   type Shape,
@@ -71,7 +72,7 @@ export function viewsRootOf(
 export async function convertViews(
   templates: ReadonlyMap<string, string>,
   scan: AppScan,
-  options: { verify: boolean; react?: ReactRuntime },
+  options: { verify: boolean; react?: ReactRuntime; rawHtml?: RawHtml },
 ): Promise<ConvertedViews> {
   const results: PageResult[] = [];
   for (const template of findTemplates(templates.keys(), scan)) {
@@ -83,6 +84,7 @@ export async function convertViews(
       shell: "fragment",
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),
+      ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),
     });
     results.push(
       r.ok
