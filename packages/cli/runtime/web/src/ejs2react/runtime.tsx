@@ -334,6 +334,7 @@ function OtherAnswer({ page }: { page: Extract<Page, { kind: "other" }> }) {
       {doc.title ? <title>{doc.title}</title> : null}
       <div
         data-ejs2react-raw=""
+        data-ejs2react-served=""
         style={{ display: "contents" }}
         dangerouslySetInnerHTML={{
           __html: styles.join("") + doc.body.innerHTML,

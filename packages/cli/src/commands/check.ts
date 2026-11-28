@@ -9,6 +9,7 @@ import {
   checkPages,
   formatProblem,
   launchBrowser,
+  startNext,
   startServer,
   type PageCheck,
   type RunningServer,
@@ -56,7 +57,12 @@ export async function runCheck(
     );
     if (results.some((r) => !r.ok)) return 1;
   }
-  if (!existsSync(join(root, "apps/web/dist/index.html"))) {
+  const next = config.web?.kind === "next";
+  if (
+    !existsSync(
+      join(root, next ? "apps/web/.next/BUILD_ID" : "apps/web/dist/index.html"),
+    )
+  ) {
     io.print(
       "✘ apps/web isn't built yet. Run check without --no-build, or npm run build.",
     );
@@ -80,16 +86,31 @@ export async function runCheck(
       ),
     );
     for (const s of started) if (s.ok) servers.push(s.value);
-    const [original, react] = started;
-    if (!original?.ok || !react?.ok) {
+    const [original, server] = started;
+    if (!original?.ok || !server?.ok) {
       for (const s of started) if (!s.ok) io.print(`✘ ${s.error}`);
       return 1;
+    }
+    // Next.js (ADR-045): the pages come from `next start`, which asks the
+    // new Express server for their data
+    let react = server;
+    if (next) {
+      const front = await startNext({
+        cwd: join(root, "apps/web"),
+        api: server.value.url,
+      });
+      if (!front.ok) {
+        io.print(`✘ ${front.error}`);
+        return 1;
+      }
+      servers.push(front.value);
+      react = front;
     }
 
     // 3. Visit and compare
     io.print("");
     io.print(
-      `Comparing pages in ${browserName} ${browser.version()} (old app: original, new app: React build):`,
+      `Comparing pages in ${browserName} ${browser.version()} (old app: original, new app: ${next ? "Next.js" : "React build"}):`,
     );
     const checks = await checkPages(
       browser,
@@ -137,6 +158,16 @@ function readConfig(file: string): CheckConfig | undefined {
     if (typeof raw !== "object" || raw === null) return undefined;
     if (!("server" in raw) || !("paths" in raw)) return undefined;
     const { server, paths } = raw;
+    const web =
+      "web" in raw &&
+      typeof raw.web === "object" &&
+      raw.web !== null &&
+      "kind" in raw.web &&
+      raw.web.kind === "next" &&
+      "port" in raw.web &&
+      typeof raw.web.port === "number"
+        ? { kind: "next" as const, port: raw.web.port }
+        : undefined;
     const pm =
       "packageManager" in raw
         ? PACKAGE_MANAGERS.find((m) => m === raw.packageManager)
@@ -155,6 +186,7 @@ function readConfig(file: string): CheckConfig | undefined {
         server: { dir: server.dir, entry: server.entry },
         paths,
         ...(pm ? { packageManager: pm } : {}),
+        ...(web ? { web } : {}),
       };
     return undefined;
   } catch {

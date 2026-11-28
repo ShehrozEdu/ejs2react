@@ -11,7 +11,10 @@ import { PACKAGE_MANAGERS } from "./app/package-manager";
 
 /** What can be built today; the others are planned (PLAN.md §1). */
 export const OUTPUTS = ["react-express", "nextjs", "react"] as const;
-export const BUILT_OUTPUTS: ReadonlySet<Output> = new Set(["react-express"]);
+export const BUILT_OUTPUTS: ReadonlySet<Output> = new Set([
+  "react-express",
+  "nextjs", // ADR-045
+]);
 export const AI_FIXERS = ["off", "handoff", "ollama", "openai"] as const;
 
 export const ConfigSchema = z

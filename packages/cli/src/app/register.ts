@@ -42,8 +42,12 @@ export function viewName(module: string, used: ReadonlySet<string>): string {
   return name;
 }
 
-export const viewImport = (name: string, module: string): string =>
-  `import ${name} from "./pages/${module}";`;
+/** `folder`: "pages" (Vite) or "views" (Next.js, ADR-045). */
+export const viewImport = (
+  name: string,
+  module: string,
+  folder = "pages",
+): string => `import ${name} from "./${folder}/${module}";`;
 
 export const viewEntry = (template: string, name: string, props: Shape) =>
   `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props)},\n  },`;
@@ -67,7 +71,12 @@ export function addView(
   if (start < 0 || end < start) return undefined;
   const lines = [
     source.slice(0, start).trimEnd(),
-    viewImport(name, view.module),
+    // the folder the file already imports pages from (Next.js: views, ADR-045)
+    viewImport(
+      name,
+      view.module,
+      /from "\.\/views\//.test(source) ? "views" : "pages",
+    ),
     "",
     source.slice(start, end).trimEnd(),
     viewEntry(view.template, name, view.props),
