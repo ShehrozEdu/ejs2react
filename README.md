@@ -144,6 +144,7 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`), and so does `<%= a && b %>` when `a` is false. The verifier catches it when the data contains them.
 - Inline `onclick="…"` handlers are kept as strings and put back on the element by a ref, with a warning that suggests a React prop (ADR-031). Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
 - Templates ejs2react can't convert (a `while` around HTML, say) aren't guessed: `--handoff` writes the task for your AI tool, and `verify` proves its answer. When the AI's test data comes from the AI too, read it: the proof only covers the branches that data runs. In app mode that data also decides which fields the server sends the page; `verify --app` warns about a field that never has a value (it's sent whole).
+- A template without `<!DOCTYPE html>` is drawn in quirks mode, and the React app can't be: margins and sizes can differ. `check` says when that's the reason; adding the doctype to the template fixes it.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
 - App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) aren't moved, and the report lists them.
 

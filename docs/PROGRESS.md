@@ -80,6 +80,7 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`typeof globalThis.fetch` as a parameter type**: inject `fetch` in tests with exactly the real one's signature (`cli/src/ai/client.ts`)
 - **Optional call `f?.()`**: `input.onTry?.(attempt)` runs only if given; `(await input.typecheck?.(code)) ?? []` (`core/src/ai/fix.ts`)
 - **Intersection types `A & B`**: `{ out?: string; … } & AiFlags`, one object with the fields of both (`cli/src/program.ts`)
+- **`noUncheckedIndexedAccess` on `split()`**: `version.split(".")[0]` is `string | undefined`; `Number(undefined)` is `NaN`, and `NaN >= 19` is false (`cli/runtime/web/src/ejs2react/runtime.tsx`)
 - **Three states in a return type**: `AiProvider | undefined | null`: not asked for, usage error (already printed), or the client (`cli/src/program.ts`)
 
 ---
@@ -92,6 +93,20 @@ _(running list for interview prep: add each new concept with the file where it f
 - **TS concepts learned:**
 - **Open questions:**
 - **Next task:**
+
+---
+
+### 2026-11-28: pages without a `<title>`, and quirks mode in `check`
+
+- **Done:** the bug found in the `convert --ai` session (ADR-037).
+  - `index.html` no longer has a `<title>`. On React 18, the runtime copies the page's `<title>` into the document, or clears it. On React 19 it leaves titles to React, which adds and removes them itself.
+  - `check` now says when a screenshot differs because the old page has no doctype (quirks mode). The page still counts as different.
+- **Verified by running it:** the shop app's `/done` had `title "shop", was ""` before the change. After it, the title matched on React 19 and 18. The page still differed by 254 pixels: the screenshots showed the text 8px lower, and the old page was in quirks mode. With `<!DOCTYPE html>` added to the old template, `check` said all 3 pages look the same. Regression in Chrome: route-separation 19/18 (7+7), blog 19/18 (10+10), todos 19 (5): all the same.
+- **Not done:** removing the earlier scratch folders. A safety check blocks `rm -rf` on a variable path, so the copies went into new folders instead. They're all under the session scratchpad.
+- **Tests:** +1 (`formatProblem` with quirks).
+- **TS concepts learned:** `noUncheckedIndexedAccess` with `split()`: `version.split(".")[0]` is `string | undefined`, and `Number(undefined)` is `NaN`, which fails the `>= 19` test safely (`runtime/web/src/ejs2react/runtime.tsx`).
+- **Open questions:** still untried against a real model.
+- **Next task:** `init` question 8 (AI fixer: off · ollama · openai-compatible · handoff), saved in `ejs2react.config.ts`, so `--ai` and `--model` don't have to be typed every time. It's on the Phase 4 list ("Wizard questions 4–9"). Or the first real-model run, if you have ollama.
 
 ---
 
