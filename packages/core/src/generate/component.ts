@@ -17,6 +17,7 @@ import {
   JsxPrinter,
   type Helper,
   type IncludeTarget,
+  type RawHtml,
 } from "./jsx";
 
 /** React versions we can emit (ADR-008, ADR-030). */
@@ -81,6 +82,8 @@ export type GenerateOptions = {
   resolveInclude?: (path: string) => IncludeTarget;
   /** Props to use instead of inferring them (e.g. merged with partials). */
   props?: Shape;
+  /** Raw HTML output: trust, sanitize or todo (default trust, ADR-042). */
+  rawHtml?: RawHtml;
 };
 
 export type GeneratedComponent = {
@@ -105,11 +108,15 @@ export async function generateComponent(
   options: GenerateOptions,
 ): Promise<Result<GeneratedComponent, Issue>> {
   const props = options.props ?? inferProps(nodes);
-  const printer = new JsxPrinter(options.resolveInclude ?? defaultInclude);
+  const printer = new JsxPrinter(
+    options.resolveInclude ?? defaultInclude,
+    options.rawHtml,
+  );
   const { statements, jsx } = printer.body(nodes);
 
   const imports: string[] = [];
   if (printer.usesFragment) imports.push('import { Fragment } from "react";');
+  if (printer.usesSanitizer) imports.push('import DOMPurify from "dompurify";');
   for (const target of printer.includes.values()) {
     imports.push(
       `import ${target.name} from ${JSON.stringify(target.importPath)};`,

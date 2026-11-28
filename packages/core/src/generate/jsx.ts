@@ -46,15 +46,25 @@ const VOID = new Set([
 /** Marks wrappers we add around raw HTML; the verifier unwraps them. */
 export const RAW_WRAPPER_ATTR = "data-ejs2react-raw";
 
+/**
+ * Raw HTML output (`<%- x %>`, `{{{x}}}`), setup question 7 (ADR-042):
+ * "trust" prints it as is, "sanitize" runs it through DOMPurify, "todo"
+ * prints it as is with a TODO comment in the code.
+ */
+export type RawHtml = "trust" | "sanitize" | "todo";
+
 export class JsxPrinter {
   readonly warnings: Issue[] = [];
   readonly helpers = new Set<Helper>();
   /** include path → component, in first-use order */
   readonly includes = new Map<string, IncludeTarget>();
   usesFragment = false;
+  /** The code calls DOMPurify (rawHtml "sanitize"). */
+  usesSanitizer = false;
 
   constructor(
     private readonly resolveInclude: (path: string) => IncludeTarget,
+    private readonly rawHtml: RawHtml = "trust",
   ) {}
 
   /** The component body: statements to hoist, plus the JSX to return. */
@@ -265,7 +275,7 @@ export class JsxPrinter {
     const [only] = visible;
     if (visible.length === 1 && only?.kind === "expr" && !only.escaped) {
       this.rawWarning(only);
-      attrs.push(`dangerouslySetInnerHTML={{ __html: ${only.code} }}`);
+      attrs.push(this.innerHtml(only.code));
       return `<${tag}${spaced(attrs)} />`;
     }
 
@@ -276,13 +286,35 @@ export class JsxPrinter {
 
   private rawWrapper(n: NodeOf<"expr">): string {
     this.rawWarning(n);
-    return `<span ${RAW_WRAPPER_ATTR}="" dangerouslySetInnerHTML={{ __html: ${n.code} }} />`;
+    return `<span ${RAW_WRAPPER_ATTR}="" ${this.innerHtml(n.code)} />`;
+  }
+
+  /** dangerouslySetInnerHTML for raw output, the way `rawHtml` says. */
+  private innerHtml(code: string): string {
+    switch (this.rawHtml) {
+      case "trust":
+        return `dangerouslySetInnerHTML={{ __html: ${code} }}`;
+      case "sanitize":
+        this.usesSanitizer = true;
+        // String(… ?? ""): EJS prints nothing for null/undefined
+        return `dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(String(${code} ?? "")) }}`;
+      case "todo":
+        // a line comment inside the tag: Prettier keeps it on its own line
+        return `\n// TODO(ejs2react): raw HTML. Sanitize it (DOMPurify), or keep it if it's trusted.\ndangerouslySetInnerHTML={{ __html: ${code} }}`;
+      default: {
+        const never: never = this.rawHtml;
+        return never;
+      }
+    }
   }
 
   private rawWarning(n: NodeOf<"expr">): void {
     this.warnings.push({
       code: "RAW_HTML",
-      message: `\`<%- ${n.code} %>\` prints raw HTML; it became dangerouslySetInnerHTML. Make sure the value is trusted or sanitize it (for example with DOMPurify).`,
+      message:
+        this.rawHtml === "sanitize"
+          ? `\`<%- ${n.code} %>\` prints raw HTML: it's sanitized with DOMPurify, which removes scripts and event handlers in it.`
+          : `\`<%- ${n.code} %>\` prints raw HTML; it became dangerouslySetInnerHTML. Make sure the value is trusted or sanitize it (for example with DOMPurify).`,
       loc: n.loc,
     });
   }

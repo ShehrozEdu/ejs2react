@@ -33,7 +33,7 @@ export type {
   GenerateOptions,
   ReactVersion,
 } from "./generate/component";
-export type { IncludeTarget } from "./generate/jsx";
+export type { IncludeTarget, RawHtml } from "./generate/jsx";
 export { verify } from "./verify/verify";
 export type { DatasetResult, VerifyInput, VerifyReport } from "./verify/verify";
 export { renderEjs } from "./verify/render-ejs";
