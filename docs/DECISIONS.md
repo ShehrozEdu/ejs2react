@@ -355,3 +355,15 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** move every `<script src>` to index.html, including the app's own (its code usually expects the page's elements at load time, which React renders later, so it would run and quietly do nothing); rewrite to react-bootstrap or React plugins (each library is its own project; these are the planned answers); detect libraries by global names at run time (needs the old app running).
 - **Checked:** our own Bootstrap 5 + jQuery app (CDN): `convert --check` showed the page the same, `index.html` got both scripts in order, and a Chrome script clicked the dropdown in the React app: `jQuery` and `bootstrap` were loaded, and the menu opened.
 - **Limit:** relative script URLs (`js/x.js`, no leading `/`) are kept as written, and from index.html they resolve against the page's URL.
+
+## ADR-042: Setup question 7: raw HTML is trusted, sanitized with DOMPurify, or left as a TODO
+
+- **Date:** 2026-11-28
+- **Decision:** a `rawHtml` setting (`"trust"` · `"sanitize"` · `"todo"`) decides how raw output (`<%- x %>`, `{{{x}}}`) is printed.
+  - **`"sanitize"`:** `dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(String(x ?? "")) }}`, plus `import DOMPurify from "dompurify"`. `String(x ?? "")` keeps EJS's "nothing for null". The app gets `dompurify` as a dependency, and the CLI ships it so `tsc` can type-check the import.
+  - **`"todo"`:** as before, with a `// TODO(ejs2react)` line in the tag.
+  - **`init`:** asks question 7 only when a template prints raw HTML, and recommends `"sanitize"`.
+  - **The default without a config:** stays `"trust"`, so existing runs don't change.
+- **The proof:** the verifier gives the component a stand-in `dompurify` that returns its input. Sanitizing only removes dangerous markup, which the test data doesn't contain, and the real DOMPurify needs a DOM, which the server-side render doesn't have. In the browser (`check`) it's the real library.
+- **Alternatives:** sanitize on the server (the API would change what the route sends, for every client); `isomorphic-dompurify` in the verifier (pulls jsdom into core, which must stay browser-safe); `"sanitize"` as the default for everyone (it can remove things a page needs, such as an embed or a script the app trusts, so it should be a choice someone makes).
+- **Checked:** core tests for all three modes on EJS and on Handlebars `{{{x}}}`, each still verified. `file` with `rawHtml: "sanitize"` passes the strict type check. Express's `auth` example converted with `"sanitize"`: install, typecheck and build passed, and 4/4 pages were the same in Chrome.

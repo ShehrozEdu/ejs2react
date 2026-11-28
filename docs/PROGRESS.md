@@ -98,6 +98,22 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: setup question 7, raw HTML (Phase 4)
+
+- **Done (ADR-042):**
+  - `rawHtml: "trust" | "sanitize" | "todo"` decides how `<%- x %>` and `{{{x}}}` are printed: as is; through `DOMPurify.sanitize(String(x ?? ""))`; or as is with a `// TODO(ejs2react)` line.
+  - `init` asks question 7 when a template prints raw HTML, and recommends "sanitize". Without a config, "trust" stays the default.
+  - The app gets `dompurify` when a page uses it. The CLI ships it, so the strict type check resolves the import. The verifier uses a stand-in that returns its input.
+- **Verified by running it:** all three modes in core (EJS and Handlebars) still verify. `file` with "sanitize" passes `tsc` strict. Express's `auth` example with "sanitize" passed install, typecheck and build, and was the same in Chrome (4/4). Not tried: malicious HTML in a page. Removing it is DOMPurify's job, and the proof doesn't cover it (ADR-042).
+- **Tests:** 347 (+6), `npm run check` green: +4 core (`raw-html.test.ts`), +1 `file`, +1 `init`.
+- **TS concepts learned:**
+  - a `never` check on a class field (`switch (this.rawHtml)`);
+  - why a CommonJS stand-in for an ES default import needs `__esModule: true`: TypeScript's `__importDefault` wraps anything without it once more.
+- **Open questions:** none.
+- **Next task:** question 9 (package manager).
+
+---
+
 ### 2026-11-28: library registry and setup questions 4–6 (Phase 4)
 
 - **Done (ADR-041):**
