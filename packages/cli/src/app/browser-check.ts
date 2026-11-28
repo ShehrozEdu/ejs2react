@@ -42,7 +42,9 @@ export type CheckProblem =
   | { kind: "stylesheets"; expected: string[]; actual: string[] }
   | { kind: "dom"; diffs: DomDiff[] }
   | { kind: "pixels"; different: number; total: number }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string }
+  /** Reached through an in-app link, the new page differs from its page load. */
+  | { kind: "navigation"; url: string; loadUrl: string; diffs: DomDiff[] };
 
 /**
  * Not compared as content: <title> and stylesheets are compared on their own
@@ -63,15 +65,54 @@ export function contentTree(html: string): NormNode[] {
   return normalizeHtml(html, false, { dropTags: NOT_CONTENT });
 }
 
+/** Where a DOM difference is: "path attr name" or "path text". */
+function diffKey(d: DomDiff): string | undefined {
+  switch (d.kind) {
+    case "attr":
+      return `${d.path} attr ${d.name}`;
+    case "text":
+      return `${d.path} text`;
+    case "missing":
+    case "extra":
+      return undefined;
+    default: {
+      const never: never = d;
+      return never;
+    }
+  }
+}
+
+/**
+ * What changes between two loads of the same old page: a CSRF token, a
+ * nonce, the time. Those parts can't match the new app either, so they're
+ * not compared. ("title" stands for the title.)
+ */
+export function volatileParts(
+  first: PageSnapshot,
+  second: PageSnapshot,
+): Set<string> {
+  const parts = new Set<string>();
+  if (first.title !== second.title) parts.add("title");
+  for (const d of diffTrees(
+    contentTree(first.html),
+    contentTree(second.html),
+  )) {
+    const key = diffKey(d);
+    if (key !== undefined) parts.add(key);
+  }
+  return parts;
+}
+
 /** Everything that differs between the old page and the new one. */
 export function compareSnapshots(
   original: PageSnapshot,
   react: PageSnapshot,
+  volatile: ReadonlySet<string> = new Set(),
 ): CheckProblem[] {
   const problems: CheckProblem[] = [];
   if (original.url !== react.url)
     problems.push({ kind: "url", expected: original.url, actual: react.url });
-  if (original.title.trim() !== react.title.trim())
+  if (!volatile.has("title") && original.title.trim() !== react.title.trim())
     problems.push({
       kind: "title",
       expected: original.title,
@@ -83,9 +124,38 @@ export function compareSnapshots(
       expected: original.stylesheets,
       actual: react.stylesheets,
     });
-  const diffs = diffTrees(contentTree(original.html), contentTree(react.html));
+  const diffs = diffTrees(
+    contentTree(original.html),
+    contentTree(react.html),
+  ).filter((d) => {
+    const key = diffKey(d);
+    return key === undefined || !volatile.has(key);
+  });
   if (diffs.length > 0) problems.push({ kind: "dom", diffs });
   return problems;
+}
+
+/**
+ * The new app reached through an in-app link vs. the same page loaded
+ * directly. They must match: React reuses elements between pages, and an
+ * <input> it reuses keeps what it showed before (defaultChecked/defaultValue
+ * only apply to new inputs).
+ */
+export function compareNavigation(
+  viaLink: PageSnapshot,
+  load: PageSnapshot,
+  volatile: ReadonlySet<string> = new Set(),
+): CheckProblem[] {
+  const diffs = diffTrees(
+    contentTree(load.html),
+    contentTree(viaLink.html),
+  ).filter((d) => {
+    const key = diffKey(d);
+    return key === undefined || !volatile.has(key);
+  });
+  return diffs.length > 0 || viaLink.url !== load.url
+    ? [{ kind: "navigation", url: viaLink.url, loadUrl: load.url, diffs }]
+    : [];
 }
 
 /**
@@ -114,6 +184,15 @@ export function formatProblem(p: CheckProblem): string[] {
       ];
     case "error":
       return [p.message];
+    case "navigation":
+      return [
+        ...(p.url !== p.loadUrl
+          ? [
+              `after an in-app link: ends at ${p.url}, a page load at ${p.loadUrl}`,
+            ]
+          : []),
+        ...p.diffs.map((d) => `after an in-app link: ${formatDiff(d)}`),
+      ];
     default:
       return assertNever(p);
   }
@@ -266,7 +345,9 @@ export async function checkPages(
     return context.newPage();
   };
   try {
-    const [oldPage, newPage, diffPage] = await Promise.all([
+    // navPage: the new app again, but going from page to page in-app
+    const [oldPage, newPage, navPage, diffPage] = await Promise.all([
+      open(),
       open(),
       open(),
       open(),
@@ -284,6 +365,7 @@ export async function checkPages(
     };
     listen(oldPage, oldErrors);
     listen(newPage, newErrors);
+    listen(navPage, newErrors);
 
     const queue = [...new Set(o.paths)].slice(0, o.maxPages);
     const seen = new Set(queue);
@@ -303,6 +385,13 @@ export async function checkPages(
             queue.push(next);
           }
         }
+        // the old page once more: what changes by itself isn't compared
+        const again = await snapshot(oldPage, o.original + path, "body");
+        const volatile = volatileParts(before.page, again.page);
+        // the new app from the previous page, through its own link handling
+        let viaLink: PageSnapshot | undefined;
+        if (i === 0) await load(navPage, o.react + path, "#root");
+        else viaLink = await followLink(navPage, path);
         const after = await snapshot(newPage, o.react + path, "#root");
         const known = new Set(oldErrors);
         const problems: CheckProblem[] = [
@@ -312,14 +401,22 @@ export async function checkPages(
               kind: "error",
               message: `browser error: ${firstLines(m, 3, 300)}`,
             })),
-          ...compareSnapshots(before.page, after.page),
+          ...compareSnapshots(before.page, after.page, volatile),
+          ...(viaLink ? compareNavigation(viaLink, after.page, volatile) : []),
         ];
         const pixels = await pixelDiff(
           diffPage,
           before.screenshot,
           after.screenshot,
         );
-        if (pixels.different > PIXEL_TOLERANCE)
+        // a page that draws differently by itself (a clock) may differ by
+        // as many pixels as it does from itself
+        const self = await pixelDiff(
+          diffPage,
+          before.screenshot,
+          again.screenshot,
+        );
+        if (pixels.different > Math.max(PIXEL_TOLERANCE, self.different))
           problems.push({ kind: "pixels", ...pixels });
         check = {
           path,
@@ -375,12 +472,18 @@ export function pagePath(href: string, base: string): string | undefined {
 // What's shown, not how it was set: React sets `selected`/`checked` as DOM
 // properties, EJS as attributes. Copy the live state into the attributes
 // (on both sides) before reading the HTML; nothing visible changes.
+// The same for focus: React doesn't write `autofocus`, it calls .focus() on
+// mount. So `autofocus` isn't compared; which element has focus is.
 const SNAPSHOT_JS = `(selector) => {
   const root = document.querySelector(selector);
   if (root) {
     for (const o of root.querySelectorAll("option")) o.toggleAttribute("selected", o.selected);
     for (const i of root.querySelectorAll("input[type=checkbox], input[type=radio]"))
       i.toggleAttribute("checked", i.checked);
+    for (const e of root.querySelectorAll("[autofocus]")) e.removeAttribute("autofocus");
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && root.contains(focused))
+      focused.setAttribute("data-ejs2react-focused", "");
   }
   const stylesheets = [...document.styleSheets].map((s) => {
     if (s.href) { const u = new URL(s.href); return u.pathname + u.search; }
@@ -396,11 +499,12 @@ const SNAPSHOT_JS = `(selector) => {
   };
 }`;
 
-async function snapshot(
+/** Load `url` fully and wait until its content is there. */
+async function load(
   page: Page,
   url: string,
   selector: "body" | "#root",
-): Promise<{ page: PageSnapshot; links: string[]; screenshot: Buffer }> {
+): Promise<void> {
   await page.goto(url, { waitUntil: "load" });
   if (selector === "#root") {
     // the React app renders after it fetched /api: wait for content (an empty
@@ -416,20 +520,83 @@ async function snapshot(
   await page
     .waitForLoadState("networkidle", { timeout: 10_000 })
     .catch(() => undefined);
+}
+
+async function read(
+  page: Page,
+  selector: "body" | "#root",
+): Promise<PageSnapshot & { links: string[] }> {
   await page.evaluate("document.fonts.ready.then(() => true)");
   const raw: unknown = await page.evaluate(
     `(${SNAPSHOT_JS})(${JSON.stringify(selector)})`,
   );
   if (!isSnapshot(raw))
-    throw new Error(`Couldn't read the page at ${url} from the browser.`);
+    throw new Error(
+      `Couldn't read the page at ${page.url()} from the browser.`,
+    );
+  return raw;
+}
+
+async function snapshot(
+  page: Page,
+  url: string,
+  selector: "body" | "#root",
+): Promise<{ page: PageSnapshot; links: string[]; screenshot: Buffer }> {
+  await load(page, url, selector);
+  const { links, ...rest } = await read(page, selector);
   // React renders `Email: {email}` as two text nodes, and Chrome can place a
   // few glyphs a sub-pixel apart across that split: invisible, but not the
   // same pixels. Merge neighboring text nodes on both sides before the
   // screenshot (the DOM was already read; the next visit reloads the page).
+  // React still holds those nodes, so this page is never navigated in-app.
   await page.evaluate("document.body.normalize()");
   const screenshot = await page.screenshot({ fullPage: true });
-  const { links, ...rest } = raw;
   return { page: rest, links, screenshot };
+}
+
+/**
+ * Go to `path` in the new app the way a click on a link does: a link is
+ * added outside #root and clicked, and the runtime's own link handling
+ * (react-router) takes it. Then wait until its /api requests are done.
+ */
+async function followLink(page: Page, path: string): Promise<PageSnapshot> {
+  let inFlight = 0;
+  let last = Date.now();
+  const started = () => {
+    inFlight++;
+    last = Date.now();
+  };
+  const ended = () => {
+    inFlight = Math.max(0, inFlight - 1);
+    last = Date.now();
+  };
+  page.on("request", started);
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  try {
+    await page.evaluate(
+      `((path) => {
+        const a = document.createElement("a");
+        a.href = path;
+        document.body.append(a);
+        a.click();
+        a.remove();
+      })(${JSON.stringify(path)})`,
+    );
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && (inFlight > 0 || Date.now() - last < 300))
+      await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    page.off("request", started);
+    page.off("requestfinished", ended);
+    page.off("requestfailed", ended);
+  }
+  // let React commit what the last answer rendered
+  await page.evaluate(
+    "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))",
+  );
+  const { url, title, stylesheets, html } = await read(page, "#root");
+  return { url, title, stylesheets, html };
 }
 
 function isSnapshot(v: unknown): v is PageSnapshot & { links: string[] } {

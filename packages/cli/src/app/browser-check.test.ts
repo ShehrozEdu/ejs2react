@@ -6,11 +6,13 @@ import type { Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   checkPages,
+  compareNavigation,
   compareSnapshots,
   formatProblem,
   launchBrowser,
   pagePath,
   startServer,
+  volatileParts,
   type PageSnapshot,
 } from "./browser-check";
 
@@ -52,6 +54,43 @@ describe("compareSnapshots", () => {
       "stylesheets [], were [/style.css]",
       'p > text(): text "Email: a@b.c" became "Email:"',
     ]);
+  });
+});
+
+describe("volatileParts", () => {
+  it("what changes between two loads of the old page isn't compared", () => {
+    const token = (t: string, time: string) =>
+      snap({
+        html: `<form><input type="hidden" name="_csrf" value="${t}"><input name="q"></form><p>${time}</p><h1>Users</h1>`,
+      });
+    const volatile = volatileParts(token("a1", "10:00"), token("b2", "10:01"));
+    expect([...volatile]).toEqual([
+      "form > input[1] attr value",
+      "p > text() text",
+    ]);
+    // the new app has its own token and time: fine; a changed heading isn't
+    const react = snap({
+      html: '<form><input type="hidden" name="_csrf" value="c3"><input name="q"></form><p>10:02</p><h1>People</h1>',
+    });
+    expect(
+      compareSnapshots(token("a1", "10:00"), react, volatile).flatMap(
+        formatProblem,
+      ),
+    ).toEqual(['h1 > text(): text "Users" became "People"']);
+  });
+});
+
+describe("compareNavigation", () => {
+  it("the page reached in-app must match its page load", () => {
+    const load = snap({ html: '<input type="checkbox" name="done">' });
+    expect(compareNavigation(load, load)).toEqual([]);
+    const stale = snap({ html: '<input type="checkbox" name="done" checked>' });
+    expect(compareNavigation(stale, load).flatMap(formatProblem)).toEqual([
+      'after an in-app link: input: attribute checked (absent) became ""',
+    ]);
+    expect(
+      compareNavigation(snap({ url: "/login" }), snap()).flatMap(formatProblem),
+    ).toEqual(["after an in-app link: ends at /login, a page load at /users"]);
   });
 });
 
@@ -164,15 +203,25 @@ describe("checkPages (real browser)", () => {
       (path) =>
         `<!doctype html><html><head><title>Shop</title></head><body>${oldPages[path] ?? ""}</body></html>`,
     );
+    // Like the React runtime it takes links in-app (and gets them wrong on
+    // purpose: a page reached in-app keeps a leftover <i>)
     const react = await serve(
       () => `<!doctype html><html><head><title>Shop</title></head><body><div id="root"></div>
 <script>const pages = ${JSON.stringify(newPages)};
-setTimeout(() => {
-  document.getElementById("root").innerHTML = pages[location.pathname] || "";
+const render = (extra) => setTimeout(() => {
+  document.getElementById("root").innerHTML = (pages[location.pathname] || "") + extra;
   const select = document.querySelector("select");
   if (select) select.value = "2";
   if (location.pathname === "/b") console.error("boom");
-}, 30);</script></body></html>`,
+}, 30);
+render("");
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href]");
+  if (!a || a.pathname.includes(".")) return;
+  e.preventDefault();
+  history.pushState(null, "", a.pathname);
+  render("<i>left over</i>");
+});</script></body></html>`,
     );
     const checks = await checkPages(browser, {
       original,
@@ -185,7 +234,8 @@ setTimeout(() => {
     const lines = checks[1]?.problems.flatMap(formatProblem) ?? [];
     expect(lines[0]).toBe("browser error: boom"); // first: it explains the rest
     expect(lines[1]).toBe('h1 > text(): text "Bye!" became "Bye"');
-    expect(lines[2]).toMatch(/^screenshot: \d+ pixels differ/);
+    expect(lines[2]).toBe("after an in-app link: i: extra <i>");
+    expect(lines[3]).toMatch(/^screenshot: \d+ pixels differ/);
     expect(checks[1]?.screenshots?.original.subarray(1, 4).toString()).toBe(
       "PNG",
     );
