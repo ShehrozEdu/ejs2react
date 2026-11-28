@@ -98,6 +98,23 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: library registry and setup questions 4–6 (Phase 4)
+
+- **Done (ADR-041):**
+  - `app/libraries.ts`: a typed registry (`satisfies`) of 12 front-end libraries, with detection from the templates' tags and `package.json`.
+  - Libraries that work on the whole document load once in `apps/web/index.html`, in load order. React doesn't run a `<script src>` it renders, so before this a converted page's Bootstrap dropdown didn't open.
+  - The report has a "Front-end libraries" section (what's loaded globally, what needs a person, and the React alternative).
+  - `init` asks question 4 (CSS), and 5 (Bootstrap JS) and 6 (jQuery and plugins) only when it finds them. Only "keep" is built; the other answers are shown as planned and refused in the config.
+- **Verified by running it:** our own Bootstrap 5 + jQuery app: `convert --check` showed the page the same; `index.html` got jQuery, then the Bootstrap bundle; a Chrome script found both loaded in the React app, and clicking the dropdown opened it.
+- **Tests:** 341 (+6), `npm run check` green: +4 registry, +2 init (questions 5–6 when found and planned answers disabled; a planned answer refused).
+- **TS concepts learned:**
+  - `as const satisfies Record<string, Library>`: each entry is checked against `Library`, and the table keeps its literal keys, so `keyof typeof LIBRARIES` is the exact union of ids;
+  - indexing that table with a `LibraryId` gives a precise type, and annotating `const lib: Library` widens it on purpose so the code can treat all entries alike.
+- **Open questions:** relative script URLs (`js/x.js`) aren't rewritten.
+- **Next task:** question 7 (raw HTML: sanitize / trust / leave a TODO).
+
+---
+
 ### 2026-11-28: Handlebars parser (Phase 4)
 
 - **Done (ADR-040):** `.hbs` / `.handlebars` templates convert to React through the same IR, and the proof renders the old side with the real Handlebars engine.

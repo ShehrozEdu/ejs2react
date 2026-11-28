@@ -32,7 +32,7 @@ The tool scans first, then asks each question with a recommended default already
 8. AI fixer: off · ollama · openai-compatible (Groq, Gemini, OpenRouter) · handoff
 9. Package manager: detected from the lockfile
 
-**v1 implements only questions 1–3. Question 8 was added with the AI fixer (ADR-038).**
+**v1 implements only questions 1–3. Phase 4 added 4–6 (ADR-041) and 8 (ADR-038).**
 
 ### Pipeline (6 stages)
 
@@ -285,8 +285,9 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] AI fixer, built in, for one template: `file --ai ollama|openai`, each answer checked by `verifyComponent`, at most 3 tries (2026-11-28, ADR-035)
 - [x] AI fixer, built in, for a whole app: `convert --ai`, every page that isn't verified, proven before it goes in the app (2026-11-28, ADR-036)
 - [x] Wizard question 8 (AI fixer: off · handoff · ollama · openai), saved in the config (2026-11-28, ADR-038)
-- [ ] Wizard questions 4–7 and 9 (each needs its feature first)
-- [ ] Library registry (`satisfies`)
+- [x] Wizard questions 4–6 (CSS, Bootstrap JS, jQuery plugins): "keep" built, the other answers shown as planned (2026-11-28, ADR-041)
+- [ ] Wizard questions 7 and 9
+- [x] Library registry (`satisfies`): detection, document-wide libraries loaded once in index.html, the report's libraries section (2026-11-28, ADR-041)
 - [ ] Next.js target
 - [x] Handlebars parser (a new parser producing the same IR): `file`/`verify` on `.hbs`, proven against the real engine (2026-11-28, ADR-040)
 - [ ] Handlebars in app mode: layouts (`{{{body}}}`, hbs's layout.hbs, express-handlebars' layouts/main)
