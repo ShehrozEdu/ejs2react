@@ -98,6 +98,25 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: the Next.js target; Phase 4 done
+
+- **Done (ADR-045):** `output: "nextjs"`.
+  - `runtime/next/`: `src/proxy.ts` runs each page load's route once, passes on cookies and redirects, and proxies forms and `/api`. `src/app/[[...path]]/page.tsx` renders on the server. `src/ejs2react/view.tsx` is a client component with the converted views and helpers. Plus a root layout with the global libraries.
+  - `generate` writes the Next app with pages in `src/views/`. The root `start` runs Express and Next. `ejs2react.json` records `web: { kind: "next" }`.
+  - `check` builds and runs `next start` next to the new Express server. It ignores Next's `<div hidden>` and `<next-route-announcer>`, and merges server-rendered text split by empty comments before screenshots. Its "(served as before)" marker is now `data-ejs2react-served`, separate from the raw-HTML wrapper, which was mislabeling pages.
+  - `init` offers Next.js. React 18 and JavaScript are refused with it for now.
+- **Verified by running it:**
+  - route-separation on Next.js: 7/7 the same in Chrome.
+  - Express's `auth` on Next.js: 4/4 the same, and a Chrome script logged in through the Next app. Every step showed what the original app is written to show: "Access denied!" after the redirect, a wrong password, `tj`/`foobar`, the restricted page, logout.
+  - The first `auth` run found a real bug: the page component's `fetch` couldn't pass the route's session cookie to the browser, so the flash message was lost. That's why the route now runs in `proxy.ts`.
+  - Regression after the change: route-separation on Vite 7/7, todos 5/5.
+- **Tests:** 359 (+4: Next.js generation, React 18 refused; `init` and check updates), `npm run check` green.
+- **TS concepts learned:** none new in TypeScript. Next's split between server and client components: a function (a helper) can't be a prop from a server component to a client one.
+- **Phase 4 status:** every item is done. Of the answers that are shown but not built yet: React-only output; "modernize" CSS, react-bootstrap and replacing jQuery plugins (questions 4–6); Bun (question 9); Next.js with React 18 or JavaScript.
+- **Next task:** your steps: open a pull request from `phase-4` (CI on Linux), npm publish (0.7), the Vercel deploy (2.4). Then the walkthrough for the Phase 4 modules.
+
+---
+
 ### 2026-11-28: Handlebars apps with layouts (Phase 4)
 
 - **Done (ADR-044):**
