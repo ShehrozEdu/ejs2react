@@ -32,7 +32,7 @@ The tool scans first, then asks each question with a recommended default already
 8. AI fixer: off · ollama · openai-compatible (Groq, Gemini, OpenRouter) · handoff
 9. Package manager: detected from the lockfile
 
-**v1 implements only questions 1–3. Phase 4 added 4–6 (ADR-041), 7 (ADR-042) and 8 (ADR-038).**
+**v1 implements only questions 1–3. Phase 4 added 4–6 (ADR-041), 7 (ADR-042), 8 (ADR-038) and 9 (ADR-043).**
 
 ### Pipeline (6 stages)
 
@@ -287,7 +287,7 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] Wizard question 8 (AI fixer: off · handoff · ollama · openai), saved in the config (2026-11-28, ADR-038)
 - [x] Wizard questions 4–6 (CSS, Bootstrap JS, jQuery plugins): "keep" built, the other answers shown as planned (2026-11-28, ADR-041)
 - [x] Wizard question 7 (raw HTML: sanitize with DOMPurify · trust · TODO) (2026-11-28, ADR-042)
-- [ ] Wizard question 9 (package manager from the lockfile)
+- [x] Wizard question 9 (package manager from the lockfile: npm, pnpm, yarn; Bun planned) (2026-11-28, ADR-043)
 - [x] Library registry (`satisfies`): detection, document-wide libraries loaded once in index.html, the report's libraries section (2026-11-28, ADR-041)
 - [ ] Next.js target
 - [x] Handlebars parser (a new parser producing the same IR): `file`/`verify` on `.hbs`, proven against the real engine (2026-11-28, ADR-040)
