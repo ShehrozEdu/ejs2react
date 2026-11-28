@@ -7,7 +7,8 @@ import type { Issue } from "./issue";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
 import { parseIncludeCall } from "./parsers/include";
 import { legacyInclude } from "./parsers/parse";
-import { normalizePath, resolveIncludePath } from "./paths";
+import { isHandlebars, partialNames } from "./parsers/hbs/parse";
+import { normalizePath, resolveIncludePath, resolvePartialPath } from "./paths";
 import { err, ok, type Result } from "./result";
 import type { Dataset } from "./testdata/make";
 import type { ComponentModules, ReactRuntime } from "./verify/render-react";
@@ -101,6 +102,23 @@ export function collectTemplates(
       });
     }
     files[path] = source;
+    if (isHandlebars(path)) {
+      for (const name of partialNames(source)) {
+        const target = resolvePartialPath(
+          path,
+          name,
+          (p) => load(p) !== undefined,
+        );
+        if (target === undefined)
+          return err({
+            code: "INCLUDE_NOT_FOUND",
+            message: `{{> ${name}}}: no partial named "${name}" next to ${path}, in a partials/ folder, or above them.`,
+            file: path,
+          });
+        queue.push({ path: target, from: path });
+      }
+      continue;
+    }
     const tokens = tokenizeEjs(source);
     if (!tokens.ok) return err({ ...tokens.error, file: path });
     for (const t of tokens.value.map(legacyInclude)) {

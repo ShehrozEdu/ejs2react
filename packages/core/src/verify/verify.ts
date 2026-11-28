@@ -9,7 +9,9 @@ import {
   normalizeHtml,
   type NormalizeOptions,
 } from "./normalize";
+import { isHandlebars } from "../parsers/hbs/parse";
 import { renderEjs, type TemplateFiles } from "./render-ejs";
+import { renderHandlebars } from "./render-hbs";
 import {
   renderReact,
   type ComponentModules,
@@ -57,7 +59,9 @@ export type VerifyReport = {
 
 export function verify(input: VerifyInput): VerifyReport {
   const results = input.datasets.map((d): DatasetResult => {
-    const old = renderEjs(input.ejs.entry, input.ejs.files, d.data);
+    // the original engine: EJS, or Handlebars for .hbs (ADR-040)
+    const render = isHandlebars(input.ejs.entry) ? renderHandlebars : renderEjs;
+    const old = render(input.ejs.entry, input.ejs.files, d.data);
     if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
     const neu = renderReact(
       input.react.entry,

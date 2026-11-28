@@ -18,6 +18,7 @@ import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
 import { opensDocument, parseIncludeCall } from "./parsers/include";
+import { isHandlebars } from "./parsers/hbs/parse";
 import { legacyInclude, parseTemplate } from "./parsers/parse";
 import {
   dirname,
@@ -25,6 +26,7 @@ import {
   normalizePath,
   relativePath,
   resolveIncludePath,
+  resolvePartialPath,
 } from "./paths";
 import { makeDatasets, type Dataset } from "./testdata/make";
 import { verify, type VerifyReport } from "./verify/verify";
@@ -134,9 +136,11 @@ export async function convertTemplate(
       const target = file.includes.get(n.path);
       if (!target) return;
       const passed = argKeys(n.args);
+      // A spread (`{ ...post }`) supplies what the partial reads: none of it
+      // comes from the page's own props
       const child = Object.fromEntries(
         Object.entries(propsOf(target, visiting)).filter(
-          ([k]) => !passed.has(k),
+          ([k]) => passed !== "all" && !passed.has(k),
         ),
       );
       shape = combineShapes(shape, child);
@@ -229,15 +233,15 @@ export async function convertTemplate(
 }
 
 /** Keys of an object literal passed to include(): `{ title: "x", user }` → title, user */
-function argKeys(args: string | undefined): Set<string> {
+function argKeys(args: string | undefined): Set<string> | "all" {
   const keys = new Set<string>();
   if (!args) return keys;
   try {
     const e = parseExpressionAt(args, 0, { ecmaVersion: "latest" });
     if (e.type !== "ObjectExpression") return keys;
     for (const p of e.properties) {
-      if (p.type === "Property" && !p.computed && p.key.type === "Identifier")
-        keys.add(p.key.name);
+      if (p.type === "SpreadElement") return "all";
+      if (!p.computed && p.key.type === "Identifier") keys.add(p.key.name);
     }
   } catch {
     // not an object literal: nothing is known to be passed
@@ -280,11 +284,16 @@ function parseGraph(
     let missing: Issue | undefined;
     walk(nodes.value, (n) => {
       if (n.kind !== "include" || includes.has(n.path)) return;
-      const target = resolveIncludePath(path, n.path);
+      const target = isHandlebars(path)
+        ? (resolvePartialPath(path, n.path, (p) => load(p) !== undefined) ??
+          resolveIncludePath(path, n.path).replace(/.ejs$/, ".hbs"))
+        : resolveIncludePath(path, n.path);
       if (load(target) === undefined) {
         missing ??= {
           code: "INCLUDE_NOT_FOUND",
-          message: `include("${n.path}") → ${target} doesn't exist.`,
+          message: isHandlebars(path)
+            ? `{{> ${n.path}}}: no partial named "${n.path}" next to ${path}, in a partials/ folder, or above them.`
+            : `include("${n.path}") → ${target} doesn't exist.`,
           loc: n.loc,
           file: path,
         };

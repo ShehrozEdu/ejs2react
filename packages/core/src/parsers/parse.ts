@@ -6,6 +6,7 @@ import type { Issue } from "../issue";
 import { ok, type Result } from "../result";
 import { buildBlocks } from "./ejs/blocks";
 import { tokenizeEjs, type EjsToken } from "./ejs/tokenize";
+import { isHandlebars, parseHandlebars } from "./hbs/parse";
 import { buildTree } from "./html/build";
 import { inlinePartials, type InlineSource } from "./include";
 import { createLocator } from "./locate";
@@ -21,6 +22,8 @@ export function parseTemplate(
   source: string,
   options: ParseOptions = {},
 ): Result<Node[], Issue> {
+  // .hbs / .handlebars: the Handlebars front end, the same IR (ADR-040)
+  if (isHandlebars(options.file)) return parseHandlebars(source);
   const tokens = tokenizeEjs(source);
   if (!tokens.ok) return tokens;
   let normalized = tokens.value.map(legacyInclude);

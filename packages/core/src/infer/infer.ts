@@ -272,9 +272,23 @@ export class PropsInference {
       return;
     }
     const child = this.options.includeShape?.(path);
+    const named = new Set(
+      ast.properties.flatMap((p) =>
+        p.type === "Property" && !p.computed && p.key.type === "Identifier"
+          ? [p.key.name]
+          : [],
+      ),
+    );
     for (const prop of ast.properties) {
       if (prop.type === "SpreadElement") {
-        this.use(prop.argument, scope);
+        // `{ ...post }` (a Handlebars partial inside {{#each}}): `post` has
+        // every field the partial reads that isn't passed by name
+        const facts = this.use(prop.argument, scope);
+        const rest = Object.fromEntries(
+          Object.entries(child ?? {}).filter(([k]) => !named.has(k)),
+        );
+        if (facts && Object.keys(rest).length > 0)
+          applyInferred(facts, { kind: "object", fields: rest }, false);
         continue;
       }
       const facts = this.use(prop.value, scope);
