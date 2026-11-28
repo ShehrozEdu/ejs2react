@@ -23,6 +23,8 @@ export type IssueCode =
   | "RAW_HTML"
   /** An inline `onclick="…"` handler was dropped (React can't take strings). */
   | "INLINE_EVENT_HANDLER"
+  /** A `key` or `ref` attribute: React uses those names itself and never renders them. */
+  | "RESERVED_ATTRIBUTE"
   /** A scriptlet with no HTML inside was kept as plain code. */
   | "KEPT_CODE"
   /** App mode: attributes on <html>/<body> can't be rendered by a component. */

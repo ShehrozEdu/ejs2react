@@ -90,6 +90,15 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
     return "";
   }
 
+  if (lower === "key" || lower === "ref") {
+    ctx.warn({
+      code: "RESERVED_ATTRIBUTE",
+      message: `Dropped the attribute ${a.name}="${a.value ? partsText(a.value) : ""}": React uses "${lower}" itself and never puts it in the HTML. Rename it (e.g. data-${lower}) in the template if the page needs it.`,
+      loc: a.loc,
+    });
+    return "";
+  }
+
   const name = propName(a.name, ctx);
 
   // Boolean attributes: presence means true, whatever the value says.

@@ -116,6 +116,17 @@ describe("generateComponent", () => {
     expect(out).toContain('<input name="q" defaultValue="x" />');
   });
 
+  it("key/ref attributes are dropped with a warning (React never renders them)", async () => {
+    const r = await generate(
+      '<ul><% xs.forEach(function (x) { %><li key="<%= x %>" ref="a"><%= x %></li><% }) %></ul>',
+    );
+    expect(r.code).toContain("<li key={index}>");
+    expect(r.warnings.map((w) => w.code)).toEqual([
+      "RESERVED_ATTRIBUTE",
+      "RESERVED_ATTRIBUTE",
+    ]);
+  });
+
   it("raw output and script content", async () => {
     expect(
       await code(
