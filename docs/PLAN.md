@@ -12,7 +12,8 @@
 npx ejs2react init                       # scan + questions, saves ejs2react.config.ts
 npx ejs2react convert --out app.zip      # whole app → zip
 npx ejs2react file views/x.ejs --data sample.json   # one template (Level 1)
-npx ejs2react verify ./converted-app     # re-run checks only
+npx ejs2react verify views/x.ejs X.tsx   # prove a component someone (or an AI) wrote
+npx ejs2react check ./converted-app      # re-run the browser check on a converted app
 ```
 
 Settings are layered: defaults → `ejs2react.config.ts` (validated with zod, `defineConfig()` helper) → CLI flags.
@@ -279,7 +280,9 @@ Each task ends with a passing test (or a green check) and a commit.
 
 ### Phase 4: later
 
-- [ ] AI fixer: handoff first, then ollama / openai-compatible
+- [x] AI fixer, handoff for one template: `file --handoff` writes `ejs2react-fixes.md`, `verify <template> <component>` proves the answer (2026-11-28, ADR-033)
+- [ ] AI fixer, handoff in app mode: `convert` writes one task per page it couldn't convert or verify
+- [ ] AI fixer, built in: ollama / openai-compatible, each answer checked by `verifyComponent`, at most 3 tries
 - [ ] Wizard questions 4–9
 - [ ] Library registry (`satisfies`)
 - [ ] Next.js target

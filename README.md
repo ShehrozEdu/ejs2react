@@ -44,8 +44,35 @@ Verification (generated test data):
 | `-o, --out <dir>`   | Where to write the `.tsx` files (default `ejs2react-out`).                            |
 | `--no-verify`       | Only convert.                                                                         |
 | `--no-typecheck`    | Skip type-checking the output.                                                        |
+| `--handoff`         | If it can't convert or verify: write `ejs2react-fixes.md` for your own AI tool.       |
 
 Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
+
+### When ejs2react can't do it: your AI rewrites it, the tool proves it
+
+```bash
+node packages/cli/dist/cli.js file views/orders.ejs --handoff
+```
+
+```text
+✘ Could not convert views/orders.ejs
+  views/orders.ejs:3:17  UNSUPPORTED_BLOCK  This `while` contains HTML, which can't be converted yet. …
+
+✎ Wrote ejs2react-fixes.md: a task for your own AI tool. When it has written ejs2react-out/Orders.tsx, prove it with:
+  npx ejs2react verify views/orders.ejs ejs2react-out/Orders.tsx --data ejs2react-out/Orders.data.json
+```
+
+`ejs2react-fixes.md` holds the template, its partials, why it failed, and the rules the check applies (with the generated code, the data and each difference when the component converted but doesn't verify). Give it to any AI tool. `verify` then renders the EJS and the answer with the same data, type-checks it, and shows each difference until there are none:
+
+```text
+Verification (your data):
+  ✘ data[0]: 2 difference(s)
+      table > tbody > tr[1]: attribute class "paid" became "due"
+      table > tbody > tr[2]: attribute class "due" became "paid"
+  ✔ data[1]: same DOM
+```
+
+`verify` works for any component, AI-written or not. It generates the test data when ejs2react can read the template; otherwise it needs `--data` (the task asks the AI tool to write it). Nothing is sent anywhere: the AI tool is yours (ADR-033).
 
 ### A whole app
 
@@ -95,9 +122,10 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - Some EJS can't become JSX, such as an element opened inside one `if` and closed after it, a tag name from EJS, or attributes built at runtime (`<input <%= attrs %>>`). The tool reports these with file and line and never guesses.
 - `selected` on `<option>` is kept as is. It renders the same, but React warns and prefers `<select defaultValue>`; the CLI shows that warning.
 - `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`), and so does `<%= a && b %>` when `a` is false. The verifier catches it when the data contains them.
-- Inline `onclick="…"` handlers are dropped with a warning. Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
+- Inline `onclick="…"` handlers are kept as strings and put back on the element by a ref, with a warning that suggests a React prop (ADR-031). Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
+- Templates ejs2react can't convert (a `while` around HTML, say) aren't guessed: `--handoff` writes the task for your AI tool, and `verify` proves its answer. When the AI's test data comes from the AI too, read it: the proof only covers the branches that data runs.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
-- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that need server code (`moment`, a config object) aren't moved; the report lists them.
+- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) aren't moved, and the report lists them.
 
 ## Docs
 

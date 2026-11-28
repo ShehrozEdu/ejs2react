@@ -71,6 +71,9 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Callback parameters accept wider types**: a ref callback `(element: Element | null) => void` fits `Ref<HTMLInputElement>`: it can take any element, so an input is fine (`core/src/generate/attributes.ts`, `INLINE_HANDLERS_SOURCE`)
 - **`flatMap` as filter + map**: return `[]` to drop an item, `[x]` to keep it, so the result needs no type predicate (`cli/src/app/generate.ts`)
 - **Default parameters with readonly types**: `volatile: ReadonlySet<string> = new Set()` (`cli/src/app/browser-check.ts`)
+- **Errors as values across `await`**: `async verifyComponent(): Promise<Result<ComponentCheck, Issue>>`, and `if (!x.ok) return x;` still narrows after an `await` (`core/src/verify-component.ts`)
+- **Overloads picked by an option's literal type**: `readdirSync(dir, { withFileTypes: true })` returns `Dirent[]`, without it `string[]` (`cli/src/commands/verify.ts`)
+- **`Omit` with a union of keys for a builder**: `fix(more: Omit<Fix, "template" | "react" | "language">): Fix` fills in the shared fields (`cli/src/commands/file.ts`)
 
 ---
 
@@ -82,6 +85,22 @@ _(running list for interview prep: add each new concept with the file where it f
 - **TS concepts learned:**
 - **Open questions:**
 - **Next task:**
+
+---
+
+### 2026-11-28: AI fixer, handoff mode (`file --handoff` + `verify`)
+
+- **Done:** the first Phase 4 item, the "AI rewrites it, the tool proves it" half of the tagline (ADR-033).
+  - `file --handoff` writes `ejs2react-fixes.md` when a template can't be converted or doesn't verify. It's a self-contained task for your own AI tool.
+  - The new `ejs2react verify <template> <component>` proves the answer: same data through the EJS and the component, a strict type check, and every difference listed.
+  - Core gained `verifyComponent` and `collectTemplates`, which finds the partials without needing the template to convert. There's a new issue code, `NEEDS_DATA`.
+- **Verified by running it:** I played the AI tool on a `while` loop template that ejs2react can't convert: ran `file --handoff`, wrote `Orders.tsx` and the data from the task, then ran the `verify` command the task gives.
+- **Bug found and fixed:** the first answer failed with "extra `<tbody>`" on the empty list, which was a false alarm. A browser only adds `<tbody>` for rows, but React code always writes one. The normalizer now drops an empty `<tbody>` without attributes inside a `<table>`. After that, a deliberate `paid`/`due` swap was still caught row by row, and the correct component verified.
+- **Also:** the README was out of date in two places (inline handlers, npm helpers); both are fixed.
+- **Tests:** 267 (+18), `npm run check` green.
+- **TS concepts learned:** errors as values across `await`; overloads picked by an option's literal type; `Omit` with a union of keys.
+- **Open questions:** in app mode, `convert` doesn't write handoff tasks yet (next). When the AI tool writes the test data too, the proof only covers what that data runs.
+- **Next task:** handoff in app mode. `convert` writes one task per failed page, and the report links them.
 
 ---
 
