@@ -20,6 +20,7 @@ import {
   viewImport,
   viewName,
 } from "./register";
+import { globalScripts, type DetectedLibrary } from "./libraries";
 import type { AppScan } from "./scan";
 import type { PageResult } from "./views";
 
@@ -64,6 +65,8 @@ export type GenerateAppInput = {
   runtime: ReadonlyMap<string, string>;
   /** The React version the app runs (default 19). */
   react?: 18 | 19;
+  /** Front-end libraries the templates load (the registry, ADR-041). */
+  libraries?: readonly DetectedLibrary[];
 };
 
 export type GeneratedApp = {
@@ -168,14 +171,25 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   );
 
   // ── apps/web: Vite + React ────────────────────────────────────────────────
+  // Libraries that work on the whole document load once, before the app:
+  // React doesn't run a <script src> it renders (ADR-041)
+  const globals = globalScripts(input.libraries ?? [])
+    .map(
+      (src) => `    <script src="${escapeAttr(src)}"></script>
+`,
+    )
+    .join("");
   for (const [key, source] of input.runtime) {
     if (!key.startsWith("web/")) continue;
-    out.set(
-      `apps/web/${key.slice("web/".length)}`,
-      source
-        .replaceAll("__SERVER_PORT__", String(scan.port))
-        .replaceAll("__APP_NAME__", input.name),
-    );
+    let text = source
+      .replaceAll("__SERVER_PORT__", String(scan.port))
+      .replaceAll("__APP_NAME__", input.name);
+    if (key === "web/index.html" && globals)
+      text = text.replace(
+        /( *)<script type="module"/,
+        `${globals}$1<script type="module"`,
+      );
+    out.set(`apps/web/${key.slice("web/".length)}`, text);
   }
   out.set(
     "apps/web/package.json",
@@ -474,6 +488,10 @@ function pageOutput(
       return never;
     }
   }
+}
+
+function escapeAttr(s: string): string {
+  return s.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
 }
 
 function json(value: unknown): string {

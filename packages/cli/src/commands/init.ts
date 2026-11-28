@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { scanApp } from "../app/scan";
+import { detectLibraries, type LibraryId } from "../app/libraries";
 import { findTemplates } from "../app/views";
 import {
   BUILT_OUTPUTS,
@@ -83,8 +84,19 @@ export async function runInit(
     language: "typescript",
     out: "ejs2react-app",
     verify: true,
+    styling: "keep",
+    bootstrapJs: "keep",
+    jqueryPlugins: "keep",
     ai: "off",
   };
+  // Questions 5 and 6 are only asked when the app uses those libraries
+  const libraries = detectLibraries(
+    new Map([...files].filter(([p]) => !/\.(c|m)?js$/.test(p))),
+    packageDeps(root),
+  );
+  const uses = (ids: readonly LibraryId[]) =>
+    libraries.some((d) => ids.includes(d.id));
+  const asked = { bootstrapJs: false, jqueryPlugins: false };
   if (!options.yes) {
     prompter.intro(`ejs2react init: ${found}`);
     const output = await prompter.select<ResolvedConfig["output"]>({
@@ -131,7 +143,74 @@ export async function runInit(
     if (language === undefined) return cancelled(io);
     Object.assign(answers, { output, react, language });
 
-    // Questions 4–7 are planned (PLAN.md §1); 8 is built (ADR-038).
+    // Questions 4–6: only "keep" is built; the rest are shown as planned
+    const styling = await prompter.select<ResolvedConfig["styling"]>({
+      message: "4. The app's CSS?",
+      initialValue: "keep",
+      options: [
+        {
+          value: "keep",
+          label: "Keep it as it is",
+          hint: "recommended: the same stylesheets",
+        },
+        {
+          value: "modernize",
+          label: "Modernize it",
+          hint: "planned",
+          disabled: true,
+        },
+      ],
+    });
+    if (styling === undefined) return cancelled(io);
+    answers.styling = styling;
+    if (uses(["bootstrapJs"])) {
+      const bootstrapJs = await prompter.select<ResolvedConfig["bootstrapJs"]>({
+        message: "5. Bootstrap's JavaScript (found in your templates)?",
+        initialValue: "keep",
+        options: [
+          {
+            value: "keep",
+            label: "Keep the bundle",
+            hint: "recommended: loaded once in index.html, data-bs-* keeps working",
+          },
+          {
+            value: "react-bootstrap",
+            label: "Use react-bootstrap",
+            hint: "planned",
+            disabled: true,
+          },
+        ],
+      });
+      if (bootstrapJs === undefined) return cancelled(io);
+      answers.bootstrapJs = bootstrapJs;
+      asked.bootstrapJs = true;
+    }
+    if (uses(["jquery", "select2", "dataTables", "chartJs", "htmx"])) {
+      const jqueryPlugins = await prompter.select<
+        ResolvedConfig["jqueryPlugins"]
+      >({
+        message: "6. jQuery and page plugins (found in your templates)?",
+        initialValue: "keep",
+        options: [
+          {
+            value: "keep",
+            label: "Keep them as legacy",
+            hint: "recommended: jQuery loads once; plugins are listed in the report",
+          },
+          {
+            value: "replace",
+            label: "Replace the known ones",
+            hint: "planned",
+            disabled: true,
+          },
+        ],
+      });
+      if (jqueryPlugins === undefined) return cancelled(io);
+      answers.jqueryPlugins = jqueryPlugins;
+      asked.jqueryPlugins = true;
+    }
+
+    // Question 7 is planned (PLAN.md §1); 8 is built (ADR-038).
     const ai = await askAi(prompter);
     if (ai === undefined) return cancelled(io);
     Object.assign(answers, ai);
@@ -143,6 +222,9 @@ export async function runInit(
     output: answers.output,
     react: answers.react,
     language: answers.language,
+    styling: answers.styling,
+    ...(asked.bootstrapJs ? { bootstrapJs: answers.bootstrapJs } : {}),
+    ...(asked.jqueryPlugins ? { jqueryPlugins: answers.jqueryPlugins } : {}),
     ai: answers.ai,
     ...(answers.aiModel !== undefined ? { aiModel: answers.aiModel } : {}),
     ...(answers.aiBaseUrl !== undefined
@@ -214,6 +296,24 @@ async function askAi(prompter: Prompter): Promise<AiAnswers | undefined> {
 function cancelled(io: Io): number {
   io.print("Cancelled; nothing was saved.");
   return 1;
+}
+
+/** package.json's dependency names, for the library registry. */
+function packageDeps(root: string): string[] {
+  try {
+    const raw: unknown = JSON.parse(
+      readFileSync(join(root, "package.json"), "utf8"),
+    );
+    if (typeof raw !== "object" || raw === null) return [];
+    const keys = (v: unknown) =>
+      typeof v === "object" && v !== null ? Object.keys(v) : [];
+    return [
+      ...("dependencies" in raw ? keys(raw.dependencies) : []),
+      ...("devDependencies" in raw ? keys(raw.devDependencies) : []),
+    ];
+  } catch {
+    return [];
+  }
 }
 
 /** Server JS and templates (the scan needs nothing else). */
