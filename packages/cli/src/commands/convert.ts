@@ -24,13 +24,20 @@ import { loadRuntime } from "../app/runtime";
 import { scanApp } from "../app/scan";
 import { convertViews, findTemplates } from "../app/views";
 import { zipFiles } from "../app/zip";
+import { loadConfig, type ResolvedConfig } from "../config";
+import { appToJavaScript } from "../javascript";
 import { runCheck } from "./check";
+import { unsupported } from "./settings";
 import { formatIssue, type Io } from "./file";
 
 export type ConvertOptions = {
+  // Flags; unset ones come from the app's ejs2react.config.ts, then defaults.
   /** A folder, or a path ending in .zip. */
-  out: string;
-  verify: boolean;
+  out?: string;
+  verify?: boolean;
+  language?: ResolvedConfig["language"];
+  react?: ResolvedConfig["react"];
+  output?: ResolvedConfig["output"];
   /** Write into a folder that isn't empty. */
   force: boolean;
   /** Then build the new app and compare it with the old one in a browser. */
@@ -53,7 +60,25 @@ export async function runConvert(
     io.print(`✘ Not a folder: ${dir ?? "."}`);
     return 2;
   }
-  const out = resolve(io.cwd, options.out);
+  const loaded = loadConfig(root, {
+    ...(options.out !== undefined ? { out: options.out } : {}),
+    ...(options.verify !== undefined ? { verify: options.verify } : {}),
+    ...(options.language ? { language: options.language } : {}),
+    ...(options.react ? { react: options.react } : {}),
+    ...(options.output ? { output: options.output } : {}),
+  });
+  if (!loaded.ok) {
+    io.print(`✘ ${loaded.error}`);
+    return 2;
+  }
+  const config = loaded.value.config;
+  const notYet = unsupported(config);
+  if (notYet) {
+    io.print(`✘ ${notYet}`);
+    return 2;
+  }
+  if (loaded.value.file) io.print(`Settings from ${loaded.value.file}`);
+  const out = resolve(io.cwd, config.out);
   const asZip = out.toLowerCase().endsWith(".zip");
   if (asZip && options.check) {
     io.print(
@@ -68,7 +93,7 @@ export async function runConvert(
     !options.force
   ) {
     io.print(
-      `✘ ${options.out} already exists and isn't empty. Pick another --out, or add --force to write over it.`,
+      `✘ ${config.out} already exists and isn't empty. Pick another --out, or add --force to write over it.`,
     );
     return 2;
   }
@@ -102,13 +127,15 @@ export async function runConvert(
     findTemplates(texts.keys(), scan).map((p) => [p, texts.get(p) ?? ""]),
   );
   const { pages } = await convertViews(templates, scan, {
-    verify: options.verify,
+    verify: config.verify,
   });
 
   // 4. Generate the new project
   const app = generateApp({ name, files, scan, pages, runtime: loadRuntime() });
+  if (config.language === "javascript")
+    await appToJavaScript(app.files, app.pageFiles);
   const verified =
-    options.verify && pages.every((p) => pageVerdict(p) === "verified");
+    config.verify && pages.every((p) => pageVerdict(p) === "verified");
   app.files.set(
     "MIGRATION_REPORT.html",
     renderReport({
@@ -183,12 +210,12 @@ export async function runConvert(
   io.print(
     verified
       ? "✔ Verified: every page renders the same DOM as its EJS template."
-      : options.verify
+      : config.verify
         ? "✘ Not every page is verified. See above and MIGRATION_REPORT.html."
         : "– Verification skipped (--no-verify).",
   );
   const failed = pages.some((p) => p.status === "failed");
-  const code = !options.verify ? (failed ? 1 : 0) : verified ? 0 : 1;
+  const code = !config.verify ? (failed ? 1 : 0) : verified ? 0 : 1;
 
   if (options.check) {
     io.print("");
