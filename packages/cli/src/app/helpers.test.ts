@@ -1,6 +1,11 @@
 import { parse } from "acorn";
 import { describe, expect, it } from "vitest";
-import { findHelpers, freeNames, renderHelpersModule } from "./helpers";
+import {
+  findHelpers,
+  freeNames,
+  packageName,
+  renderHelpersModule,
+} from "./helpers";
 import { parseJs, type AnyNode } from "./js";
 
 function helpers(source: string, app = "app") {
@@ -35,6 +40,35 @@ other.locals.nope = function () {};`);
     ]);
     expect(found[1]?.source).toBe('(c) => "$" + (c / 100).toFixed(2)');
     expect(found[2]?.source).toMatch(/^function slug\(s\)/);
+  });
+
+  it("npm packages as helpers: imported in the browser; Node modules and local files aren't", () => {
+    const found = helpers(`
+var pluralize = require("pluralize");
+var fs = require("fs");
+app.locals.pluralize = pluralize;
+app.locals.dayjs = require("dayjs/esm");
+app.locals.read = fs;
+app.locals.path = require("node:path");
+app.locals.own = require("./lib/format");`);
+    expect(found.map((h) => [h.name, h.package])).toEqual([
+      ["pluralize", "pluralize"],
+      ["dayjs", "dayjs/esm"],
+    ]);
+    const esm = parseJs(
+      "app.mjs",
+      'import slugify from "@sindresorhus/slugify";\napp.locals.slug = slugify;',
+    );
+    if (!esm) throw new Error("didn't parse");
+    expect(findHelpers(esm, "app").map((h) => h.package)).toEqual([
+      "@sindresorhus/slugify",
+    ]);
+    expect(renderHelpersModule(found)).toContain(
+      'import helper0 from "pluralize";\nimport helper1 from "dayjs/esm";',
+    );
+    expect(renderHelpersModule(found)).toContain('"dayjs": helper1,');
+    expect(packageName("@scope/x/y")).toBe("@scope/x");
+    expect(packageName("dayjs/esm")).toBe("dayjs");
   });
 
   it("names what a helper needs from the server", () => {

@@ -125,9 +125,11 @@ ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summar
       ? `<li>Added to <code>apps/server/package.json</code> because the code uses them: ${input.addedDependencies.map((d) => `<code>${esc(d)}</code>`).join(", ")}. <strong>Pin their versions.</strong></li>`
       : "",
     ...scan.helpers.map((h) =>
-      h.serverNames.length === 0
-        ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>): copied unchanged into <code>apps/web/src/helpers.ts</code>, so the pages can call it in the browser. It stays on the server too.</li>`
-        : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. Pages that call it need it imported by hand.</li>`,
+      h.package !== undefined
+        ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) is the npm package <code>${esc(h.package)}</code>: <code>apps/web/src/helpers.ts</code> imports it, and it's in <code>apps/web/package.json</code>. Check that it works in a browser (most small libraries do).</li>`
+        : h.serverNames.length === 0
+          ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>): copied unchanged into <code>apps/web/src/helpers.ts</code>, so the pages can call it in the browser. It stays on the server too.</li>`
+          : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. Pages that call it need it imported by hand.</li>`,
     ),
     input.envNames.length
       ? `<li><code>.env.example</code> lists the variables the server reads: ${input.envNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}. Values are never copied.</li>`

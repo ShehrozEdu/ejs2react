@@ -12,7 +12,7 @@ import { isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { componentName, type Shape } from "@ejs2react/core";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
-import { renderHelpersModule } from "./helpers";
+import { packageName, renderHelpersModule } from "./helpers";
 import type { AppScan } from "./scan";
 import type { PageResult } from "./views";
 
@@ -182,10 +182,17 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
         typecheck: "tsc --noEmit",
         preview: "vite preview",
       },
-      dependencies: versions(
-        ["react", "react-dom", "react-router"],
-        input.react,
-      ),
+      dependencies: sortKeys({
+        ...versions(["react", "react-dom", "react-router"], input.react),
+        // helpers imported from npm packages: the version the server uses
+        ...Object.fromEntries(
+          scan.helpers.flatMap((h) => {
+            if (h.package === undefined) return [];
+            const name = packageName(h.package);
+            return [[name, listed[name] ?? "latest"]];
+          }),
+        ),
+      }),
       devDependencies: versions(
         [
           "@types/react",
