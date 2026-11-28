@@ -9,7 +9,7 @@ import type { Issue } from "../issue";
 import { BLOCK_ELEMENTS, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, printAttribute, templateLiteral } from "./attributes";
 
-export type Helper = "styleToObject" | "escapeHtml";
+export type Helper = "styleToObject" | "escapeHtml" | "inlineHandlers";
 
 /** Where an included partial lives as a component. */
 export type IncludeTarget = { name: string; importPath: string };
@@ -211,6 +211,7 @@ export class JsxPrinter {
       typeAttr?.value?.length === 1 && typePart?.kind === "text"
         ? typePart.value.trim().toLowerCase()
         : undefined;
+    const handlers: string[] = [];
     const attrs = n.attrs
       .map((a) =>
         printAttribute(a, {
@@ -219,10 +220,16 @@ export class JsxPrinter {
           inSvg,
           warn: (issue) => this.warnings.push(issue),
           needHelper: (h) => this.helpers.add(h),
+          inlineHandler: (name, code) =>
+            handlers.push(`${JSON.stringify(name)}: ${code}`),
         }),
       )
       .filter((a) => a !== "");
     if (extraAttr) attrs.unshift(extraAttr);
+    if (handlers.length > 0) {
+      this.helpers.add("inlineHandlers");
+      attrs.push(`ref={inlineHandlers({ ${handlers.join(", ")} })}`);
+    }
 
     let children = n.children;
 

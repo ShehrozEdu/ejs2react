@@ -79,7 +79,18 @@ describe("generateComponent", () => {
         '<label for="q" class="btn <%= size %>" tabindex="1">Q</label><input id="q" value="<%= q %>" disabled onclick="go()" style="font-size: 12px; color: red" data-id="7">',
       ),
     ).toMatchInlineSnapshot(`
-      "export type PageProps = {
+      "/** Puts inline handlers (onclick="…") back on the element, so the browser runs them as before (added by ejs2react). */
+      function inlineHandlers(handlers: Record<string, string | undefined>) {
+        return (element: Element | null) => {
+          if (!element) return;
+          for (const [name, code] of Object.entries(handlers)) {
+            if (code === undefined) element.removeAttribute(name);
+            else element.setAttribute(name, code);
+          }
+        };
+      }
+
+      export type PageProps = {
         q: string;
         size: string;
       };
@@ -98,6 +109,7 @@ describe("generateComponent", () => {
               disabled
               style={{ fontSize: "12px", color: "red" }}
               data-id="7"
+              ref={inlineHandlers({ onclick: "go()" })}
             />
           </>
         );
@@ -114,6 +126,24 @@ describe("generateComponent", () => {
     expect(out).toContain('<input type="RESET" value="Undo" />');
     expect(out).toContain('<input type="hidden" name="id" value={id} />');
     expect(out).toContain('<input name="q" defaultValue="x" />');
+  });
+
+  it("inline handlers are put back on the element by a ref, with their data", async () => {
+    const r = await generate(
+      `<ul><% todos.forEach(function (t) { %><li><label ondblclick="edit('<%= t.title %>')" onKeyUp="esc(event)"><%= t.title %></label></li><% }) %></ul><input onchange="<%= code %>">`,
+    );
+    expect(r.code).toContain(
+      "<label\n              ref={inlineHandlers({\n                ondblclick: `edit('${t.title}')`,\n                onkeyup: \"esc(event)\",\n              })}\n            >",
+    );
+    expect(r.code).toContain(
+      "<input ref={inlineHandlers({ onchange: String(code) })} />",
+    );
+    expect(r.code).toContain("function inlineHandlers(");
+    expect(r.warnings.map((w) => w.code)).toEqual([
+      "INLINE_EVENT_HANDLER",
+      "INLINE_EVENT_HANDLER",
+      "INLINE_EVENT_HANDLER",
+    ]);
   });
 
   it("key/ref attributes are dropped with a warning (React never renders them)", async () => {

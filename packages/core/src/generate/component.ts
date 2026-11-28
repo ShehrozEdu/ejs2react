@@ -8,7 +8,7 @@ import { inferProps } from "../infer/infer";
 import { printShape, type Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
-import { STYLE_TO_OBJECT_SOURCE } from "./attributes";
+import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
 import { componentName } from "./naming";
 
 export { componentName };
@@ -97,6 +97,7 @@ export type GeneratedComponent = {
 const HELPER_SOURCE: Record<Helper, string> = {
   styleToObject: STYLE_TO_OBJECT_SOURCE,
   escapeHtml: ESCAPE_HTML_SOURCE,
+  inlineHandlers: INLINE_HANDLERS_SOURCE,
 };
 
 export async function generateComponent(
