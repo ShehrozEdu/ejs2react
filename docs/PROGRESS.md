@@ -58,6 +58,12 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`NodeJS.ProcessEnv` and `delete` on an index signature**: building a child process's environment (`cli/src/app/browser-check.ts`)
 - **Injecting a dependency for tests**: `buildApp(dir, steps, onDone, run = runCommand)`, a fake `run` in the test (`cli/src/app/build.ts`)
 - **Promises around callback APIs**: `new Promise` around `spawn` and `server.listen`; `once(child, "exit")` from `node:events` (`cli/src/app/build.ts`, `browser-check.ts`)
+- **zod `z.input` / `z.output`**: what a person writes (all optional) vs. the result after `.default()`s (`cli/src/config.ts`)
+- **A union from an `as const` array**: `(typeof OUTPUTS)[number]` (`cli/src/config.ts`)
+- **Generic method in an object type**: `select: <T>(q: …) => Promise<T | undefined>`, so each question keeps its own answer type (`cli/src/commands/init.ts`)
+- **`satisfies` on an array before `.map`**: `[…] satisfies Choice<Output>[]` keeps `value` as the literal union (`cli/src/commands/init.ts`)
+- **Generic key sets**: `typed<K extends string>(cmd, names: readonly K[]): Partial<Record<K, unknown>>` (`cli/src/program.ts`)
+- **A recursive switch over a library's node union**: free-variable analysis on acorn's `AnyNode` (`cli/src/app/helpers.ts`)
 
 ---
 
@@ -71,6 +77,17 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-11-28: deep test (own blog app), 3.3 helpers, 3.7 config, 3.8 init, JavaScript output
+
+- **Deep test:** wrote `fixtures/apps/blog`, an express-generator app (`bin/www`, Express 4, routers, split header/footer partials, a POST form that re-renders with 422, a GET search form, a 404 handler, dates, `res.locals` from middleware, an `app.locals.formatDate` helper), plus an ES-module Express 5 shop in the scratchpad. Ran `convert --check` on both, and drove the form flows by hand in Chrome on the old and new app.
+- **Bugs found and fixed:** (1) core: whitespace next to an if/loop that renders inline content was dropped (`Tags: ` + links, a space before an error `<span>`); `isLayout` now looks at what the block renders at that edge. (2) verify: `value=""` on a text input = no value (React leaves it out; buttons keep it). (3) `check` ran `app.js` instead of `bin/www` (now the start script). (4) pages calling `formatDate` crashed in the browser: 3.3 below. (5) `check` didn't say _why_ a page was empty: it now reports new console errors first. (6) Express's own 404 page (`res.send` of a document) was wrapped in a `<div>` and lost its title: non-page answers now render like the browser showed them. (7) `<option selected>` set as a property by React differed from the attribute: the check compares the live state. (8) latent: after a POST re-render React reused the page, so changed `defaultValue`s wouldn't show; pages now remount per navigation. (9) `.mjs` config files didn't load.
+- **Verified by running it:** all 6 apps pass the browser check (route-separation 7, ejs 1, auth 4, error-pages 4, view-locals 3, blog 10), the ES-module shop 5/5, the blog in JavaScript 10/10. Form flows (empty/short/valid post, cookie form, search, back button) give the same pages in both apps.
+- **3.3 (ADR-028):** `app.locals.x = function/arrow/declared function` is copied to `apps/web/src/helpers.ts` when its free variables are all browser globals; the runtime passes helpers to every page (route data wins, like Express). Others are listed with the names they need.
+- **3.7/3.8 (ADR-029):** `ejs2react.config.ts` (zod, `defineConfig`), defaults < file < typed flags; `init` scans, asks questions 1–3 (planned answers visible but disabled), saves the file; `--yes` for scripts. Question 3 is real: `--language javascript` writes the verified TSX with the types stripped (TypeScript compiler, JSX preserved) and a JavaScript Vite app.
+- **Tests:** 240, `npm run check` green.
+- **TS concepts learned:** zod input/output types, unions from `as const` arrays, generic methods in object types, `satisfies` before `.map`, generic key sets, recursive switches over a library union.
+- **Next task:** 3.0 React 18 emitter (titles and head tags without React 19's hoisting; a React 18 renderer in the verifier). Then the walkthrough.
 
 ### 2026-11-28: 3.9 build step + 3.10 browser check
 
