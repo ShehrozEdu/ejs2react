@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../config";
 import { runInit, type Choice, type Prompter } from "./init";
+import { unsupported } from "./settings";
 
 const BLOG = join(import.meta.dirname, "../../../../fixtures/apps/blog");
 
@@ -49,6 +50,7 @@ describe("ejs2react init", () => {
       "react-express",
       19,
       "javascript",
+      "keep",
       "off",
     ]);
     const code = await runInit(
@@ -65,6 +67,7 @@ describe("ejs2react init", () => {
       "1. What should the app become?",
       "2. Which React version?",
       "3. Which language for the components?",
+      "4. The app's CSS?",
       "8. Pages ejs2react can't convert or prove: what should happen to them?",
     ]);
     // planned answers are shown, but can't be picked
@@ -85,6 +88,7 @@ describe("ejs2react init", () => {
       "react-express",
       19,
       "typescript",
+      "keep",
       "openai",
       "llama-3.3-70b",
       "https://api.groq.com/openai/v1",
@@ -97,7 +101,7 @@ describe("ejs2react init", () => {
         prompter,
       ),
     ).toBe(0);
-    expect(asked.slice(3).map((q) => q.message)).toEqual([
+    expect(asked.slice(4).map((q) => q.message)).toEqual([
       "8. Pages ejs2react can't convert or prove: what should happen to them?",
       "Which model?",
       "The API's base URL?",
@@ -120,6 +124,7 @@ describe("ejs2react init", () => {
       "react-express",
       19,
       "typescript",
+      "keep",
       "ollama",
       "qwen2.5-coder",
     ]);
@@ -142,6 +147,7 @@ describe("ejs2react init", () => {
       "react-express",
       19,
       "typescript",
+      "keep",
       "ollama",
       "  ",
     ]);
@@ -153,6 +159,59 @@ describe("ejs2react init", () => {
         blank.prompter,
       ),
     ).rejects.toThrow("A model name is needed.");
+  });
+
+  it("questions 5 and 6 only when the templates load Bootstrap JS or jQuery; planned answers can't be picked", async () => {
+    const dir = blog();
+    writeFileSync(
+      join(dir, "views", "partials", "scripts.ejs"),
+      '<script src="/js/jquery.min.js"></script><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>',
+    );
+    const { prompter, asked } = fakePrompter([
+      "react-express",
+      19,
+      "typescript",
+      "keep",
+      "keep",
+      "keep",
+      "off",
+    ]);
+    expect(
+      await runInit(
+        undefined,
+        { yes: false, force: false },
+        io(dir, []),
+        prompter,
+      ),
+    ).toBe(0);
+    expect(asked.slice(3, 6).map((q) => q.message)).toEqual([
+      "4. The app's CSS?",
+      "5. Bootstrap's JavaScript (found in your templates)?",
+      "6. jQuery and page plugins (found in your templates)?",
+    ]);
+    expect(
+      asked
+        .slice(3, 6)
+        .map((q) => q.options.filter((o) => o.disabled).map((o) => o.value)),
+    ).toEqual([["modernize"], ["react-bootstrap"], ["replace"]]);
+    const loaded = loadConfig(dir);
+    expect(loaded.ok && loaded.value.config).toMatchObject({
+      styling: "keep",
+      bootstrapJs: "keep",
+      jqueryPlugins: "keep",
+    });
+  });
+
+  it("a planned answer typed into the config is refused with a clear message", () => {
+    const dir = blog();
+    writeFileSync(
+      join(dir, "ejs2react.config.json"),
+      JSON.stringify({ bootstrapJs: "react-bootstrap" }),
+    );
+    const loaded = loadConfig(dir);
+    expect(loaded.ok && unsupported(loaded.value.config)).toBe(
+      'bootstrapJs: "react-bootstrap" is planned but not built yet. Use "keep" (the default).',
+    );
   });
 
   it("--yes takes the recommended answers without asking", async () => {

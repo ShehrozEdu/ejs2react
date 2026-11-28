@@ -27,6 +27,15 @@ export const ConfigSchema = z
     out: z.string().min(1).default("ejs2react-app"),
     /** Render and compare old vs new while converting. */
     verify: z.boolean().default(true),
+    /** Question 4: the app's CSS. "modernize" is planned (PLAN.md §1). */
+    styling: z.enum(["keep", "modernize"]).default("keep"),
+    /**
+     * Question 5: Bootstrap's JavaScript. "keep": its bundle loads once in
+     * index.html (ADR-041); "react-bootstrap" is planned.
+     */
+    bootstrapJs: z.enum(["keep", "react-bootstrap"]).default("keep"),
+    /** Question 6: jQuery plugins. "keep": listed for a person; "replace" is planned. */
+    jqueryPlugins: z.enum(["keep", "replace"]).default("keep"),
     /**
      * Question 8: pages ejs2react can't convert or prove. "handoff": a task
      * for your own AI tool; "ollama"/"openai": ask that model (ADR-035).

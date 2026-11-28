@@ -9,6 +9,7 @@ import {
 } from "@ejs2react/core";
 import type { AppHelper } from "./helpers";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
+import type { DetectedLibrary } from "./libraries";
 import type { PageResult } from "./views";
 
 export type ReportInput = {
@@ -22,6 +23,8 @@ export type ReportInput = {
   verified: boolean;
   /** Page template → its task for the person's AI tool (`convert --handoff`). */
   tasks?: ReadonlyMap<string, string>;
+  /** Front-end libraries the templates load (ADR-041). */
+  libraries?: readonly DetectedLibrary[];
 };
 
 /** A page's verdict, shared by the report and the CLI summary. */
@@ -198,6 +201,7 @@ ${scan.routes.map(routeRow).join("\n")}
 <h2>Pages</h2>
 ${input.pages.map(pageSection).join("\n")}
 
+${librariesSection(input.libraries ?? [])}
 <h2>Server changes (moved, please review)</h2>
 <ul>${serverChanges.join("\n")}</ul>
 
@@ -286,4 +290,32 @@ npm start          # Express serves the API and the React build on port ${scan.p
 - \`apps/web/\`: Vite + React. \`src/pages/\` holds the converted templates, \`src/views.ts\` maps each template to its component, and \`src/ejs2react/runtime.tsx\` fetches each page's data and handles links and forms.
 - In development, \`http://localhost:${scan.port}/<path>\` still shows the old EJS page, so you can compare both side by side.
 `;
+}
+
+/** What happens to each front-end library in the new app (ADR-041). */
+function librariesSection(libraries: readonly DetectedLibrary[]): string {
+  if (libraries.length === 0) return "";
+  const row = (d: DetectedLibrary): string => {
+    const where = d.tags.length
+      ? d.tags
+          .map(
+            (t) =>
+              `<code>${esc(t.url)}</code> <span class="muted">in ${esc(t.template)}</span>`,
+          )
+          .join("<br>")
+      : `<span class="muted">package.json only</span>`;
+    const what = {
+      global: d.tags.some((t) => t.type === "script")
+        ? `<span class="ok">Loaded once in <code>apps/web/index.html</code></span>: it works on whatever React renders.`
+        : "Nothing to move: no script tag loads it.",
+      "per-page": `<span class="warn">Needs a person</span>: each page starts it on its own elements, and React renders after the page's scripts ran. Start it in a <code>useEffect</code>, or leave the page as EJS for now.`,
+      style: `<span class="ok">Kept</span>: the stylesheet loads as before.`,
+    }[d.library.kind];
+    return `<tr><td>${esc(d.library.name)}</td><td>${where}</td><td>${what}</td><td class="muted">${esc(d.library.react ?? "")}</td></tr>`;
+  };
+  return `<h2>Front-end libraries</h2>
+<p>React doesn't run a <code>&lt;script src&gt;</code> it renders. Libraries that work on the whole document were moved to <code>apps/web/index.html</code> so they load once; the others are listed for you.</p>
+<table><tr><th>Library</th><th>Loaded by</th><th>In the new app</th><th>In React instead</th></tr>
+${libraries.map(row).join("")}
+</table>`;
 }

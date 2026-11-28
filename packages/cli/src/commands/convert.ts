@@ -23,6 +23,7 @@ import {
 } from "@ejs2react/core";
 import { runAiFix } from "../ai/run";
 import { generateApp } from "../app/generate";
+import { detectLibraries } from "../app/libraries";
 import { pageModule, untypedFields } from "../app/register";
 import {
   helperProps,
@@ -190,8 +191,12 @@ export async function runConvert(
     }
   }
 
+  // Front-end libraries the templates load (ADR-041)
+  const libraries = detectLibraries(templates, pkg.deps);
+
   // 4. Generate the new project
   const app = generateApp({
+    libraries,
     name,
     files,
     scan,
@@ -232,6 +237,7 @@ export async function runConvert(
       exists: (p) => files.has(p),
       verified,
       tasks: taskFiles,
+      libraries,
     }),
   );
   app.files.set("README.md", renderReadme(name, scan));
@@ -494,17 +500,25 @@ function readProject(root: string, out: string): Map<string, Uint8Array> {
 function readPackage(
   bytes: Uint8Array | undefined,
   decoder: TextDecoder,
-): { name?: string; main?: string } {
-  if (!bytes) return {};
+): { name?: string; main?: string; deps: string[] } {
+  if (!bytes) return { deps: [] };
   try {
     const raw: unknown = JSON.parse(decoder.decode(bytes));
-    if (typeof raw !== "object" || raw === null) return {};
-    const result: { name?: string; main?: string } = {};
+    if (typeof raw !== "object" || raw === null) return { deps: [] };
+    const result: { name?: string; main?: string; deps: string[] } = {
+      deps: [],
+    };
+    const add = (deps: unknown) => {
+      if (typeof deps === "object" && deps !== null)
+        result.deps.push(...Object.keys(deps));
+    };
+    if ("dependencies" in raw) add(raw.dependencies);
+    if ("devDependencies" in raw) add(raw.devDependencies);
     if ("name" in raw && typeof raw.name === "string") result.name = raw.name;
     if ("main" in raw && typeof raw.main === "string")
       result.main = raw.main.replace(/^\.\//, "");
     return result;
   } catch {
-    return {};
+    return { deps: [] };
   }
 }
