@@ -289,7 +289,7 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] Wizard question 7 (raw HTML: sanitize with DOMPurify · trust · TODO) (2026-11-28, ADR-042)
 - [x] Wizard question 9 (package manager from the lockfile: npm, pnpm, yarn; Bun planned) (2026-11-28, ADR-043)
 - [x] Library registry (`satisfies`): detection, document-wide libraries loaded once in index.html, the report's libraries section (2026-11-28, ADR-041)
-- [ ] Next.js target
+- [x] Next.js target: `output: "nextjs"`, server-rendered pages, Express kept for the API and forms (2026-11-28, ADR-045)
 - [x] Handlebars parser (a new parser producing the same IR): `file`/`verify` on `.hbs`, proven against the real engine (2026-11-28, ADR-040)
 - [x] Handlebars in app mode: layouts (`{{{body}}}`, hbs's layout.hbs, express-handlebars' layouts/main) spliced into each page (2026-11-28, ADR-044)
 - [x] Page-by-page migration: a page that isn't converted stays an EJS page in the new app (2026-11-28, ADR-039)
