@@ -4,6 +4,7 @@ import { runCheck } from "./commands/check";
 import { runConvert } from "./commands/convert";
 import { runFile, type Io } from "./commands/file";
 import { runInit, type Prompter } from "./commands/init";
+import { runVerify } from "./commands/verify";
 import type { ResolvedConfig } from "./config";
 import { CLI_VERSION } from "./version";
 
@@ -122,12 +123,21 @@ export function createProgram(
     .option("-o, --out <dir>", "where to write the components", "ejs2react-out")
     .option("--no-verify", "skip rendering and comparing old vs new")
     .option("--no-typecheck", "skip type-checking the generated code")
+    .option(
+      "--handoff",
+      "if it can't convert or verify, write ejs2react-fixes.md: a task for your own AI tool (check its answer with `verify`)",
+    )
     .addOption(languageOption())
     .addOption(reactOption())
     .action(
       async (
         template: string,
-        opts: { data?: string; out: string; typecheck: boolean },
+        opts: {
+          data?: string;
+          out: string;
+          typecheck: boolean;
+          handoff?: boolean;
+        },
         cmd: Command,
       ) => {
         const flags = typed(cmd, ["verify", "language", "react"]);
@@ -139,10 +149,45 @@ export function createProgram(
             ...(opts.data !== undefined ? { data: opts.data } : {}),
             out: opts.out,
             typecheck: opts.typecheck,
+            handoff: opts.handoff ?? false,
             ...(typeof flags.verify === "boolean"
               ? { verify: flags.verify }
               : {}),
             ...(language ? { language } : {}),
+            ...(react ? { react } : {}),
+          },
+          io,
+        );
+      },
+    );
+
+  program
+    .command("verify")
+    .description(
+      "prove that a component you (or your AI tool) wrote renders the same as an EJS template",
+    )
+    .argument("<template>", "path to the .ejs page")
+    .argument("<component>", "the component file (.tsx/.jsx)")
+    .option(
+      "-d, --data <json>",
+      "sample data: a JSON object, or an array of objects (default: generated, if ejs2react can read the template)",
+    )
+    .option("--no-typecheck", "skip type-checking the component")
+    .addOption(reactOption())
+    .action(
+      async (
+        template: string,
+        component: string,
+        opts: { data?: string; typecheck: boolean },
+        cmd: Command,
+      ) => {
+        const react = asReact(typed(cmd, ["react"]).react);
+        process.exitCode = await runVerify(
+          template,
+          component,
+          {
+            ...(opts.data !== undefined ? { data: opts.data } : {}),
+            typecheck: opts.typecheck,
             ...(react ? { react } : {}),
           },
           io,
