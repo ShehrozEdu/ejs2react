@@ -72,6 +72,7 @@ describe("Issue", () => {
       | "INCLUDE_NOT_FOUND"
       | "RAW_HTML"
       | "INLINE_EVENT_HANDLER"
+      | "RESERVED_ATTRIBUTE"
       | "KEPT_CODE"
       | "DOCUMENT_ATTRIBUTES"
       | "LEGACY_SCRIPT"
