@@ -1,7 +1,12 @@
 // MIGRATION_REPORT.html: one self-contained page that says what was
 // converted, what was proven, what was moved untouched, and what needs a human.
 
-import { formatDiff, type Issue, type Shape } from "@ejs2react/core";
+import {
+  formatDiff,
+  type Issue,
+  type Shape,
+  type VerifyReport,
+} from "@ejs2react/core";
 import type { AppHelper } from "./helpers";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
 import type { PageResult } from "./views";
@@ -23,10 +28,21 @@ export type ReportInput = {
 export type PageVerdict = "verified" | "different" | "unverified" | "failed";
 
 export function pageVerdict(page: PageResult): PageVerdict {
-  if (page.status === "failed") return "failed";
-  const report = page.result.report;
-  if (!report) return "unverified";
-  return report.verified ? "verified" : "different";
+  switch (page.status) {
+    case "failed":
+      return "failed";
+    case "ai":
+      return page.ai.report.verified ? "verified" : "different";
+    case "converted": {
+      const report = page.result.report;
+      if (!report) return "unverified";
+      return report.verified ? "verified" : "different";
+    }
+    default: {
+      const never: never = page;
+      return never;
+    }
+  }
 }
 
 /**
@@ -90,33 +106,31 @@ export function renderReport(input: ReportInput): string {
       ? `<p class="warn">✎ A task for your AI tool: <a href="${esc(taskFile)}"><code>${esc(taskFile)}</code></a>. Its last step, <code>ejs2react verify --app</code>, proves the answer.</p>`
       : "";
     const head = `<h3><code>${esc(p.template)}</code> ${badge(verdict)}</h3>${task}`;
-    if (p.status === "failed")
-      return `${head}<p class="bad">Not converted: ${issueLine(p.issue)}</p><p>The route still works on the server; the page shows a "not converted" message until it's fixed${taskFile ? "" : " (by hand, or with a task from <code>convert --handoff</code>)"}.</p>`;
-    const r = p.result;
     const out = input.pageFiles.get(p.template) ?? "";
-    const results = (r.report?.results ?? []).map((d) => {
-      switch (d.status) {
-        case "equal":
-          return `<li class="ok">✔ ${esc(d.name)}: same DOM</li>`;
-        case "different":
-          return `<li class="bad">✘ ${esc(d.name)}: ${d.diffs.length} difference(s)<ul>${d.diffs
-            .slice(0, 10)
-            .map((x) => `<li><code>${esc(formatDiff(x))}</code></li>`)
-            .join("")}</ul></li>`;
-        case "react-failed":
-          return `<li class="bad">✘ ${esc(d.name)}: ${esc(d.issue.message)}</li>`;
-        case "skipped":
-          return `<li class="muted">– ${esc(d.name)}: skipped (the original template can't render this data: ${esc(firstLine(d.issue.message))})</li>`;
-        default: {
-          const never: never = d;
-          return never;
-        }
-      }
-    });
+    if (p.status === "failed")
+      return `${head}<p class="bad">Not converted: ${issueLine(p.issue)}</p><p>The route still works on the server; the page shows a "not converted" message until it's fixed${taskFile ? "" : " (by hand, with a task from <code>convert --handoff</code>, or by <code>convert --ai</code>)"}.</p>`;
+    if (p.status === "ai") {
+      const a = p.ai;
+      return `${head}
+<p class="warn">✎ ejs2react ${a.before === "failed" ? "couldn't convert this page" : "converted this page, but it rendered differently"}. The AI fixer (<code>${esc(a.model)}</code>) wrote <code>${esc(out)}</code> on try ${a.tries}, and it's proven like the others${a.dataFromAi ? ", <strong>with test data the AI wrote too</strong>: read it below, the proof only covers what it runs. The server sends this page only the fields that data has" : ""}. Review it as you would a colleague's code.</p>
+<ul>${resultItems(a.report).join("")}</ul>
+${
+  a.dataFromAi
+    ? `<details><summary>The AI's test data</summary><pre><code>${esc(
+        JSON.stringify(
+          a.datasets.map((d) => d.data),
+          null,
+          2,
+        ),
+      )}</code></pre></details>`
+    : ""
+}`;
+    }
+    const r = p.result;
     const helpers = helperProps(r.props, scan.helpers);
     return `${head}
 <p>→ <code>${esc(out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
-<ul>${results.join("")}</ul>
+<ul>${(r.report ? resultItems(r.report) : []).join("")}</ul>
 ${helpers.length ? `<p class="warn">Helper functions the template calls: ${helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}. They came from <code>app.locals</code>/<code>res.locals</code> and can't travel as JSON: import them in the component instead.</p>` : ""}
 ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summary><ul>${r.warnings.map((w) => `<li>${issueLine(w)}</li>`).join("")}</ul></details>` : ""}`;
   };
@@ -191,6 +205,29 @@ ${scan.issues.length ? `<h2>Scanner notes</h2><ul>${scan.issues.map((i) => `<li>
 </body>
 </html>
 `;
+}
+
+/** One <li> per dataset: same DOM, the differences, or why it was skipped. */
+function resultItems(report: VerifyReport): string[] {
+  return report.results.map((d) => {
+    switch (d.status) {
+      case "equal":
+        return `<li class="ok">✔ ${esc(d.name)}: same DOM</li>`;
+      case "different":
+        return `<li class="bad">✘ ${esc(d.name)}: ${d.diffs.length} difference(s)<ul>${d.diffs
+          .slice(0, 10)
+          .map((x) => `<li><code>${esc(formatDiff(x))}</code></li>`)
+          .join("")}</ul></li>`;
+      case "react-failed":
+        return `<li class="bad">✘ ${esc(d.name)}: ${esc(d.issue.message)}</li>`;
+      case "skipped":
+        return `<li class="muted">– ${esc(d.name)}: skipped (the original template can't render this data: ${esc(firstLine(d.issue.message))})</li>`;
+      default: {
+        const never: never = d;
+        return never;
+      }
+    }
+  });
 }
 
 function badge(v: PageVerdict): string {

@@ -13,7 +13,13 @@ import { posix } from "node:path";
 import type { Shape } from "@ejs2react/core";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
 import { packageName, renderHelpersModule } from "./helpers";
-import { slugify, viewEntry, viewImport, viewName } from "./register";
+import {
+  pageModule,
+  slugify,
+  viewEntry,
+  viewImport,
+  viewName,
+} from "./register";
 import type { AppScan } from "./scan";
 import type { PageResult } from "./views";
 
@@ -119,8 +125,8 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
 
   const viewProps: Record<string, { props: Shape }> = {};
   for (const page of input.pages) {
-    if (page.status === "converted")
-      viewProps[page.template] = { props: page.result.props };
+    const output = pageOutput(page, scan);
+    if (output) viewProps[page.template] = { props: output.props };
   }
   out.set(
     "apps/server/ejs2react/server.cjs",
@@ -215,19 +221,17 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   const entries: string[] = [];
   const usedNames = new Set<string>();
   for (const page of input.pages) {
-    if (page.status !== "converted") continue;
-    const prefix =
-      scan.viewsDirs.length > 1 ? `${slugify(page.root || "root")}/` : "";
-    for (const f of page.result.files) {
-      const path = `apps/web/src/pages/${prefix}${f.module}.tsx`;
-      if (!out.has(path)) out.set(path, f.component.code);
+    const output = pageOutput(page, scan);
+    if (!output) continue;
+    for (const f of output.files) {
+      const path = `apps/web/src/pages/${f.module}.tsx`;
+      if (!out.has(path)) out.set(path, f.code);
     }
-    const module = `${prefix}${page.result.files[0]?.module ?? ""}`;
-    pageFiles.set(page.template, `apps/web/src/pages/${module}.tsx`);
-    const name = viewName(module, usedNames);
+    pageFiles.set(page.template, `apps/web/src/pages/${output.module}.tsx`);
+    const name = viewName(output.module, usedNames);
     usedNames.add(name);
-    imports.push(viewImport(name, module));
-    entries.push(viewEntry(page.template, name, page.result.props));
+    imports.push(viewImport(name, output.module));
+    entries.push(viewEntry(page.template, name, output.props));
   }
   out.set(
     "apps/web/src/views.ts",
@@ -427,6 +431,49 @@ function environmentNames(files: ReadonlyMap<string, Uint8Array>): string[] {
     });
   }
   return [...names].sort();
+}
+
+/**
+ * What a page puts in the React app: its modules (page first, then its
+ * partials; paths under src/pages, no extension) and the props it reads.
+ * Undefined for a page that wasn't converted.
+ */
+function pageOutput(
+  page: PageResult,
+  scan: AppScan,
+):
+  | { module: string; files: { module: string; code: string }[]; props: Shape }
+  | undefined {
+  switch (page.status) {
+    case "converted": {
+      const prefix =
+        scan.viewsDirs.length > 1 ? `${slugify(page.root || "root")}/` : "";
+      const files = page.result.files.map((f) => ({
+        module: `${prefix}${f.module}`,
+        code: f.component.code,
+      }));
+      return {
+        module: files[0]?.module ?? "",
+        files,
+        props: page.result.props,
+      };
+    }
+    case "ai": {
+      // The same path convert gives a page (ADR-034): one file, no partials.
+      const module = pageModule(page.template, page.root, scan.viewsDirs);
+      return {
+        module,
+        files: [{ module, code: page.ai.code }],
+        props: page.ai.props,
+      };
+    }
+    case "failed":
+      return undefined;
+    default: {
+      const never: never = page;
+      return never;
+    }
+  }
 }
 
 function json(value: unknown): string {

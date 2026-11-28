@@ -55,6 +55,39 @@ function typed<K extends string>(
   return out;
 }
 
+/** The AI fixer's flags, shared by `file` and `convert` (ADR-035). */
+type AiFlags = { ai?: string; model?: string; baseUrl?: string };
+const aiOption = () =>
+  new Option(
+    "--ai <provider>",
+    "if ejs2react can't convert or verify a page, ask a model (each answer is verified, at most 3 tries); key in EJS2REACT_AI_KEY",
+  ).choices(["ollama", "openai"]);
+const MODEL_HELP = "the --ai model (or EJS2REACT_AI_MODEL)";
+const BASE_URL_HELP =
+  "an OpenAI-compatible API (Groq, OpenRouter…; or EJS2REACT_AI_BASE_URL). Default: ollama's or OpenAI's";
+
+/**
+ * The model client from the flags: undefined without --ai, null after a
+ * usage error (already printed, exit code 2).
+ */
+function aiFrom(opts: AiFlags, io: Io): AiProvider | undefined | null {
+  if (opts.ai === undefined) return undefined;
+  const settings = aiSettings(
+    {
+      ai: opts.ai,
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.baseUrl !== undefined ? { baseUrl: opts.baseUrl } : {}),
+    },
+    process.env,
+  );
+  if (!settings.ok) {
+    io.print(`✘ ${settings.error}`);
+    process.exitCode = 2;
+    return null;
+  }
+  return openAiCompatible(settings.value);
+}
+
 const asLanguage = (v: unknown): ResolvedConfig["language"] | undefined =>
   v === "typescript" || v === "javascript" ? v : undefined;
 const asReact = (v: unknown): ResolvedConfig["react"] | undefined =>
@@ -129,17 +162,9 @@ export function createProgram(
       "--handoff",
       "if it can't convert or verify, write ejs2react-fixes.md: a task for your own AI tool (check its answer with `verify`)",
     )
-    .addOption(
-      new Option(
-        "--ai <provider>",
-        "if it can't convert or verify, ask a model (each answer is verified, at most 3 tries); key in EJS2REACT_AI_KEY",
-      ).choices(["ollama", "openai"]),
-    )
-    .option("--model <name>", "the --ai model (or EJS2REACT_AI_MODEL)")
-    .option(
-      "--base-url <url>",
-      "an OpenAI-compatible API (Groq, OpenRouter…; or EJS2REACT_AI_BASE_URL). Default: ollama's or OpenAI's",
-    )
+    .addOption(aiOption())
+    .option("--model <name>", MODEL_HELP)
+    .option("--base-url <url>", BASE_URL_HELP)
     .addOption(languageOption())
     .addOption(reactOption())
     .action(
@@ -159,23 +184,8 @@ export function createProgram(
         const flags = typed(cmd, ["verify", "language", "react"]);
         const language = asLanguage(flags.language);
         const react = asReact(flags.react);
-        let ai: AiProvider | undefined;
-        if (opts.ai !== undefined) {
-          const settings = aiSettings(
-            {
-              ai: opts.ai,
-              ...(opts.model !== undefined ? { model: opts.model } : {}),
-              ...(opts.baseUrl !== undefined ? { baseUrl: opts.baseUrl } : {}),
-            },
-            process.env,
-          );
-          if (!settings.ok) {
-            io.print(`✘ ${settings.error}`);
-            process.exitCode = 2;
-            return;
-          }
-          ai = openAiCompatible(settings.value);
-        }
+        const ai = aiFrom(opts, io);
+        if (ai === null) return;
         process.exitCode = await runFile(
           template,
           {
@@ -254,6 +264,9 @@ export function createProgram(
       "--handoff",
       "write ejs2react-fixes.md: a task for your own AI tool per page that isn't verified (check each answer with `verify --app`)",
     )
+    .addOption(aiOption())
+    .option("--model <name>", MODEL_HELP)
+    .option("--base-url <url>", BASE_URL_HELP)
     .addOption(languageOption())
     .addOption(reactOption())
     .action(
@@ -264,12 +277,14 @@ export function createProgram(
           force?: boolean;
           check?: boolean;
           handoff?: boolean;
-        },
+        } & AiFlags,
         cmd: Command,
       ) => {
         const flags = typed(cmd, ["verify", "language", "react"]);
         const language = asLanguage(flags.language);
         const react = asReact(flags.react);
+        const ai = aiFrom(opts, io);
+        if (ai === null) return;
         process.exitCode = await runConvert(
           dir,
           {
@@ -282,6 +297,7 @@ export function createProgram(
             force: opts.force ?? false,
             check: opts.check ?? false,
             handoff: opts.handoff ?? false,
+            ...(ai ? { ai } : {}),
           },
           io,
         );

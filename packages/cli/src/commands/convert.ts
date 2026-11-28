@@ -5,16 +5,25 @@
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { TextDecoder, TextEncoder } from "node:util";
-import { collectTemplates, formatDiff } from "@ejs2react/core";
+import {
+  collectTemplates,
+  formatDiff,
+  shapeOfData,
+  type AiProvider,
+} from "@ejs2react/core";
+import { runAiFix } from "../ai/run";
 import { generateApp } from "../app/generate";
-import { pageModule } from "../app/register";
+import { pageModule, untypedFields } from "../app/register";
 import {
   helperProps,
   pageVerdict,
@@ -34,7 +43,7 @@ import {
 import { zipFiles } from "../app/zip";
 import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
-import { appToJavaScript } from "../javascript";
+import { appToJavaScript, toJavaScript } from "../javascript";
 import { runCheck } from "./check";
 import { unsupported } from "./settings";
 import { formatIssue, type Io } from "./file";
@@ -53,6 +62,8 @@ export type ConvertOptions = {
   check?: boolean;
   /** Write a task for the person's AI tool per page that isn't verified (ADR-034). */
   handoff?: boolean;
+  /** Let this model fix each page that isn't verified; proven before use (ADR-036). */
+  ai?: AiProvider;
 };
 
 /** Where the original project sits inside the converted one. */
@@ -140,10 +151,37 @@ export async function runConvert(
   const templates = new Map(
     findTemplates(texts.keys(), scan).map((p) => [p, texts.get(p) ?? ""]),
   );
-  const { pages } = await convertViews(templates, scan, {
+  const converted = await convertViews(templates, scan, {
     verify: config.verify,
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
+  let pages = converted.pages;
+
+  // 3b. The built-in AI fixer: a model writes each page ejs2react couldn't,
+  //     and only a proven answer replaces it (ADR-036).
+  if (options.ai) {
+    const ai = options.ai;
+    const scratch =
+      config.language === "typescript"
+        ? mkdtempSync(join(tmpdir(), "ejs2react-ai-"))
+        : undefined;
+    try {
+      const fixed: PageResult[] = [];
+      for (const page of pages)
+        fixed.push(
+          (await aiFixPage(page, ai, {
+            scan,
+            templates,
+            config,
+            typecheckDir: scratch,
+            io,
+          })) ?? page,
+        );
+      pages = fixed;
+    } finally {
+      if (scratch) rmSync(scratch, { recursive: true, force: true });
+    }
+  }
 
   // 4. Generate the new project
   const app = generateApp({
@@ -159,18 +197,13 @@ export async function runConvert(
   const verified =
     config.verify && pages.every((p) => pageVerdict(p) === "verified");
 
-  // 4b. Handoff: one task per page ejs2react couldn't convert or prove
+  // 4b. Handoff: one task per page ejs2react (and the AI fixer) couldn't
+  //     convert or prove
   const tasks: PageTask[] = [];
   const taskFiles = new Map<string, string>(); // page template → its task
-  if (options.handoff) {
+  if (options.handoff || options.ai) {
     for (const page of pages) {
-      const task = pageTask(page, {
-        scan,
-        templates,
-        pageFiles: app.pageFiles,
-        files: app.files,
-        config,
-      });
+      const task = await pageTask(page, { scan, templates, config });
       if (!task) continue;
       tasks.push(task);
       taskFiles.set(page.template, task.file);
@@ -229,7 +262,16 @@ export async function runConvert(
     const target = app.pageFiles.get(p.template);
     io.print(`  ${mark} ${p.template}${target ? ` → ${target}` : ""}`);
     if (p.status === "failed") io.print(`      ${formatIssue(p.issue)}`);
-    else {
+    else if (p.status === "ai") {
+      io.print(
+        `      ✎ written by the AI fixer (try ${p.ai.tries}), proven${p.ai.dataFromAi ? " with the AI's own test data: read it in MIGRATION_REPORT.html" : ""}`,
+      );
+      const untyped = untypedFields(p.ai.props);
+      if (untyped.length > 0)
+        io.print(
+          `      ! no test data gave ${untyped.join(", ")} a value: the server sends ${untyped.length === 1 ? "it" : "them"} whole`,
+        );
+    } else {
       for (const r of p.result.report?.results ?? []) {
         if (r.status === "different")
           for (const d of r.diffs.slice(0, 3))
@@ -268,7 +310,7 @@ export async function runConvert(
     );
   else if (needWork > 0 && !options.handoff)
     io.print(
-      `Tip: add --handoff to write a task for your own AI tool per page that isn't verified; \`ejs2react verify --app\` then proves its answer.`,
+      `Tip: add --ai to let a model fix the pages that aren't verified, or --handoff to write a task for your own AI tool per page; \`ejs2react verify --app\` then proves its answer.`,
     );
   const failed = pages.some((p) => p.status === "failed");
   const code = !config.verify ? (failed ? 1 : 0) : verified ? 0 : 1;
@@ -296,38 +338,35 @@ export async function runConvert(
  * The task for a page that didn't convert, or converted but renders
  * differently. Paths are relative to the converted app, where it's run.
  */
-function pageTask(
+async function pageTask(
   page: PageResult,
   ctx: {
     scan: AppScan;
     templates: ReadonlyMap<string, string>;
-    pageFiles: ReadonlyMap<string, string>;
-    files: ReadonlyMap<string, string | Uint8Array>;
     config: ResolvedConfig;
   },
-): PageTask | undefined {
+): Promise<PageTask | undefined> {
+  if (page.status === "ai") return undefined; // already proven
   const verdict = pageVerdict(page);
   if (verdict !== "failed" && verdict !== "different") return undefined;
   const template = SERVER + page.template;
-  const sources = collectTemplates(template, (p) =>
-    p.startsWith(SERVER)
-      ? ctx.templates.get(p.slice(SERVER.length))
-      : undefined,
-  );
+  const sources = collectTemplates(template, serverLoader(ctx.templates));
   if (!sources.ok) return undefined;
   const module = pageModule(page.template, page.root, ctx.scan.viewsDirs);
   const slug = module.replaceAll("/", "-");
+  const javascript = ctx.config.language === "javascript";
+  const component = `apps/web/src/pages/${module}.${javascript ? "jsx" : "tsx"}`;
   const base = {
     template,
     sources: sources.value,
     react: ctx.config.react,
     language: ctx.config.language,
     app: true,
+    component,
   };
   const file = `ejs2react-fixes/${slug}.md`;
 
   if (page.status === "failed") {
-    const ext = ctx.config.language === "javascript" ? "jsx" : "tsx";
     return {
       file,
       fix: {
@@ -338,16 +377,14 @@ function pageTask(
             file: SERVER + (page.issue.file ?? page.template),
           }),
         ],
-        component: `apps/web/src/pages/${module}.${ext}`,
         // Nothing to infer props from: the AI writes the test data too.
         data: { path: `ejs2react-fixes/${slug}.data.json`, given: false },
       },
     };
   }
-  const component = ctx.pageFiles.get(page.template);
-  const code = component ? ctx.files.get(component) : undefined;
+  const tsx = page.result.files[0]?.component.code;
   const report = page.result.report;
-  if (!component || typeof code !== "string" || !report) return undefined;
+  if (tsx === undefined || !report) return undefined;
   return {
     file,
     fix: {
@@ -355,9 +392,71 @@ function pageTask(
       problems: [
         "Its component renders differently from the template (see below).",
       ],
-      component,
-      generated: code,
+      // What the app has: the same code as JavaScript when that's the setting
+      generated: javascript ? await toJavaScript(tsx, `${module}.tsx`) : tsx,
       failing: failingDatasets(report, page.result.datasets),
+    },
+  };
+}
+
+/** Reads "apps/server/<path>" from the original project's templates. */
+const serverLoader =
+  (templates: ReadonlyMap<string, string>) =>
+  (path: string): string | undefined =>
+    path.startsWith(SERVER)
+      ? templates.get(path.slice(SERVER.length))
+      : undefined;
+
+/**
+ * A page ejs2react couldn't convert or prove, fixed by the AI fixer: the
+ * proven page, or undefined (the page stays as it was).
+ */
+async function aiFixPage(
+  page: PageResult,
+  ai: AiProvider,
+  ctx: {
+    scan: AppScan;
+    templates: ReadonlyMap<string, string>;
+    config: ResolvedConfig;
+    typecheckDir: string | undefined;
+    io: Io;
+  },
+): Promise<PageResult | undefined> {
+  const verdict = pageVerdict(page);
+  if (page.status === "ai" || (verdict !== "failed" && verdict !== "different"))
+    return undefined;
+  const task = await pageTask(page, ctx);
+  if (!task) return undefined;
+  ctx.io.print("");
+  // A page that converted is proven against the same data that failed.
+  const known = page.status === "converted" ? page.result.datasets : undefined;
+  const fixed = await runAiFix(task.fix, ai, {
+    load: serverLoader(ctx.templates),
+    datasets: known,
+    typecheckDir: ctx.typecheckDir,
+    io: ctx.io,
+  });
+  if (!fixed?.report) return undefined;
+  const dataFromAi = known === undefined;
+  const datasets = known ?? fixed.data ?? [];
+  return {
+    template: page.template,
+    root: page.root,
+    status: "ai",
+    ai: {
+      code: `${fixed.code}\n`,
+      // ejs2react's own reading of the template when it had one; else what
+      // the proving data holds (the server sends exactly those fields).
+      props:
+        page.status === "converted"
+          ? page.result.props
+          : shapeOfData(datasets.map((d) => d.data)),
+      report: fixed.report,
+      datasets,
+      dataFromAi,
+      tries: fixed.tries,
+      model: ai.label,
+      before: page.status === "failed" ? "failed" : "different",
     },
   };
 }
