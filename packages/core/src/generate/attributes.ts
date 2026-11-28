@@ -75,6 +75,11 @@ export type AttrContext = {
   inSvg: boolean;
   warn: (issue: Issue) => void;
   needHelper: (name: "styleToObject") => void;
+  /**
+   * An inline handler (`onclick="…"`): its name and its code as a JS
+   * expression (a string). The element puts them back with a ref.
+   */
+  inlineHandler: (name: string, code: string) => void;
 };
 
 /** One HTML attribute → JSX attribute source (or "" when dropped). */
@@ -84,9 +89,23 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
   if (/^on[a-z]+$/.test(lower)) {
     ctx.warn({
       code: "INLINE_EVENT_HANDLER",
-      message: `Dropped the inline handler ${a.name}="${a.value ? partsText(a.value) : ""}". React needs a function; wire it up in a useEffect or an onClick prop.`,
+      message: `Kept the inline handler ${a.name}="${a.value ? partsText(a.value) : ""}": a ref puts it back on the element, and the browser runs it as before. Consider rewriting it as a React prop (onClick={…}).`,
       loc: a.loc,
     });
+    const value = a.value ?? [];
+    const [only] = value;
+    const code =
+      value.length === 0
+        ? '""'
+        : value.length === 1 && only?.kind === "text"
+          ? JSON.stringify(decodeHTMLAttribute(only.value))
+          : value.length === 1 && only?.kind === "expr"
+            ? `String(${only.code})`
+            : templateLiteral(value);
+    ctx.inlineHandler(
+      lower,
+      a.when === undefined ? code : `${a.when} ? ${code} : undefined`,
+    );
     return "";
   }
 
@@ -302,6 +321,23 @@ export function styleToObject(css: string): Record<string, string> {
   }
   return out;
 }
+
+/**
+ * The runtime side of inline handlers: a ref callback that sets them as real
+ * attributes, so the browser compiles and runs them exactly like the old page
+ * did (`this` is the element, `this.form` works). React itself only takes
+ * functions for events. Server rendering (and `verify`) never runs refs.
+ */
+export const INLINE_HANDLERS_SOURCE = `/** Puts inline handlers (onclick="…") back on the element, so the browser runs them as before (added by ejs2react). */
+function inlineHandlers(handlers: Record<string, string | undefined>) {
+  return (element: Element | null) => {
+    if (!element) return;
+    for (const [name, code] of Object.entries(handlers)) {
+      if (code === undefined) element.removeAttribute(name);
+      else element.setAttribute(name, code);
+    }
+  };
+}`;
 
 export const STYLE_TO_OBJECT_SOURCE = `/** Turns a CSS string into a React style object (added by ejs2react). */
 function styleToObject(css: string): Record<string, string> {
