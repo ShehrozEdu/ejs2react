@@ -4,13 +4,22 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import {
+  collectTemplates,
+  componentName,
   convertTemplate,
   formatDiff,
   type Dataset,
   type Issue,
+  type VerifyReport,
 } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
+import {
+  HANDOFF_FILE,
+  renderHandoff,
+  verifyCommand,
+  type Fix,
+} from "../handoff";
 import { toJavaScript } from "../javascript";
 import { typecheckFiles } from "../typecheck";
 import { unsupported } from "./settings";
@@ -25,6 +34,8 @@ export type FileOptions = {
   language?: ResolvedConfig["language"];
   react?: ResolvedConfig["react"];
   typecheck: boolean;
+  /** On failure, write ejs2react-fixes.md for the person's own AI tool. */
+  handoff?: boolean;
 };
 
 export type Io = {
@@ -83,26 +94,62 @@ export async function runFile(
     ...(config.react === 18 ? { react: REACT_18 } : {}),
     ...(datasets ? { datasets } : {}),
   });
+  const outDir = resolve(io.cwd, options.out);
+  const ext = javascript ? "jsx" : "tsx";
+  const fix = (more: Omit<Fix, "template" | "react" | "language">): Fix => ({
+    template: entry,
+    react: config.react,
+    language: config.language,
+    ...more,
+  });
+  const givenData =
+    options.data === undefined
+      ? undefined
+      : { path: toCore(resolve(io.cwd, options.data)), given: true };
+
   if (!result.ok) {
     io.print(`✘ Could not convert ${entry}`);
     io.print(`  ${formatIssue(result.error)}`);
+    if (!options.handoff) {
+      io.print("");
+      io.print(HANDOFF_TIP);
+      return 1;
+    }
+    const sources = collectTemplates(entry, load);
+    if (!sources.ok) {
+      io.print(`– No ${HANDOFF_FILE}: ${formatIssue(sources.error)}`);
+      return 1;
+    }
+    const name = componentName(entry);
+    handOff(
+      fix({
+        problems: [formatIssue(result.error)],
+        sources: sources.value,
+        component: toCore(resolve(outDir, `${name}.${ext}`)),
+        // Nothing to infer props from: the AI writes the test data too.
+        data: givenData ?? {
+          path: toCore(resolve(outDir, `${name}.data.json`)),
+          given: false,
+        },
+      }),
+      io,
+    );
     return 1;
   }
   const { files, warnings, report } = result.value;
 
   // Write the components (JavaScript: the same code, types stripped).
-  const outDir = resolve(io.cwd, options.out);
   const written: string[] = [];
+  const contents: string[] = [];
   for (const f of files) {
-    const target = resolve(outDir, `${f.module}.${javascript ? "jsx" : "tsx"}`);
+    const target = resolve(outDir, `${f.module}.${ext}`);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(
-      target,
-      javascript
-        ? await toJavaScript(f.component.code, `${f.module}.tsx`)
-        : f.component.code,
-    );
+    const code = javascript
+      ? await toJavaScript(f.component.code, `${f.module}.tsx`)
+      : f.component.code;
+    writeFileSync(target, code);
     written.push(target);
+    contents.push(code);
     io.print(`✔ ${f.template} → ${relative(io.cwd, target)}`);
   }
 
@@ -134,8 +181,71 @@ export async function runFile(
     return 0;
   }
 
+  printVerification(report, datasets ? "your data" : "generated test data", io);
+  if (report.verified) return 0;
+
+  const [page] = written;
+  const sources = collectTemplates(entry, load);
+  if (!options.handoff || page === undefined || !sources.ok) {
+    io.print("");
+    io.print(HANDOFF_TIP);
+    return 1;
+  }
+  const data = new Map(result.value.datasets.map((d) => [d.name, d.data]));
+  handOff(
+    fix({
+      problems: [
+        "Its component renders differently from the template (see below).",
+      ],
+      sources: sources.value,
+      component: toCore(page),
+      generated: contents[0] ?? "",
+      failing: report.results.flatMap((r) =>
+        r.status === "different"
+          ? [
+              {
+                name: r.name,
+                data: data.get(r.name),
+                problems: r.diffs.map(formatDiff),
+              },
+            ]
+          : r.status === "react-failed"
+            ? [
+                {
+                  name: r.name,
+                  data: data.get(r.name),
+                  problems: [r.issue.message],
+                },
+              ]
+            : [],
+      ),
+      // Without --data, `verify` infers the same test data again.
+      ...(givenData ? { data: givenData } : {}),
+    }),
+    io,
+  );
+  return 1;
+}
+
+const HANDOFF_TIP = `Tip: add --handoff to write ${HANDOFF_FILE}, a task for your own AI tool; \`ejs2react verify\` then proves its answer.`;
+
+function handOff(fix: Fix, io: Io): void {
+  writeFileSync(resolve(io.cwd, HANDOFF_FILE), renderHandoff(fix));
   io.print("");
-  io.print(`Verification (${datasets ? "your data" : "generated test data"}):`);
+  io.print(
+    `✎ Wrote ${HANDOFF_FILE}: a task for your own AI tool. When it has written ${fix.component}, prove it with:`,
+  );
+  io.print(`  ${verifyCommand(fix)}`);
+}
+
+/** The per-dataset results, React's warnings, and the verdict. */
+export function printVerification(
+  report: VerifyReport,
+  source: string,
+  io: Io,
+): void {
+  io.print("");
+  io.print(`Verification (${source}):`);
   for (const r of report.results) {
     switch (r.status) {
       case "equal":
@@ -177,7 +287,6 @@ export async function runFile(
       ? "✔ Verified: the React output matches the EJS output for every dataset that rendered."
       : "✘ Not verified. See the differences above.",
   );
-  return report.verified ? 0 : 1;
 }
 
 /** `views/a.ejs:3:5  UNBALANCED_HTML  <div> (line 3) …` */
@@ -189,7 +298,7 @@ export function formatIssue(issue: Issue): string {
 }
 
 /** `null` means the file was bad and an error was printed. */
-function readDatasets(path: string, io: Io): Dataset[] | null {
+export function readDatasets(path: string, io: Io): Dataset[] | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
