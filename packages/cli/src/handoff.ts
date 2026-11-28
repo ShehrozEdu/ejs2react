@@ -72,7 +72,17 @@ export function failingDatasets(
   });
 }
 
-export function renderHandoff(fix: Fix): string {
+/**
+ * The task as Markdown. "files" (default): for a person's AI tool, which
+ * writes files and runs `verify`. "chat": the prompt of the built-in fixer,
+ * which wants code blocks back and checks them itself.
+ */
+export function renderHandoff(
+  fix: Fix,
+  answer: "files" | "chat" = "files",
+): string {
+  const chat = answer === "chat";
+  const block = fix.language === "typescript" ? "tsx" : "jsx";
   const lang =
     fix.language === "typescript"
       ? "TypeScript (.tsx, typed props)"
@@ -95,7 +105,7 @@ export function renderHandoff(fix: Fix): string {
   if (fix.data && !fix.data.given) {
     out.push(
       "",
-      `Also write \`${fix.data.path}\`: a JSON array of 2–4 sample data objects that make the template run every branch (empty and non-empty lists, a missing optional value, text with \`<\`, \`&\`, \`"\` and \`'\`). Each object has a key for every variable the template reads (\`null\` for a missing value): EJS throws on a variable that isn't there.`,
+      `Also ${chat ? "give the sample data" : `write \`${fix.data.path}\``}: a JSON array of 2–4 sample data objects that make the template run every branch (empty and non-empty lists, a missing optional value, text with \`<\`, \`&\`, \`"\` and \`'\`). Each object has a key for every variable the template reads (\`null\` for a missing value): EJS throws on a variable that isn't there.`,
     );
   }
   out.push("", "## Why ejs2react couldn't", "");
@@ -114,7 +124,7 @@ export function renderHandoff(fix: Fix): string {
       "",
       `## What ejs2react generated (\`${fix.component}\`)`,
       "",
-      ...fence(fix.language === "typescript" ? "tsx" : "jsx", fix.generated),
+      ...fence(block, fix.generated),
     );
   }
   if (fix.failing && fix.failing.length > 0) {
@@ -139,9 +149,23 @@ export function renderHandoff(fix: Fix): string {
     "",
     "- The check compares the rendered DOM: tags, attributes and text must match. Whitespace a browser doesn't show, attribute order and entity spelling don't matter.",
     "- `<%= x %>` prints escaped text: render `{x}`. `<%- x %>` prints raw HTML: use `dangerouslySetInnerHTML`. React prints nothing for `true`, `false`, `null` and `undefined`, where EJS prints `true`/`false`: use `String(x)` when the template prints a boolean.",
-    "- Imports: only `react` and relative files next to the component (partials can be their own components there). No other packages.",
+    chat
+      ? "- One file: import only from `react` (write partials as functions in the same file). No other packages."
+      : "- Imports: only `react` and relative files next to the component (partials can be their own components there). No other packages.",
     "- Form fields: `defaultValue` / `defaultChecked`, not `value` / `checked` without an `onChange`.",
     "- Don't change the template.",
+  );
+  if (chat) {
+    out.push(
+      "",
+      "## Answer",
+      "",
+      `Reply with the whole component in one \`\`\`${block} block${fix.data && !fix.data.given ? ", then the data in one ```json block" : ""}. No other text. ejs2react checks the answer and tells you what still differs.`,
+      "",
+    );
+    return out.join("\n");
+  }
+  out.push(
     "",
     "## Check your answer",
     "",
