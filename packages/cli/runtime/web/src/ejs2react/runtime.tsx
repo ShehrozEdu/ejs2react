@@ -114,14 +114,16 @@ export function Ejs2ReactApp({ views, helpers }: AppProps) {
 function CurrentPage({ views, helpers }: AppProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [page, setPage] = useState<Page>();
+  // The page on screen, and the navigation (location.key) that loaded it.
+  const [shown, setShown] = useState<{ page: Page; key: string }>();
   const url = location.pathname + location.search;
   // A form's answer, shown at the form's URL (see onSubmit)
   const posted = (location.state as { page?: Page } | null)?.page;
+  const { key } = location;
 
   useEffect(() => {
     if (posted) {
-      setPage(posted);
+      setShown({ page: posted, key });
       return;
     }
     let cancelled = false;
@@ -129,15 +131,15 @@ function CurrentPage({ views, helpers }: AppProps) {
       if (cancelled) return;
       if (answer.kind === "redirect") go(answer.to, navigate, true);
       else {
-        setPage(answer);
+        setShown({ page: answer, key });
         if (!location.hash) window.scrollTo(0, 0);
       }
     });
     return () => {
       cancelled = true;
     };
-    // location.key: clicking the same link again reloads the page, like before
-  }, [url, location.key, location.hash, posted, navigate]);
+    // key: clicking the same link again reloads the page, like before
+  }, [url, key, location.hash, posted, navigate]);
 
   // A page's <title>: React 19 moves it into <head>. React 18 renders it
   // where it is, inside the page, where the browser ignores it (titles are
@@ -204,7 +206,8 @@ function CurrentPage({ views, helpers }: AppProps) {
     };
   }, [navigate]);
 
-  if (!page) return null;
+  if (!shown) return null;
+  const { page } = shown;
   if (page.kind === "error")
     return <p style={{ color: "crimson", padding: 16 }}>{page.message}</p>;
   if (page.kind === "other") return <OtherAnswer page={page} />;
@@ -217,11 +220,14 @@ function CurrentPage({ views, helpers }: AppProps) {
     );
   const Component = entry.component;
   // like Express: app.locals (here: its helpers) < the route's data.
-  // key: every navigation (and every form answer) mounts the page afresh,
-  // like a page load did, so inputs show the server's defaultValue again.
+  // key: every load (a navigation's answer, a form's answer) mounts the page
+  // afresh, like a page load did, so inputs show the server's defaultValue
+  // and defaultChecked again. It's the key of the navigation that loaded
+  // this data, not the current one: while the next page loads, the old one
+  // stays as it is, and then the new data gets new inputs.
   return (
     <Component
-      key={location.key}
+      key={shown.key}
       {...helpers}
       {...reviveFields(page.data, entry.props)}
     />
