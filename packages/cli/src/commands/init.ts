@@ -87,8 +87,16 @@ export async function runInit(
     styling: "keep",
     bootstrapJs: "keep",
     jqueryPlugins: "keep",
+    rawHtml: "trust",
     ai: "off",
   };
+  // Question 7 only when a template prints raw HTML (<%- x %>, {{{x}}}); an
+  // include isn't raw output
+  const printsRawHtml = [...files].some(
+    ([p, s]) =>
+      !/\.(c|m)?js$/.test(p) &&
+      (/<%-(?!\s*include\b)/.test(s) || /\{\{\{|\{\{~?&/.test(s)),
+  );
   // Questions 5 and 6 are only asked when the app uses those libraries
   const libraries = detectLibraries(
     new Map([...files].filter(([p]) => !/\.(c|m)?js$/.test(p))),
@@ -96,7 +104,7 @@ export async function runInit(
   );
   const uses = (ids: readonly LibraryId[]) =>
     libraries.some((d) => ids.includes(d.id));
-  const asked = { bootstrapJs: false, jqueryPlugins: false };
+  const asked = { bootstrapJs: false, jqueryPlugins: false, rawHtml: false };
   if (!options.yes) {
     prompter.intro(`ejs2react init: ${found}`);
     const output = await prompter.select<ResolvedConfig["output"]>({
@@ -210,7 +218,35 @@ export async function runInit(
       asked.jqueryPlugins = true;
     }
 
-    // Question 7 is planned (PLAN.md §1); 8 is built (ADR-038).
+    if (printsRawHtml) {
+      const rawHtml = await prompter.select<ResolvedConfig["rawHtml"]>({
+        message:
+          "7. Raw HTML output (<%- x %> / {{{x}}}, found in your templates)?",
+        initialValue: "sanitize",
+        options: [
+          {
+            value: "sanitize",
+            label: "Sanitize it with DOMPurify",
+            hint: "recommended: removes scripts and event handlers in it",
+          },
+          {
+            value: "trust",
+            label: "Trust it (dangerouslySetInnerHTML)",
+            hint: "the same HTML as before, as is",
+          },
+          {
+            value: "todo",
+            label: "Trust it, and leave a TODO in the code",
+            hint: "decide page by page later",
+          },
+        ],
+      });
+      if (rawHtml === undefined) return cancelled(io);
+      answers.rawHtml = rawHtml;
+      asked.rawHtml = true;
+    }
+
+    // Question 8 (ADR-038)
     const ai = await askAi(prompter);
     if (ai === undefined) return cancelled(io);
     Object.assign(answers, ai);
@@ -225,6 +261,7 @@ export async function runInit(
     styling: answers.styling,
     ...(asked.bootstrapJs ? { bootstrapJs: answers.bootstrapJs } : {}),
     ...(asked.jqueryPlugins ? { jqueryPlugins: answers.jqueryPlugins } : {}),
+    ...(asked.rawHtml ? { rawHtml: answers.rawHtml } : {}),
     ai: answers.ai,
     ...(answers.aiModel !== undefined ? { aiModel: answers.aiModel } : {}),
     ...(answers.aiBaseUrl !== undefined

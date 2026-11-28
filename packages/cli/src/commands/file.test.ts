@@ -54,6 +54,18 @@ describe("ejs2react file", () => {
     );
   });
 
+  it('rawHtml: "sanitize" in the config: DOMPurify in the code, type-checked and verified', async () => {
+    write("views/post.ejs", "<article><%- body %></article>");
+    write("ejs2react.config.json", JSON.stringify({ rawHtml: "sanitize" }));
+    const { code, output } = await run("views/post.ejs");
+    expect(output, output).toContain("Type check passed");
+    expect(output).toContain("sanitized with DOMPurify");
+    expect(output).toContain("✔ Verified");
+    expect(code).toBe(0);
+    const tsx = readFileSync(join(dir, "out/Post.tsx"), "utf8");
+    expect(tsx).toContain('import DOMPurify from "dompurify";');
+  });
+
   it("uses --data and reports differences honestly", async () => {
     // EJS prints `true`; React prints nothing for booleans: a known difference.
     write("page.ejs", "<p><%= flag %></p>");

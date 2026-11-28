@@ -162,6 +162,7 @@ export async function runConvert(
   );
   const converted = await convertViews(templates, scan, {
     verify: config.verify,
+    rawHtml: config.rawHtml,
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
   let pages = converted.pages;

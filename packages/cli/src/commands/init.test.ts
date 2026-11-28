@@ -202,6 +202,35 @@ describe("ejs2react init", () => {
     });
   });
 
+  it("question 7 when a template prints raw HTML; sanitize is recommended", async () => {
+    const dir = blog();
+    writeFileSync(join(dir, "views", "raw.ejs"), "<div><%- body %></div>");
+    const { prompter, asked } = fakePrompter([
+      "react-express",
+      19,
+      "typescript",
+      "keep",
+      "sanitize",
+      "off",
+    ]);
+    expect(
+      await runInit(
+        undefined,
+        { yes: false, force: false },
+        io(dir, []),
+        prompter,
+      ),
+    ).toBe(0);
+    const q7 = asked.find((q) => q.message.startsWith("7."));
+    expect(q7?.options.map((o) => o.value)).toEqual([
+      "sanitize",
+      "trust",
+      "todo",
+    ]);
+    const loaded = loadConfig(dir);
+    expect(loaded.ok && loaded.value.config.rawHtml).toBe("sanitize");
+  });
+
   it("a planned answer typed into the config is refused with a clear message", () => {
     const dir = blog();
     writeFileSync(
