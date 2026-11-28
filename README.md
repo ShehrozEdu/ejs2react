@@ -35,7 +35,7 @@ Verification (generated test data):
   ✔ empty: same DOM
   ✔ single: same DOM
 
-✔ Verified: the React output matches the EJS output for every dataset that rendered.
+✔ Verified: the React output matches the original template's output for every dataset that rendered.
 ```
 
 | Option              | Meaning                                                                                |
@@ -133,6 +133,7 @@ A link like `…/#form` opens one of the examples directly.
 - `include()` (and the old `<% include x %>`): balanced partials become components; header/footer _layout_ partials are spliced into the page
 - Props types inferred from how the template uses its data (including `||` defaults and dates); generated code type-checks under `strict`
 - Test data that hits each branch: full, empty, single, with `& < > ' "` in strings
+- **Handlebars** (`.hbs`, `.handlebars`) too: `{{#if}}`/`{{else if}}`/`{{#unless}}`, `{{#each}}` (with `@index`, `../`, block params, `{{else}}`), `{{#with}}`, `{{{raw}}}`, `~`, partials as components, helpers as props, proven against the real Handlebars engine. Other block helpers and `@key` are reported, not guessed. App mode for Handlebars apps (layouts) isn't built yet.
 
 The fixtures include 15 pages from the official Express examples (MIT). All of them convert, type-check and verify (see [fixtures/SOURCES.md](fixtures/SOURCES.md)).
 

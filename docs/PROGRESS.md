@@ -98,6 +98,25 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: Handlebars parser (Phase 4)
+
+- **Done (ADR-040):** `.hbs` / `.handlebars` templates convert to React through the same IR, and the proof renders the old side with the real Handlebars engine.
+  - `parsers/hbs/parse.ts`: lexer (comments, `{{{raw}}}`, `~`, the standalone-line rule), an expression parser (paths, `../`, `@data`, literals, helpers, subexpressions, hash, block params), and translation with a stack of contexts.
+  - `verify/render-hbs.ts` renders the old side. `paths.resolvePartialPath` finds a partial next to the template or in a `partials/` folder, nearest first.
+  - Inference: a spread include argument (`{ ...product }`) gets the partial's fields.
+  - The HTML builder now refuses a partial inside `<title>`/`<script>`/`<textarea>` (EJS too).
+  - The CLI's verdict says "the original template's output" instead of "the EJS output".
+- **Verified by running it:** 9 tests on our own templates, all proven on full, empty and single data. Real templates: the express-handlebars examples (BSD-3, now in `fixtures/handlebars/`, recorded in SOURCES.md): 4 convert, type-check (strict) and verify, with partials from `partials/page/` and the `yell` helper. 2 fail with clear, located issues. They found two bugs, both fixed: a partial in `<title>` produced broken code, and `{{> echo}}` resolved to the page itself (endless recursion).
+- **Tests:** +9 parser tests, +6 fixtures (with snapshots).
+- **TS concepts learned:**
+  - a class whose field initializers run before the constructor body, so `lists` can be declared below the constructor and still be ready in it;
+  - `Extract<Frame, { kind: "each" }>` to name one member of a union;
+  - a type predicate in `filter` (`(f): f is Extract<…> => f.kind === "each"`).
+- **Open questions:** app mode for Handlebars apps needs layouts (`{{{body}}}`), now a separate PLAN item.
+- **Next task:** the next Phase 4 item.
+
+---
+
 ### 2026-11-28: page-by-page migration (Phase 4)
 
 - **Done (ADR-039):** a page that isn't converted stays an EJS page in the new app, so the app is usable before every page is converted.

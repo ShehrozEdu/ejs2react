@@ -288,5 +288,6 @@ Each task ends with a passing test (or a green check) and a commit.
 - [ ] Wizard questions 4–7 and 9 (each needs its feature first)
 - [ ] Library registry (`satisfies`)
 - [ ] Next.js target
-- [ ] Handlebars parser (a new parser producing the same IR)
+- [x] Handlebars parser (a new parser producing the same IR): `file`/`verify` on `.hbs`, proven against the real engine (2026-11-28, ADR-040)
+- [ ] Handlebars in app mode: layouts (`{{{body}}}`, hbs's layout.hbs, express-handlebars' layouts/main)
 - [x] Page-by-page migration: a page that isn't converted stays an EJS page in the new app (2026-11-28, ADR-039)
