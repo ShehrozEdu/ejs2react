@@ -265,12 +265,12 @@ Each task ends with a passing test (or a green check) and a commit.
 - [ ] 3.0 React 18 emitter + `react18` npm-alias renderer in the verifier (ADR-008)
 - [x] 3.1 Route scanner: find `res.render` calls with acorn (follows handlers into other modules)
 - [x] 3.2 Mount-path resolution for `app.use('/prefix', router)`; flag dynamic routes
-- [ ] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list. Mostly replaced by ADR-025 (server code stays where it is); left: moving `app.locals` helpers to the client (today: listed in the report)
+- [x] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list. Mostly replaced by ADR-025 (server code stays where it is); `app.locals` helpers that only use browser globals are copied to the client (ADR-028), the others are listed in the report
 - [x] 3.4 Lift server data into props; `res.render` → `res.json` under `/api` (runtime middleware, ADR-025)
 - [x] 3.5 Router + layout generation (React Router): one catch-all route, links and forms handled client-side; layouts stay spliced (ADR-021)
 - [x] 3.6 Vite proxy + Express serving the build
-- [ ] 3.7 Config: zod schema, `defineConfig()`, layering defaults → file → flags
-- [ ] 3.8 `init` wizard (questions 1–3) with @clack/prompts
+- [x] 3.7 Config: zod schema, `defineConfig()`, layering defaults → file → flags (ADR-029)
+- [x] 3.8 `init` wizard (questions 1–3) with @clack/prompts; planned answers shown disabled; JavaScript output built
 - [x] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build` (`ejs2react check`, `convert --check`)
 - [x] 3.10 Playwright route comparison (DOM + screenshot): old and new app side by side, GET routes + links crawled (ADR-027)
 - [x] 3.11 `MIGRATION_REPORT.html` (routes, pages with per-dataset results, server changes, scanner notes)

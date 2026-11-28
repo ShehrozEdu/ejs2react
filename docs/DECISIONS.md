@@ -225,3 +225,17 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** run the user's original project (needs its own `npm install`, and the Express examples `require('../..')`); compare against server-rendered HTML only (that's `verify`, and it missed the submit-button bug); pixel tolerance in percent (0.1% hid a changed button label).
 - **Why:** the only difference between the two runs is the one inserted line (and the express specifier), so it compares the old and new _pages_, with the same data, sessions and database. Installed browsers mean no 150 MB download.
 - **Limits:** only GET pages; forms aren't submitted. A page whose GET has side effects runs once per side. Screenshot equality assumes the same fonts and no animations.
+
+## ADR-028: app.locals helpers are copied to the browser when they're pure
+
+- **Date:** 2026-11-28
+- **Decision:** The scanner finds `app.locals.name = function…`, an arrow, or a function declared at the top of the same file. A small free-variable analysis (acorn) lists the names the function uses but doesn't declare; if all are browser globals (`Date`, `Math`, `Intl`, `JSON`…), the function's source is copied unchanged into `apps/web/src/helpers.ts` (`// @ts-nocheck`: untyped server JS), and the runtime passes the helpers to every page under the route's data. Otherwise the report names what it needs (`moment`, `config`…).
+- **Alternatives:** bundle the server module for the browser (pulls in server code, secrets, Node APIs); rewrite pages to import helpers (changes the verified code); leave every helper to the user (each page crashed).
+- **Why:** most view helpers are small pure formatters; copying them keeps the page code exactly as verified. The analysis is conservative: a name declared anywhere inside counts as bound, which can only miss a free name in shadowing code, never invent one.
+
+## ADR-029: Config file loading, and JavaScript output
+
+- **Date:** 2026-11-28
+- **Decision:** `ejs2react.config.{ts,mts,js,mjs,cjs,json}` is transpiled with the TypeScript compiler ejs2react already ships, then run with `new Function` and a `require` that answers `"ejs2react"` with the real `defineConfig`. zod validates it (`.strict()`: typos are errors). Layering: zod defaults < file < flags the person typed (commander's `getOptionValueSource() === "cli"`, so a flag's default never overrides the file). `init` shows planned answers (Next.js, React only, React 18) as disabled options. `language: "javascript"` strips the types from the verified TSX with `ts.transpileModule` (JSX preserved) and Prettier; the app gets `vite.config.js`, no tsconfig and no typecheck step.
+- **Alternatives:** `import()` the config (a `.ts` file needs a loader, and `import "ejs2react"` fails under `npx` when it isn't installed in the project); jiti/esbuild (another dependency); generate JSX separately in core (two code paths to verify).
+- **Why:** works with `npx`, no new dependency, and the JavaScript output is the same code that was verified, minus types.

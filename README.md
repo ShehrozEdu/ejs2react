@@ -56,7 +56,18 @@ cd converted && npm install && npm run dev
 
 `convert` finds the Express app, converts and verifies every view, and writes a React + Express project with `MIGRATION_REPORT.html`. Your server code is copied unchanged plus one line: a middleware that answers `/api/<path>` with the data your route would have rendered (only the fields the template reads) and serves the React build. The React app asks `/api` for each URL and renders the converted page, so routes, sessions, middleware and error handlers keep working (ADR-025).
 
-Add `--check` (or run `ejs2react check` in the new folder) to install, type-check and build it, then run the old and the new app side by side and compare every page in Chrome or Edge: content, title, stylesheets, redirects and a pixel-exact screenshot (ADR-027). Five Express example apps pass, 19 pages in all.
+Add `--check` (or run `ejs2react check` in the new folder) to install, type-check and build it, then run the old and the new app side by side and compare every page in Chrome or Edge: content, title, stylesheets, redirects, browser errors and a pixel-exact screenshot (ADR-027). Six apps pass (five Express examples and our own express-generator blog), 29 pages in all.
+
+Helper functions in `app.locals` (like `formatDate`) are copied to the browser when they only use what a browser has (ADR-028).
+
+### Settings
+
+```bash
+node packages/cli/dist/cli.js init path/to/express-app        # asks 3 questions, saves ejs2react.config.ts
+node packages/cli/dist/cli.js convert path/to/express-app --language javascript   # flags win over the file
+```
+
+`ejs2react.config.ts` sets `output`, `react`, `language`, `out` and `verify` (validated, so typos are errors). `language: "javascript"` writes `.jsx`: the verified TSX with the types removed. Next.js output and React 18 are planned; `init` shows them, but they can't be picked yet.
 
 ### Playground
 
@@ -86,7 +97,7 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - `<%= x %>` prints booleans and arrays differently from React (`true`, `a,b`), and so does `<%= a && b %>` when `a` is false. The verifier catches it when the data contains them.
 - Inline `onclick="…"` handlers are dropped with a warning. Raw `<%- %>` output becomes `dangerouslySetInnerHTML` with a warning.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
-- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted. Helper functions from `app.locals` aren't moved to the browser yet; the report lists them.
+- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that need server code (`moment`, a config object) aren't moved; the report lists them.
 
 ## Docs
 
