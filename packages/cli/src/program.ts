@@ -164,6 +164,10 @@ export function createProgram(
     .addOption(aiOption())
     .option("--model <name>", MODEL_HELP)
     .option("--base-url <url>", BASE_URL_HELP)
+    .option(
+      "--layout <file>",
+      "Handlebars: the layout the page goes into as {{{body}}} (e.g. views/layout.hbs)",
+    )
     .addOption(languageOption())
     .addOption(reactOption())
     .action(
@@ -174,6 +178,7 @@ export function createProgram(
           out: string;
           typecheck: boolean;
           handoff?: boolean;
+          layout?: string;
           ai?: string;
           model?: string;
           baseUrl?: string;
@@ -190,6 +195,7 @@ export function createProgram(
             out: opts.out,
             typecheck: opts.typecheck,
             handoff: opts.handoff ?? false,
+            ...(opts.layout !== undefined ? { layout: opts.layout } : {}),
             ...aiOptions(opts),
             ...(typeof flags.verify === "boolean"
               ? { verify: flags.verify }

@@ -42,6 +42,8 @@ export type FileOptions = {
   typecheck: boolean;
   /** On failure, write ejs2react-fixes.md for the person's own AI tool. */
   handoff?: boolean;
+  /** A Handlebars layout the page goes into as {{{body}}} (ADR-044). */
+  layout?: string;
 } & AiOptions;
 
 /** The AI fixer's settings, shared by `file` and `convert` (ADR-035, ADR-038). */
@@ -137,6 +139,9 @@ export async function runFile(
     load,
     verify: config.verify,
     rawHtml: config.rawHtml,
+    ...(options.layout !== undefined
+      ? { layout: toCore(resolve(io.cwd, options.layout)) }
+      : {}),
     ...(config.react === 18 ? { react: REACT_18 } : {}),
     ...(datasets ? { datasets } : {}),
   });

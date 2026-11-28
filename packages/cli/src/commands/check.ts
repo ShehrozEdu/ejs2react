@@ -89,7 +89,7 @@ export async function runCheck(
     // 3. Visit and compare
     io.print("");
     io.print(
-      `Comparing pages in ${browserName} ${browser.version()} (old app: EJS, new app: React build):`,
+      `Comparing pages in ${browserName} ${browser.version()} (old app: original, new app: React build):`,
     );
     const checks = await checkPages(
       browser,
@@ -101,7 +101,7 @@ export async function runCheck(
       },
       (c) => {
         io.print(
-          `  ${c.problems.length === 0 ? "✔" : "✘"} ${c.path}${c.ejs ? " (still EJS)" : ""}`,
+          `  ${c.problems.length === 0 ? "✔" : "✘"} ${c.path}${c.ejs ? " (served as before)" : ""}`,
         );
         for (const line of c.problems.flatMap(formatProblem).slice(0, 5))
           io.print(`      ${line}`);
@@ -121,7 +121,7 @@ export async function runCheck(
     );
     if (ejs > 0)
       io.print(
-        `  ${ejs} of them ${ejs === 1 ? "is" : "are"} still EJS in the new app (not converted yet): the server renders ${ejs === 1 ? "it" : "them"} as before.`,
+        `  ${ejs} of them ${ejs === 1 ? "is" : "are"} served as before, not by React: a view that isn't converted yet, or a response that isn't a page (a 404, res.send).`,
       );
     return bad === 0 ? 0 : 1;
   } finally {

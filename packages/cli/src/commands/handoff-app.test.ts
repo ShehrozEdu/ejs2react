@@ -309,7 +309,7 @@ describe("convert --ai", () => {
       );
       expect(output).toContain("! no test data gave coupon a value");
       expect(output).toContain(
-        "✔ Verified: every page renders the same DOM as its EJS template.",
+        "✔ Verified: every page renders the same DOM as its template.",
       );
       expect(code, output).toBe(0);
       expect(existsSync(join(dir, "out/ejs2react-fixes.md"))).toBe(false);
