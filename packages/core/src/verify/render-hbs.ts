@@ -13,6 +13,8 @@ export function renderHandlebars(
   entry: string,
   files: TemplateFiles,
   data: Record<string, unknown>,
+  /** A layout the page goes into as `{{{body}}}`, as hbs and express-handlebars do. */
+  layout?: string,
 ): Result<string, Issue> {
   const byPath = new Map(
     Object.entries(files).map(([p, s]) => [normalizePath(p), s]),
@@ -44,7 +46,16 @@ export function renderHandlebars(
       );
 
   try {
-    return ok(hbs.compile(source)(data));
+    const body = hbs.compile(source)(data);
+    if (layout === undefined) return ok(body);
+    const frame = byPath.get(normalizePath(layout));
+    if (frame === undefined)
+      return err({
+        code: "EJS_RENDER_FAILED",
+        message: `Layout not found: ${layout}`,
+      });
+    // the layout gets the same data, plus the page as `body`
+    return ok(hbs.compile(frame)({ ...data, body }));
   } catch (e: unknown) {
     return err({
       code: "EJS_RENDER_FAILED",

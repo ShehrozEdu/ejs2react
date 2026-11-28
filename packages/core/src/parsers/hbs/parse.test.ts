@@ -132,6 +132,48 @@ line
   });
 });
 
+describe("layouts: the page goes where the layout says {{{body}}}", () => {
+  const files: Record<string, string> = {
+    "views/layout.hbs": `<!DOCTYPE html>
+<html><head><title>{{title}} · Shop</title></head>
+<body>{{> nav}}<main>{{{body}}}</main><footer>{{year}}</footer></body></html>`,
+    "views/partials/nav.hbs": `<nav><a href="/">Home</a> {{#if user}}{{user.name}}{{/if}}</nav>`,
+    "views/home.hbs": `<h1>{{title}}</h1>{{#each items}}<p>{{this}}</p>{{/each}}`,
+  };
+
+  it("one component for page + layout, proven against hbs' page-then-layout render", async () => {
+    const r = await convertTemplate({
+      entry: "views/home.hbs",
+      layout: "views/layout.hbs",
+      load: (p) => files[p],
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified).toBe(true);
+    // the layout's data is the page's data
+    expect(Object.keys(r.value.props).sort()).toEqual([
+      "items",
+      "title",
+      "user",
+      "year",
+    ]);
+    // the layout is spliced in, not a component; its partial is one
+    expect(r.value.files.map((f) => f.template)).toEqual([
+      "views/home.hbs",
+      "views/partials/nav.hbs",
+    ]);
+    expect(r.value.files[0]?.component.code).toContain("<main>");
+  });
+
+  it("a layout without {{{body}}} is reported", async () => {
+    const r = await convertTemplate({
+      entry: "views/home.hbs",
+      layout: "views/bad.hbs",
+      load: (p) => ({ ...files, "views/bad.hbs": "<div>no body</div>" })[p],
+    });
+    expect(r.ok ? "ok" : r.error.message).toContain("has no {{{body}}}");
+  });
+});
+
 describe("what isn't converted is reported, never guessed", () => {
   it("unknown block helpers, @key, unclosed blocks", () => {
     const codes = [
