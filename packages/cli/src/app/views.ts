@@ -5,6 +5,7 @@
 import { posix } from "node:path";
 import {
   convertTemplate,
+  isHandlebars,
   type ConvertResult,
   type Dataset,
   type RawHtml,
@@ -62,6 +63,36 @@ export function findTemplates(
   return out.sort();
 }
 
+/**
+ * The default layouts of the two Handlebars engines for Express: hbs's
+ * `layout.hbs` and express-handlebars' `layouts/main.handlebars`, at the
+ * views root.
+ */
+function layoutCandidates(root: string, ext: string): string[] {
+  const at = (p: string) => (root ? `${root}/${p}` : p);
+  return [at(`layout.${ext}`), at(`layouts/main.${ext}`)];
+}
+
+function isLayout(template: string, root: string): boolean {
+  if (!isHandlebars(template)) return false;
+  const ext = posix.extname(template).slice(1);
+  return (
+    layoutCandidates(root, ext).includes(template) ||
+    template.startsWith(root ? `${root}/layouts/` : "layouts/")
+  );
+}
+
+/** The layout a Handlebars page is rendered into, if the app has one. */
+export function layoutFor(
+  template: string,
+  root: string,
+  templates: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!isHandlebars(template)) return undefined;
+  const ext = posix.extname(template).slice(1);
+  return layoutCandidates(root, ext).find((p) => templates.has(p));
+}
+
 export function viewsRootOf(
   path: string,
   viewsDirs: readonly string[],
@@ -77,6 +108,9 @@ export async function convertViews(
   const results: PageResult[] = [];
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
+    // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
+    if (isLayout(template, root)) continue;
+    const layout = layoutFor(template, root, templates);
     const r = await convertTemplate({
       entry: template,
       root,
@@ -85,6 +119,7 @@ export async function convertViews(
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),
       ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),
+      ...(layout ? { layout } : {}),
     });
     results.push(
       r.ok

@@ -142,7 +142,8 @@ export async function runConvert(
   const decoder = new TextDecoder();
   const texts = new Map<string, string>();
   for (const [path, bytes] of files)
-    if (/\.(c|m)?js$|\.ejs$|\.html?$/.test(path))
+    // server code and templates (EJS, and Handlebars: ADR-040)
+    if (/\.(c|m)?js$|\.(ejs|hbs|handlebars)$|\.html?$/.test(path))
       texts.set(path, decoder.decode(bytes));
   const pkg = readPackage(files.get("package.json"), decoder);
   const name = pkg.name ?? basename(root);
@@ -331,7 +332,7 @@ export async function runConvert(
   );
   io.print(
     verified
-      ? "✔ Verified: every page renders the same DOM as its EJS template."
+      ? "✔ Verified: every page renders the same DOM as its template."
       : config.verify
         ? "✘ Not every page is verified. See above and MIGRATION_REPORT.html."
         : "– Verification skipped (--no-verify).",

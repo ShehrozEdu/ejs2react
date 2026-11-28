@@ -13,7 +13,13 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "../../../fixtures");
 
-type Fixture = { dir: string; entry: string; expectError?: IssueCode };
+type Fixture = {
+  dir: string;
+  entry: string;
+  expectError?: IssueCode;
+  /** A Handlebars layout the page goes into (ADR-044). */
+  layout?: string;
+};
 
 const FIXTURES: Fixture[] = [
   // ── written by us ──
@@ -63,6 +69,19 @@ const FIXTURES: Fixture[] = [
     dir: "handlebars/express-handlebars/advanced",
     entry: "views/yell.handlebars",
   },
+  // the page inside its layout (ADR-044)
+  {
+    dir: "handlebars/express-handlebars/basic",
+    entry: "views/home.handlebars",
+    layout: "views/layouts/main.handlebars",
+  },
+  // the advanced layout puts a partial in <title>
+  {
+    dir: "handlebars/express-handlebars/advanced",
+    entry: "views/yell.handlebars",
+    layout: "views/layouts/main.handlebars",
+    expectError: "UNSUPPORTED_EJS_POSITION",
+  },
   // a partial inside <title>: only text goes there
   {
     dir: "handlebars/express-handlebars/advanced",
@@ -91,7 +110,7 @@ function explain(report: VerifyReport | undefined): string {
 
 describe.each(FIXTURES)(
   "fixture $dir/$entry",
-  ({ dir, entry, expectError }) => {
+  ({ dir, entry, expectError, layout }) => {
     const base = join(ROOT, dir);
     const load = (path: string): string | undefined => {
       const file = join(base, path);
@@ -101,7 +120,11 @@ describe.each(FIXTURES)(
     it(
       expectError ? `fails with ${expectError}` : "converts and verifies",
       async () => {
-        const result = await convertTemplate({ entry, load });
+        const result = await convertTemplate({
+          entry,
+          load,
+          ...(layout ? { layout } : {}),
+        });
         if (expectError) {
           expect(result.ok ? "converted" : result.error.code).toBe(expectError);
           return;
@@ -117,7 +140,7 @@ describe.each(FIXTURES)(
             join(
               base,
               "expected",
-              entry.replace(/.[a-z]+$/, ""),
+              entry.replace(/.[a-z]+$/, "") + (layout ? "+layout" : ""),
               `${f.module}.tsx`,
             ),
           );

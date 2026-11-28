@@ -1,6 +1,7 @@
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -57,7 +58,7 @@ describe("ejs2react convert", () => {
       readFileSync(join(out, "apps/web/vite.config.ts"), "utf8"),
     ).toContain('"/api": "http://localhost:3000"');
     expect(lines).toContain(
-      "✔ Verified: every page renders the same DOM as its EJS template.",
+      "✔ Verified: every page renders the same DOM as its template.",
     );
     // what `ejs2react check` needs: the server, and GET routes without params
     expect(
@@ -184,6 +185,42 @@ describe("ejs2react convert", () => {
     // no .env entry, and its value nowhere (the zip is deterministic, the .env tiny)
     expect(zip.includes(Buffer.from("auth/apps/server/.env"))).toBe(false);
     expect(zip.includes(Buffer.from("SECRET=1"))).toBe(false);
+  });
+
+  it("a Handlebars app (hbs): pages go into layout.hbs, which isn't a page itself", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ejs2react-hbs-"));
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "hbsshop", main: "app.js" }),
+      "app.js": `var express = require("express");
+var path = require("path");
+var app = express();
+app.set("view engine", "hbs");
+app.set("views", path.join(__dirname, "views"));
+app.get("/", function (req, res) { res.render("home", { title: "Shop", items: ["a", "b"] }); });
+app.listen(3000);
+`,
+      "views/layout.hbs": `<!DOCTYPE html><html><head><title>{{title}}</title></head><body>{{> nav}}<main>{{{body}}}</main></body></html>`,
+      "views/partials/nav.hbs": `<nav><a href="/">Home</a></nav>`,
+      "views/home.hbs": `<h1>{{title}}</h1>{{#each items}}<p>{{this}}</p>{{/each}}`,
+    };
+    for (const [p, s] of Object.entries(files)) {
+      mkdirSync(join(dir, p, ".."), { recursive: true });
+      writeFileSync(join(dir, p), s);
+    }
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const lines: string[] = [];
+    const code = await runConvert(
+      dir,
+      { out, verify: true, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    const output = lines.join("\n");
+    expect(output).toContain("Pages (1):");
+    expect(output).toContain("✔ views/home.hbs → apps/web/src/pages/Home.tsx");
+    expect(code, output).toBe(0);
+    const page = readFileSync(join(out, "apps/web/src/pages/Home.tsx"), "utf8");
+    expect(page).toContain("<main>");
+    expect(page).toContain('import Nav from "./partials/Nav"');
   });
 
   it("refuses to write into a folder that isn't empty", async () => {

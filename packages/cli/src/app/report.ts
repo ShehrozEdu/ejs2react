@@ -183,7 +183,7 @@ table { border-collapse: collapse; width: 100%; } td, th { text-align: left; ver
 </head>
 <body>
 <h1>Migration report: ${esc(input.name)}</h1>
-<p>${input.verified ? `<span class="ok">✔ Every converted page renders the same DOM as its EJS template</span>, for the generated test data.` : `<span class="bad">✘ Not everything is verified yet</span>: see the pages below.`} This is proof by testing: pages match for the tested inputs. The server code was moved, not rewritten; review it as you would any change.</p>
+<p>${input.verified ? `<span class="ok">✔ Every converted page renders the same DOM as its template</span>, for the generated test data.` : `<span class="bad">✘ Not everything is verified yet</span>: see the pages below.`} This is proof by testing: pages match for the tested inputs. The server code was moved, not rewritten; review it as you would any change.</p>
 <div class="cards">
 <div class="card"><b>${input.pages.length}</b>pages</div>
 <div class="card ok"><b>${counts.verified}</b>verified</div>

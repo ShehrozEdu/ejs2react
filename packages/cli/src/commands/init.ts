@@ -388,7 +388,7 @@ function readJsAndTemplates(root: string): Map<string, string> {
       if (e.name === "node_modules" || e.name.startsWith(".")) continue;
       const full = join(folder, e.name);
       if (e.isDirectory()) walk(full);
-      else if (/\.((c|m)?js|ejs|html?)$/.test(e.name))
+      else if (/\.((c|m)?js|ejs|hbs|handlebars|html?)$/.test(e.name))
         files.set(
           relative(root, full).split(sep).join("/"),
           readFileSync(full, "utf8"),
