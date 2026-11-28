@@ -262,7 +262,7 @@ Each task ends with a passing test (or a green check) and a commit.
 
 ### Phase 3: Level 2 app mode (= v2, see ADR-009)
 
-- [ ] 3.0 React 18 emitter + `react18` npm-alias renderer in the verifier (ADR-008)
+- [x] 3.0 React 18 emitter + React 18 renderer in the verifier (ADR-008, ADR-030: a workspace package instead of npm aliases)
 - [x] 3.1 Route scanner: find `res.render` calls with acorn (follows handlers into other modules)
 - [x] 3.2 Mount-path resolution for `app.use('/prefix', router)`; flag dynamic routes
 - [x] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list. Mostly replaced by ADR-025 (server code stays where it is); `app.locals` helpers that only use browser globals are copied to the client (ADR-028), the others are listed in the report

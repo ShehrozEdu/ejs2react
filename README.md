@@ -67,7 +67,7 @@ node packages/cli/dist/cli.js init path/to/express-app        # asks 3 questions
 node packages/cli/dist/cli.js convert path/to/express-app --language javascript   # flags win over the file
 ```
 
-`ejs2react.config.ts` sets `output`, `react`, `language`, `out` and `verify` (validated, so typos are errors). `language: "javascript"` writes `.jsx`: the verified TSX with the types removed. Next.js output and React 18 are planned; `init` shows them, but they can't be picked yet.
+`ejs2react.config.ts` sets `output`, `react`, `language`, `out` and `verify` (validated, so typos are errors). `language: "javascript"` writes `.jsx`: the verified TSX with the types removed. `react: 18` verifies with React 18 itself and gives the app React 18 + react-router 7 (ADR-030). Next.js and React-only output are planned; `init` shows them, but they can't be picked yet.
 
 ### Playground
 

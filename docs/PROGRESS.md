@@ -64,6 +64,10 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`satisfies` on an array before `.map`**: `[…] satisfies Choice<Output>[]` keeps `value` as the literal union (`cli/src/commands/init.ts`)
 - **Generic key sets**: `typed<K extends string>(cmd, names: readonly K[]): Partial<Record<K, unknown>>` (`cli/src/program.ts`)
 - **A recursive switch over a library's node union**: free-variable analysis on acorn's `AnyNode` (`cli/src/app/helpers.ts`)
+- **Contravariant parameters, `never` as a parameter type**: `renderToStaticMarkup: (element: never) => string` accepts any real renderer, React 18's or 19's (`core/src/verify/render-react.ts`)
+- **Indexed access types**: `NonNullable<Options["esbuildPlugins"]>[number]` names a type the library doesn't export (`cli/tsup.config.ts`)
+- **`Partial<Record<keyof typeof X, string>>`**: overrides for some keys of a const table (`cli/src/app/generate.ts`)
+- **Hand-written `.d.ts` for a JS module**: `packages/react18/index.d.ts`
 
 ---
 
@@ -78,6 +82,16 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-28: 3.0 React 18
+
+- **What:** `react: 18` in the config, `--react 18`, and React 18 in `init`. Components are the same code (nothing React 19-only is used); they're **verified with React 18 itself**: `packages/react18` is a private workspace whose own node_modules holds react@18 + react-dom@18, and core's verifier takes a `ReactRuntime` (React 19 by default). The app gets react 18.3, react-router 7 (8 needs React 19.2.7+) and @types/react 18; the runtime copies a page's `<title>` to `document.title` (React 18 doesn't hoist it).
+- **Bundling:** tsup marks every dependency external, React included, so React 18 inside the wrapper would have loaded the CLI's React 19 at run time. Found by reading the built chunk, then tsup's source: `esbuildOptions` runs too late to add plugins; listing React in `noExternal` and deciding per import in a plugin works. React 18 is CommonJS and calls `require("stream")`, so the ESM bundle gets a `createRequire` banner.
+- **Verified by running it:** `file --react 18` through the built CLI (React 18 keeps a mid-fragment `<title>` in place, React 19 moves it: the renderer is really 18); blog 10/10, route-separation 7/7 and the ES-module shop 5/5 with `--react 18 --check` (installed React 18.3.1, type-checked against @types/react 18, built, compared in Chrome).
+- **Found on the way:** `<li key="…">` in a template made two `key` props (a type error); React never renders `key`/`ref` attributes, so they're now dropped with `RESERVED_ATTRIBUTE`.
+- **Tests:** 244, `npm run check` green.
+- **TS concepts learned:** contravariant parameters (`never`), indexed access types, `Partial<Record<keyof typeof …>>`, a hand-written `.d.ts`.
+- **Next task:** Phase 3 is done. Next: the walkthrough (ir → parser → html → generate → infer → verify → cli), and the outward steps only you can do: `git push` (CI on Linux), the Vercel deploy (2.4), npm publish (0.7).
+
 ### 2026-11-28: deep test (own blog app), 3.3 helpers, 3.7 config, 3.8 init, JavaScript output
 
 - **Deep test:** wrote `fixtures/apps/blog`, an express-generator app (`bin/www`, Express 4, routers, split header/footer partials, a POST form that re-renders with 422, a GET search form, a 404 handler, dates, `res.locals` from middleware, an `app.locals.formatDate` helper), plus an ES-module Express 5 shop in the scratchpad. Ran `convert --check` on both, and drove the form flows by hand in Chrome on the old and new app.
@@ -87,7 +101,7 @@ _(running list for interview prep: add each new concept with the file where it f
 - **3.7/3.8 (ADR-029):** `ejs2react.config.ts` (zod, `defineConfig`), defaults < file < typed flags; `init` scans, asks questions 1–3 (planned answers visible but disabled), saves the file; `--yes` for scripts. Question 3 is real: `--language javascript` writes the verified TSX with the types stripped (TypeScript compiler, JSX preserved) and a JavaScript Vite app.
 - **Tests:** 240, `npm run check` green.
 - **TS concepts learned:** zod input/output types, unions from `as const` arrays, generic methods in object types, `satisfies` before `.map`, generic key sets, recursive switches over a library union.
-- **Next task:** 3.0 React 18 emitter (titles and head tags without React 19's hoisting; a React 18 renderer in the verifier). Then the walkthrough.
+- **Next task:** 3.0 React 18 (done the same day, see above).
 
 ### 2026-11-28: 3.9 build step + 3.10 browser check
 
