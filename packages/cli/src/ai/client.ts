@@ -2,6 +2,7 @@
 // (OpenAI, Groq, OpenRouter, Gemini's OpenAI endpoint…) share one client:
 // POST <base>/chat/completions. Only the base URL, model and key differ.
 
+import { appendFileSync } from "node:fs";
 import { err, ok, type AiProvider, type Result } from "@ejs2react/core";
 
 export type AiSettings = {
@@ -70,6 +71,8 @@ export type ClientOptions = AiSettings & {
   timeoutMs?: number;
   /** Retries after a 429/503 (rate limit, overloaded). Default 4. */
   maxRetries?: number;
+  /** A file to append each prompt and reply to (default: EJS2REACT_AI_LOG). */
+  log?: string;
 };
 
 export function openAiCompatible(options: ClientOptions): AiProvider {
@@ -84,7 +87,7 @@ export function openAiCompatible(options: ClientOptions): AiProvider {
 
   return {
     label: `${options.provider} ${options.model} at ${hostOf(base)}`,
-    async complete(messages) {
+    async complete(messages, hints) {
       for (let attempt = 0; ; attempt++) {
         let res: Response;
         try {
@@ -99,7 +102,9 @@ export function openAiCompatible(options: ClientOptions): AiProvider {
             body: JSON.stringify({
               model: options.model,
               messages,
-              temperature: 0,
+              // the first try is deterministic; a retry with the same
+              // answer helps nobody, so later tries vary a little
+              temperature: temperatureFor(hints?.attempt ?? 1),
               stream: false,
             }),
             signal: AbortSignal.timeout(options.timeoutMs ?? 300_000),
@@ -136,12 +141,25 @@ export function openAiCompatible(options: ClientOptions): AiProvider {
         }
         const json: unknown = await res.json().catch(() => undefined);
         const content = replyContent(json);
+        // EJS2REACT_AI_LOG=<file>: keep the conversation, to see what the
+        // model was asked and what it answered (never the key)
+        const log = options.log ?? process.env.EJS2REACT_AI_LOG;
+        if (log)
+          appendFileSync(
+            log,
+            `\n\n===== ask (${messages.length} messages) =====\n${messages.at(-1)?.content ?? ""}\n\n===== reply =====\n${content ?? "(none)"}\n`,
+          );
         return content === undefined
           ? fail(`${base} sent a reply without choices[0].message.content.`)
           : ok(content);
       }
     },
   };
+}
+
+/** 0 for the first try, then 0.5, then 0.8. */
+export function temperatureFor(attempt: number): number {
+  return attempt <= 1 ? 0 : attempt === 2 ? 0.5 : 0.8;
 }
 
 /** Retry-After: seconds, or an HTTP date. Capped at a minute. */
