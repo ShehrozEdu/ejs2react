@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { aiSettings, openAiCompatible, retryAfterMs } from "./client";
+import {
+  aiSettings,
+  openAiCompatible,
+  retryAfterMs,
+  temperatureFor,
+} from "./client";
 
 type Call = { url: string; init: RequestInit };
 
@@ -215,5 +220,11 @@ describe("aiSettings", () => {
 
   it("an unknown provider is a usage error", () => {
     expect(aiSettings({ ai: "gpt" }, {}).ok).toBe(false);
+  });
+});
+
+describe("temperatureFor", () => {
+  it("the first try is deterministic, retries vary so they aren't the same answer", () => {
+    expect([1, 2, 3, 4].map(temperatureFor)).toEqual([0, 0.5, 0.8, 0.8]);
   });
 });
