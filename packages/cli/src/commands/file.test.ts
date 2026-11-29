@@ -66,6 +66,16 @@ describe("ejs2react file", () => {
     expect(tsx).toContain('import DOMPurify from "dompurify";');
   });
 
+  it("reads --data and config files that start with a byte-order mark (PowerShell's utf8)", async () => {
+    const bom = String.fromCharCode(0xfeff);
+    write("page.ejs", "<p><%= name %></p>");
+    write("data.json", `${bom}{ "name": "Ann" }`);
+    write("ejs2react.config.json", `${bom}{ "verify": true }`);
+    const { code, output } = await run("page.ejs", { data: "data.json" });
+    expect(output, output).toContain("✔ Verified");
+    expect(code).toBe(0);
+  });
+
   it("uses --data and reports differences honestly", async () => {
     // EJS prints `true`; React prints nothing for booleans: a known difference.
     write("page.ejs", "<p><%= flag %></p>");
