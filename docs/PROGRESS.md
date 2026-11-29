@@ -98,6 +98,23 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-29: hands-on test run of every command
+
+- **Ran, on this machine, as a user would:**
+  1. Build and `npm run check` (359 tests).
+  2. `file` on route-separation's users page (verified).
+  3. A boolean difference caught, plus `--handoff` writing the task.
+  4. Handlebars `yell` (verified).
+  5. The playground in Chrome (`#form`: ✔ Verified, no errors).
+  6. `convert --check` on route-separation (7/7 the same), then `npm run dev`: the old and new `/users` are the same, and an in-app click to `/user/0` loads it.
+  7. `auth` on Next.js with `--check` (4/4), then the generated `npm start` and a login flow in Chrome (all steps as the original app shows them).
+  8. `init` (without a terminal it says to add `--yes`; with `--yes` it writes the config, and `convert` reads it).
+- **Bug found and fixed:** data and config files written by Windows PowerShell 5.1 (`Set-Content -Encoding utf8`) start with a byte-order mark, and `--data` failed with "is not valid JSON". `stripBom` now runs on `--data` files and on the config, and a test covers both.
+- **Not run:** the AI fixer with a real model (ollama isn't installed). The interactive `init` prompts (no terminal here).
+- **Next task:** your steps: a pull request from `phase-4`, npm publish, the Vercel deploy.
+
+---
+
 ### 2026-11-28: the Next.js target; Phase 4 done
 
 - **Done (ADR-045):** `output: "nextjs"`.
