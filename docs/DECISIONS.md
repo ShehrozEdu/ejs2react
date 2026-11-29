@@ -405,3 +405,19 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** Next.js alone, rewriting Express routes as route handlers (the server code would have to be rewritten, and nothing would prove it still behaves the same); the page component fetching the route itself (a server component can't set cookies, so a session created or changed on a GET was lost; that's how `/restricted`'s "Access denied!" disappeared in the first run); a client-only Next app (no server rendering, no reason to pick Next).
 - **Checked:** route-separation: 7/7 pages the same in Chrome. Express's `auth` example: 4/4 the same, and a Chrome script ran the whole flow through the Next app: "Access denied!" after a redirect, a wrong password, `tj`/`foobar`, the restricted page, logout, all as the original app is written to show.
 - **Limits:** links are full page loads (no client-side navigation between pages); status codes of pages are Next's (200); a page that isn't converted shows its HTML inside the Next app, and its own scripts don't run; React 19 and TypeScript only.
+
+## ADR-046: The AI fixer, tuned on a real model
+
+- **Date:** 2026-11-29
+- **Context:** the first runs against a real local model (ollama, `qwen2.5-coder:7b`). Before this, the loop had only met fakes.
+- **Decisions:**
+  - **Read the model's data as a literal, not only as JSON.** The model wrote `'"'` with single quotes inside its json block. When `JSON.parse` fails, the block is read with acorn as a literal-only JavaScript value (strings in any quotes, numbers, booleans, null, arrays, objects, trailing commas), built from the AST, so nothing runs. Code like `alert(1)` is refused.
+  - **Say why data was refused.** Invalid JSON used to be reported as "no json block", and the model sent the same answer three times. Now the feedback gives the parser's error, or "must be an array of objects".
+  - **Show both HTML outputs.** Along with the list of differences, the feedback has the template's and the component's HTML for the first failing dataset (3,000 characters each at most). A list like "extra `<p>`, missing `<p>`" says what, not where.
+  - **Vary the temperature on retries:** 0, then 0.5, then 0.8. At temperature 0 the model sent the same wrong answer three times. `AiProvider.complete` gets an optional `{ attempt }`.
+  - **`EJS2REACT_AI_LOG=<file>`** appends each prompt and reply to a file, so a person can see what the model was asked and answered. The key is never written.
+- **Results (`qwen2.5-coder:7b`, local):**
+  - a `while` list the rules can't convert, with the model writing the test data: verified on try 1;
+  - a boolean that ejs2react's own code printed wrong: fixed with `String(done)` on try 1;
+  - an orders table built in a `while`, with a partial and an empty-state message: not fixed. The model put "No orders yet." inside the table in all three tries in one run, and inside a table row in another. Each time the proof caught it, nothing was written, and the task went to `ejs2react-fixes.md` for a person.
+- **Why:** the proof makes a wrong answer harmless. These changes make a right answer more likely: clear feedback, retries that can differ, and lenient reading of data.
