@@ -18,7 +18,7 @@ import {
 import { REACT_18 } from "@ejs2react/react18";
 import { providerFromConfig } from "../ai/client";
 import { MAX_TRIES, runAiFix } from "../ai/run";
-import { loadConfig, type ResolvedConfig } from "../config";
+import { loadConfig, stripBom, type ResolvedConfig } from "../config";
 import {
   failingDatasets,
   HANDOFF_FILE,
@@ -407,7 +407,7 @@ export function formatIssue(issue: Issue): string {
 export function readDatasets(path: string, io: Io): Dataset[] | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(stripBom(readFileSync(path, "utf8")));
   } catch (e: unknown) {
     io.print(
       `✘ Can't read --data ${path}: ${e instanceof Error ? e.message : String(e)}`,

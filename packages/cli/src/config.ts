@@ -138,7 +138,7 @@ function definedOnly<T extends object>(o: T): Partial<T> {
  * isn't installed in the project.
  */
 function readConfigFile(path: string): unknown {
-  const source = readFileSync(path, "utf8");
+  const source = stripBom(readFileSync(path, "utf8"));
   if (path.endsWith(".json")) return JSON.parse(source) as unknown;
   const js = ts.transpileModule(source, {
     // as .ts: TypeScript keeps .mjs/.mts as ES modules whatever `module` says,
@@ -164,6 +164,14 @@ function readConfigFile(path: string): unknown {
   run(fakeRequire, module, module.exports);
   const exported = module.exports;
   return "default" in exported ? exported.default : exported;
+}
+
+/**
+ * Text without a leading byte-order mark. Windows PowerShell 5.1 writes one
+ * with `Set-Content -Encoding utf8`, and JSON.parse rejects it.
+ */
+export function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 /** The text `init` writes. */
