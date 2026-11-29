@@ -61,6 +61,29 @@ describe("parseAnswer", () => {
     expect(parseAnswer("Sorry, I can't.").code).toBeUndefined();
   });
 
+  it("takes a JS literal for data (a real qwen2.5-coder reply used '\"')", () => {
+    const reply =
+      tsx(GOOD) +
+      `\n\`\`\`json\n[\n  { "items": [] },\n  { "items": ["Item 1", "<", "&", '"', "'"], },\n]\n\`\`\``;
+    expect(parseAnswer(reply).data).toEqual([
+      { name: "data[0]", data: { items: [] } },
+      { name: "data[1]", data: { items: ["Item 1", "<", "&", '"', "'"] } },
+    ]);
+  });
+
+  it("says why a json block was refused; code in it is never run", () => {
+    expect(
+      parseAnswer(tsx(GOOD) + "\n```json\n[{ nope\n```").dataError,
+    ).toMatch(/isn't valid JSON \(.+\)\. Strings need double quotes/);
+    expect(
+      parseAnswer(tsx(GOOD) + "\n```json\n[{ items: alert(1) }]\n```")
+        .dataError,
+    ).toContain("isn't valid JSON");
+    expect(
+      parseAnswer(tsx(GOOD) + "\n```json\n[1, 2]\n```").dataError,
+    ).toContain("must be an array of objects");
+  });
+
   it("data that isn't objects isn't data", () => {
     expect(
       parseAnswer(tsx(GOOD) + "\n```json\n[1, 2]\n```").data,
@@ -102,6 +125,11 @@ describe("fixWithAi", () => {
     expect(feedback?.content).toContain(
       'two: ul: attribute class (absent) became "x"',
     );
+    // both sides' HTML for the first failing dataset, so the model sees where
+    expect(feedback?.content).toContain(
+      'For dataset "two", the template renders:',
+    );
+    expect(feedback?.content).toContain('<ul class="x">');
     expect(sent[1]?.at(-2)).toEqual({ role: "assistant", content: tsx(WRONG) });
   });
 
