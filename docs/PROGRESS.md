@@ -98,6 +98,24 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-29: the AI fixer against a real model (ollama, qwen2.5-coder:7b)
+
+- **Ran:** three templates through `file --ai ollama --model qwen2.5-coder:7b`.
+  1. A `while` list, with the model writing the data: ✔ on try 1.
+  2. A boolean that ejs2react printed wrong: ✔ fixed with `String(done)` on try 1.
+  3. An orders table with a partial and an empty-state message: ✘ after 3 tries in two runs, so it was handed to a person, and nothing unproven was written.
+- **Fixed along the way (ADR-046):**
+  - invalid-JSON data was reported as "no json block" (the model looped); now the reason is given;
+  - JS-literal data (single quotes) is read safely with acorn;
+  - the feedback now includes both HTML outputs;
+  - retries use temperature 0.5 and 0.8, after the model repeated the same answer three times at 0;
+  - `EJS2REACT_AI_LOG` keeps the conversation.
+- **Tests:** 363 (+4: literal data and its refusals, the HTML in the feedback, the temperature steps), `npm run check` green.
+- **TS concepts learned:** `ReturnType<typeof parseExpressionAt>` to name acorn's node type, and a `unique symbol` (`Symbol("not a literal")`) as a sentinel that no real value can be.
+- **Next task:** a bigger model (`qwen2.5-coder:14b`) may fix the table; otherwise your steps (PR, npm, Vercel).
+
+---
+
 ### 2026-11-29: hands-on test run of every command
 
 - **Ran, on this machine, as a user would:**
