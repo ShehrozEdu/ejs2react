@@ -3,7 +3,11 @@
 // and stop after a few tries. The model is behind `AiProvider`, so this file
 // knows nothing about HTTP (and stays browser-safe).
 
+import { parseExpressionAt } from "acorn";
 import type { Issue } from "../issue";
+
+/** One node of acorn's expression AST. */
+type AcornNode = ReturnType<typeof parseExpressionAt>;
 import type { LoadTemplate } from "../convert";
 import { ok, type Result } from "../result";
 import { datasetsFromJson, type Dataset } from "../testdata/make";
@@ -21,7 +25,14 @@ export type ChatMessage = {
 export type AiProvider = {
   /** Shown to the person, e.g. "ollama qwen2.5-coder at localhost:11434". */
   label: string;
-  complete(messages: readonly ChatMessage[]): Promise<Result<string, Issue>>;
+  /**
+   * `attempt`: which try this is (1, 2, 3). A client may answer later tries
+   * less deterministically: at temperature 0 a small model repeats itself.
+   */
+  complete(
+    messages: readonly ChatMessage[],
+    hints?: { attempt: number },
+  ): Promise<Result<string, Issue>>;
 };
 
 /** Where the test data comes from. With "ai", the model writes it too. */
@@ -95,7 +106,7 @@ export async function fixWithAi(
   };
 
   for (let n = 1; n <= maxTries; n++) {
-    const reply = await input.provider.complete(messages);
+    const reply = await input.provider.complete(messages, { attempt: n });
     if (!reply.ok) return reply;
     messages.push({ role: "assistant", content: reply.value });
 
@@ -107,7 +118,12 @@ export async function fixWithAi(
     if (n < maxTries)
       messages.push({
         role: "user",
-        content: feedback(checked.problems, lang, input.data.from === "ai"),
+        content: feedback(
+          checked.problems,
+          lang,
+          input.data.from === "ai",
+          checked.report,
+        ),
       });
   }
   return ok(last);
@@ -134,7 +150,8 @@ async function check(
       datasets = answer.data;
       if (!datasets)
         problems.push(
-          "Your reply has no ```json block with the sample data (an array of data objects).",
+          answer.dataError ??
+            "Your reply has no ```json block with the sample data (an array of data objects).",
         );
       else if (datasets.length < 2)
         problems.push(
@@ -203,17 +220,49 @@ function reportProblems(report: VerifyReport, fromAi: boolean): string[] {
   });
 }
 
-function feedback(problems: readonly string[], lang: string, data: boolean) {
+/** At most this much of each side's HTML goes back to the model. */
+const MAX_HTML = 3000;
+
+function feedback(
+  problems: readonly string[],
+  lang: string,
+  data: boolean,
+  report: VerifyReport | undefined,
+) {
+  // The first dataset that renders differently, both sides in full: a list
+  // of differences says what, the HTML shows where (a real model put a <p>
+  // inside <tbody> and couldn't tell from "extra <p>, missing <p>")
+  const first = report?.results.find((r) => r.status === "different");
+  const html =
+    first?.status === "different"
+      ? [
+          "",
+          `For dataset "${first.name}", the template renders:`,
+          "```html",
+          clip(first.ejsHtml),
+          "```",
+          "Your component renders:",
+          "```html",
+          clip(first.reactHtml),
+          "```",
+        ]
+      : [];
   return [
     "ejs2react rendered the EJS template and your component with the same data, and they don't match yet. Old EJS → your React:",
     "",
     ...problems.map((p) => `- ${p}`),
+    ...html,
     "",
     `Reply with the whole corrected component in one \`\`\`${lang} block${data ? ", then the whole data in one ```json block" : ""}.`,
   ].join("\n");
 }
 
-type Answer = { code?: string; data?: Dataset[] };
+type Answer = {
+  code?: string;
+  data?: Dataset[];
+  /** Why the json block wasn't usable data, to tell the model. */
+  dataError?: string;
+};
 
 const CODE = new Set(["tsx", "jsx", "ts", "js", "typescript", "javascript"]);
 
@@ -232,14 +281,98 @@ export function parseAnswer(reply: string): Answer {
   if (code !== undefined) answer.code = code;
   const json = blocks.find((b) => b.lang === "json");
   if (json) {
+    // Say why a data block was refused: "no json block" for a block that
+    // isn't valid JSON sent a real model round in circles
+    let parsed: unknown;
     try {
-      const data = datasetsFromJson(JSON.parse(json.body));
-      if (data) answer.data = data;
-    } catch {
-      // Not JSON: no data. The feedback asks for it again.
+      parsed = JSON.parse(json.body);
+    } catch (e: unknown) {
+      // Models often write a JS literal instead ('single quotes', trailing
+      // commas): accept that, but only literals, never code
+      parsed = literalValue(json.body);
+      if (parsed === undefined) {
+        answer.dataError = `Your \`\`\`json block isn't valid JSON (${e instanceof Error ? e.message : String(e)}). Strings need double quotes: write "'" and "\\"", not '"'.`;
+        return answer;
+      }
     }
+    const data = datasetsFromJson(parsed);
+    if (data) answer.data = data;
+    else
+      answer.dataError =
+        "Your ```json block must be an array of objects, one per dataset, each with a key for every variable the template reads.";
   }
   return answer;
+}
+
+/**
+ * A JavaScript literal (arrays, objects, strings in any quotes, numbers,
+ * booleans, null) as a value; undefined for anything else. Read with acorn
+ * and built from the AST: nothing is ever run.
+ */
+export function literalValue(text: string): unknown {
+  let ast: AcornNode;
+  try {
+    ast = parseExpressionAt(text.trim(), 0, { ecmaVersion: "latest" });
+  } catch {
+    return undefined;
+  }
+  if (ast.end < text.trim().length) return undefined;
+  const NO = Symbol("not a literal");
+  const value = (n: AcornNode): unknown => {
+    switch (n.type) {
+      case "Literal":
+        return n.value instanceof RegExp || typeof n.value === "bigint"
+          ? NO
+          : n.value;
+      case "TemplateLiteral":
+        return n.expressions.length === 0
+          ? n.quasis.map((q) => q.value.cooked ?? "").join("")
+          : NO;
+      case "UnaryExpression":
+        if (n.operator !== "-") return NO;
+        {
+          const v = value(n.argument);
+          return typeof v === "number" ? -v : NO;
+        }
+      case "ArrayExpression": {
+        const out: unknown[] = [];
+        for (const el of n.elements) {
+          if (el === null || el.type === "SpreadElement") return NO;
+          const v = value(el);
+          if (v === NO) return NO;
+          out.push(v);
+        }
+        return out;
+      }
+      case "ObjectExpression": {
+        const out: Record<string, unknown> = {};
+        for (const p of n.properties) {
+          if (p.type !== "Property" || p.computed || p.kind !== "init")
+            return NO;
+          const key =
+            p.key.type === "Identifier"
+              ? p.key.name
+              : p.key.type === "Literal"
+                ? String(p.key.value)
+                : undefined;
+          if (key === undefined) return NO;
+          const v = value(p.value);
+          if (v === NO) return NO;
+          out[key] = v;
+        }
+        return out;
+      }
+      default:
+        return NO;
+    }
+  };
+  const result = value(ast);
+  return result === NO ? undefined : result;
+}
+
+function clip(html: string): string {
+  const text = html.trim();
+  return text.length > MAX_HTML ? `${text.slice(0, MAX_HTML)}\n…` : text;
 }
 
 function lastLine(s: string): string {
