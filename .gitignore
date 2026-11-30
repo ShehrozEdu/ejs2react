@@ -29,3 +29,5 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+.tmp-out/
+ejs2react-out/

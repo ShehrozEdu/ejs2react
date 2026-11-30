@@ -1,0 +1,23 @@
+<% const total = orders.reduce((sum, o) => sum + o.amount, 0) %>
+<table class="orders">
+  <thead><tr><th>#</th><th>Customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
+  <tbody>
+    <% for (let i = 0; i < orders.length; i++) { %>
+      <tr class="<%= orders[i].amount > 100 ? 'big' : '' %>">
+        <td><%= i + 1 %></td>
+        <td><%= orders[i].customer %></td>
+        <td>
+          <% if (orders[i].status === 'paid') { %>
+            <span class="badge ok">Paid</span>
+          <% } else if (orders[i].status === 'pending') { %>
+            <span class="badge wait">Pending</span>
+          <% } else { %>
+            <span class="badge">Unknown</span>
+          <% } %>
+        </td>
+        <td class="num"><%= orders[i].amount.toFixed(2) %></td>
+      </tr>
+    <% } %>
+  </tbody>
+  <tfoot><tr><td colspan="3">Total</td><td class="num"><%= total.toFixed(2) %></td></tr></tfoot>
+</table>

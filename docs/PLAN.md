@@ -12,7 +12,8 @@
 npx ejs2react init                       # scan + questions, saves ejs2react.config.ts
 npx ejs2react convert --out app.zip      # whole app → zip
 npx ejs2react file views/x.ejs --data sample.json   # one template (Level 1)
-npx ejs2react verify ./converted-app     # re-run checks only
+npx ejs2react verify views/x.ejs X.tsx   # prove a component someone (or an AI) wrote
+npx ejs2react check ./converted-app      # re-run the browser check on a converted app
 ```
 
 Settings are layered: defaults → `ejs2react.config.ts` (validated with zod, `defineConfig()` helper) → CLI flags.
@@ -31,7 +32,7 @@ The tool scans first, then asks each question with a recommended default already
 8. AI fixer: off · ollama · openai-compatible (Groq, Gemini, OpenRouter) · handoff
 9. Package manager: detected from the lockfile
 
-**v1 implements only questions 1–3.**
+**v1 implements only questions 1–3. Phase 4 added 4–6 (ADR-041), 7 (ADR-042), 8 (ADR-038) and 9 (ADR-043).**
 
 ### Pipeline (6 stages)
 
@@ -185,103 +186,110 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] 0.3 Vitest in both packages + one trivial passing test; `npm test` and `npm run typecheck` at the root
 - [x] 0.4 ESLint (flat config, typescript-eslint) + Prettier; a rule that blocks Node built-ins in `packages/core`
 - [x] 0.5 tsup build for core + cli with a proper `exports` field; `bin` entry for the CLI
-- [ ] 0.6 GitHub Actions CI: install, lint, typecheck, test on Node 22 + 24
+- [x] 0.6 GitHub Actions CI: install, lint, typecheck, test on Node 22 + 24
 - [ ] 0.7 Check the npm name again (free on 2026-11-16), then publish a minimal working `ejs2react@0.0.1` (`--version`/`--help` only, ADR-010). Before publishing: get README + LICENSE into `packages/cli` (npm only includes them from the package folder), and check with `npm pack --dry-run -w ejs2react`.
-- **Gate:** `npm test` is green in CI.
+- **Gate:** `npm test` is green in CI. ✅ Passed 2026-11-16 (first push, Node 22 + 24 on ubuntu).
 
 ### Phase 1: Level 1 core (single template)
 
 **IR**
 
-- [ ] 1.1 `Loc`, `Attr`, `Node` union in `ir/types.ts`; `assertNever` helper
-- [ ] 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union (`UNBALANCED_HTML`, `UNCLOSED_TAG`, …)
-- [ ] 1.3 Typed tree walker / visitor using a mapped type over `Node["kind"]` and `Extract`
+- [x] 1.1 `Loc`, `Attr`, `Node` union in `ir/types.ts`; `assertNever` helper
+- [x] 1.2 `Result<T, E>`, `ok()`/`err()`, `Issue` with a code union (`UNBALANCED_HTML`, `UNCLOSED_TAG`, …)
+- [x] 1.3 Typed tree walker / visitor using a mapped type over `Node["kind"]` and `Extract`
 
 **EJS tokenizer**
 
-- [ ] 1.4 Tokenize text + `<%= %>` / `<%- %>` / `<% %>` with line/column locations
-- [ ] 1.5 `<%#` comments, `<%%` literals, unclosed-tag issue
-- [ ] 1.6 Whitespace trimming: `-%>`, `<%_`, `_%>`
+- [x] 1.4 Tokenize text + `<%= %>` / `<%- %>` / `<% %>` with line/column locations
+- [x] 1.5 `<%#` comments, `<%%` literals, unclosed-tag issue
+- [x] 1.6 Whitespace trimming: `-%>`, `<%_`, `_%>`
 
 **Block structure**
 
-- [ ] 1.7 Design spike: marker-chunk + acorn vs. hand-written brace matcher; write an ADR
-- [ ] 1.8 Build the marker JS source and parse it with acorn; map errors back to EJS locations
-- [ ] 1.9 `if` / `else if` / `else` → `if` nodes
-- [ ] 1.10 `for…of`, `forEach(function…)`, arrow `forEach`, `for (let i…)` → `loop` nodes; others → `code` + issue
+- [x] 1.7 Design spike: marker-chunk + acorn vs. hand-written brace matcher; write an ADR
+- [x] 1.8 Build the marker JS source and parse it with acorn; map errors back to EJS locations
+- [x] 1.9 `if` / `else if` / `else` → `if` nodes
+- [x] 1.10 `for…of`, `forEach(function…)`, arrow `forEach`, `for (let i…)` → `loop` nodes; others → `code` + issue
 
 **HTML across chunks**
 
-- [ ] 1.11 Small HTML tokenizer for text chunks (tags, attrs, void elements, comments)
-- [ ] 1.12 Stack-based element tree across the control flow; `UNBALANCED_HTML`
-- [ ] 1.13 EJS inside attribute values (`class="<%= x %>"`) → dynamic attrs
+- [x] 1.11 Small HTML tokenizer for text chunks (tags, attrs, void elements, comments)
+- [x] 1.12 Stack-based element tree across the control flow; `UNBALANCED_HTML`
+- [x] 1.13 EJS inside attribute values (`class="<%= x %>"`) → dynamic attrs
 
 **Includes**
 
-- [ ] 1.14 `include('partial', { ... })` and the legacy `<% include x %>` → `include` nodes
+- [x] 1.14 `include('partial', { ... })` and the legacy `<% include x %>` → `include` nodes
 
 **Generator**
 
-- [ ] 1.15 IR → JSX string printer: elements, text escaping, `{expr}`
-- [ ] 1.16 Attribute mapping: `className`, `htmlFor`, event names, boolean attrs, style string → object
-- [ ] 1.17 `if` → ternary (never `&&`); `loop` → `.map` with `key`
-- [ ] 1.18 Raw `<%- %>` → `dangerouslySetInnerHTML` (v1 default) + flag
-- [ ] 1.19 Component wrapper, imports for includes, Prettier formatting
-- [ ] 1.20 `Record<ReactVersion, Emitter>` strategy type (React 19 emitter only; 18 comes in Phase 3, see ADR-008)
+- [x] 1.15 IR → JSX string printer: elements, text escaping, `{expr}`
+- [x] 1.16 Attribute mapping: `className`, `htmlFor`, event names, boolean attrs, style string → object
+- [x] 1.17 `if` → ternary (never `&&`); `loop` → `.map` with `key`
+- [x] 1.18 Raw `<%- %>` → `dangerouslySetInnerHTML` (v1 default) + flag
+- [x] 1.19 Component wrapper, imports for includes, Prettier formatting
+- [x] 1.20 `Record<ReactVersion, Emitter>` strategy type (React 19 emitter only; 18 comes in Phase 3, see ADR-008)
 
 **Type inference**
 
-- [ ] 1.21 `Inferred` type as data; infer from member access, loops, comparisons
-- [ ] 1.22 Merge rules (optional, unions, arrays of objects)
-- [ ] 1.23 Print `type Props`; type-check generated TSX with `ts.createProgram` (cli side)
+- [x] 1.21 `Inferred` type as data; infer from member access, loops, comparisons
+- [x] 1.22 Merge rules (optional, unions, arrays of objects)
+- [x] 1.23 Print `type Props`; type-check generated TSX with `ts.createProgram` (cli side)
 
 **Verifier**
 
-- [ ] 1.24 Render the old template with `ejs.render` (custom include resolver, browser-safe)
-- [ ] 1.25 Render the new component: transpile the TSX in memory → `renderToStaticMarkup`
-- [ ] 1.26 Normalizer: whitespace, attribute order, entities, boolean attrs, self-closing
-- [ ] 1.27 parse5 DOM diff node by node, with readable diff output
+- [x] 1.24 Render the old template with `ejs.render` (custom include resolver, browser-safe)
+- [x] 1.25 Render the new component: transpile the TSX in memory → `renderToStaticMarkup`
+- [x] 1.26 Normalizer: whitespace, attribute order, entities, boolean attrs, self-closing
+- [x] 1.27 parse5 DOM diff node by node, with readable diff output
 
 **Test-data maker**
 
-- [ ] 1.28 Generate inputs from `Inferred` that hit every branch (empty/non-empty, null, `<&'"`)
+- [x] 1.28 Generate inputs from `Inferred` that hit every branch (empty/non-empty, null, `<&'"`)
 
 **CLI**
 
-- [ ] 1.29 `ejs2react file <path> --data <json>` with commander; writes `.tsx` + prints the verify result
-- [ ] 1.30 Collect 10 open-source fixtures into `fixtures/` + `SOURCES.md`; a snapshot test per fixture
-- **Gate:** 10 open-source templates convert and verify, or fail with a clear issue.
+- [x] 1.29 `ejs2react file <path> --data <json>` with commander; writes `.tsx` + prints the verify result
+- [x] 1.30 Collect 10 open-source fixtures into `fixtures/` + `SOURCES.md`; a snapshot test per fixture
+- **Gate:** 10 open-source templates convert and verify, or fail with a clear issue. ✅ Passed 2026-11-27: 15 Express example pages (MIT) convert, type-check and verify (`packages/cli/src/fixtures.test.ts`).
 
 ### Phase 2: playground
 
-- [ ] 2.1 Vite + React app in `apps/playground` importing `core`
-- [ ] 2.2 Editor (EJS + sample JSON) → TSX output pane
-- [ ] 2.3 Live HTML diff view
-- [ ] 2.4 Deploy to Vercel; demo link + GIF in the README
+- [x] 2.1 Vite + React app in `apps/playground` importing `core`
+- [x] 2.2 Editor (EJS + sample JSON) → TSX output pane
+- [x] 2.3 Live HTML diff view
+- [ ] 2.4 Deploy to Vercel; demo link + GIF in the README (prepared 2026-11-28: `vercel.json` + README screenshot; the deploy itself needs the developer's Vercel account)
 - **Gate:** a public demo link in the README, plus a GIF.
 
 ### Phase 3: Level 2 app mode (= v2, see ADR-009)
 
-- [ ] 3.0 React 18 emitter + `react18` npm-alias renderer in the verifier (ADR-008)
-- [ ] 3.1 Route scanner: find `res.render` calls with acorn
-- [ ] 3.2 Mount-path resolution for `app.use('/prefix', router)`; flag dynamic routes
-- [ ] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list
-- [ ] 3.4 Lift server data into props; `res.render` → `res.json` under `/api`
-- [ ] 3.5 Router + layout generation (React Router)
-- [ ] 3.6 Vite proxy + Express serving the build
-- [ ] 3.7 Config: zod schema, `defineConfig()`, layering defaults → file → flags
-- [ ] 3.8 `init` wizard (questions 1–3) with @clack/prompts
-- [ ] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build`
-- [ ] 3.10 Playwright route comparison (DOM + screenshot)
-- [ ] 3.11 `MIGRATION_REPORT.html`
-- [ ] 3.12 Zip with archiver (exclude `.env`, `.git`, `node_modules`)
-- **Gate:** one real open-source Express + EJS app migrates and runs, and its report shows which routes passed.
+- [x] 3.0 React 18 emitter + React 18 renderer in the verifier (ADR-008, ADR-030: a workspace package instead of npm aliases)
+- [x] 3.1 Route scanner: find `res.render` calls with acorn (follows handlers into other modules)
+- [x] 3.2 Mount-path resolution for `app.use('/prefix', router)`; flag dynamic routes
+- [x] 3.3 Code classifier (view logic / helper / server data / side effect) + configurable server list. Mostly replaced by ADR-025 (server code stays where it is); `app.locals` helpers that only use browser globals are copied to the client (ADR-028), the others are listed in the report
+- [x] 3.4 Lift server data into props; `res.render` → `res.json` under `/api` (runtime middleware, ADR-025)
+- [x] 3.5 Router + layout generation (React Router): one catch-all route, links and forms handled client-side; layouts stay spliced (ADR-021)
+- [x] 3.6 Vite proxy + Express serving the build
+- [x] 3.7 Config: zod schema, `defineConfig()`, layering defaults → file → flags (ADR-029)
+- [x] 3.8 `init` wizard (questions 1–3) with @clack/prompts; planned answers shown disabled; JavaScript output built
+- [x] 3.9 Build step: `npm install`, `tsc --noEmit`, `vite build` (`ejs2react check`, `convert --check`)
+- [x] 3.10 Playwright route comparison (DOM + screenshot): old and new app side by side, GET routes + links crawled (ADR-027)
+- [x] 3.11 `MIGRATION_REPORT.html` (routes, pages with per-dataset results, server changes, scanner notes)
+- [x] 3.12 Zip (own small writer instead of archiver, ADR-026; excludes `.env`, `.git`, `node_modules`)
+- **Gate:** one real open-source Express + EJS app migrates and runs, and its report shows which routes passed. ✅ Passed 2026-11-28: passport/todos-express-password (Unlicense, `fixtures/apps/todos`): 5/5 pages the same in Chrome, and the signed-in flow (18 steps) the same in both apps.
 
 ### Phase 4: later
 
-- [ ] AI fixer: handoff first, then ollama / openai-compatible
-- [ ] Wizard questions 4–9
-- [ ] Library registry (`satisfies`)
-- [ ] Next.js target
-- [ ] Handlebars parser (a new parser producing the same IR)
-- [ ] Page-by-page migration mode (old and new apps side by side)
+- [x] AI fixer, handoff for one template: `file --handoff` writes `ejs2react-fixes.md`, `verify <template> <component>` proves the answer (2026-11-28, ADR-033)
+- [x] AI fixer, handoff in app mode: `convert --handoff` writes one task per page it couldn't convert or verify, `verify --app` proves and adds it (2026-11-28, ADR-034)
+- [x] AI fixer, built in, for one template: `file --ai ollama|openai`, each answer checked by `verifyComponent`, at most 3 tries (2026-11-28, ADR-035)
+- [x] AI fixer, built in, for a whole app: `convert --ai`, every page that isn't verified, proven before it goes in the app (2026-11-28, ADR-036)
+- [x] Wizard question 8 (AI fixer: off · handoff · ollama · openai), saved in the config (2026-11-28, ADR-038)
+- [x] Wizard questions 4–6 (CSS, Bootstrap JS, jQuery plugins): "keep" built, the other answers shown as planned (2026-11-28, ADR-041)
+- [x] Wizard question 7 (raw HTML: sanitize with DOMPurify · trust · TODO) (2026-11-28, ADR-042)
+- [x] Wizard question 9 (package manager from the lockfile: npm, pnpm, yarn; Bun planned) (2026-11-28, ADR-043)
+- [x] Library registry (`satisfies`): detection, document-wide libraries loaded once in index.html, the report's libraries section (2026-11-28, ADR-041)
+- [x] Next.js target: `output: "nextjs"`, server-rendered pages, Express kept for the API and forms (2026-11-28, ADR-045)
+- [x] Handlebars parser (a new parser producing the same IR): `file`/`verify` on `.hbs`, proven against the real engine (2026-11-28, ADR-040)
+- [x] Handlebars in app mode: layouts (`{{{body}}}`, hbs's layout.hbs, express-handlebars' layouts/main) spliced into each page (2026-11-28, ADR-044)
+- [x] Page-by-page migration: a page that isn't converted stays an EJS page in the new app (2026-11-28, ADR-039)

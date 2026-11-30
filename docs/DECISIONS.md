@@ -138,3 +138,296 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** tsup 9 / tsdown (both need Node >= 22.18, but dev Node is 22.14); plain esbuild scripts; reading `package.json` at runtime with `createRequire` (returns `any`); letting tsup generate `.d.ts`.
 - **Why:** tsup 8.5 is maintained (updated Oct 2026) and runs on the current dev Node. Upgrade to tsup 9 once dev Node is >= 22.18 (recommended: Node 24 LTS). A build-time constant keeps the version typed and means no file reads at startup.
 - **Bugs found while setting this up:** (1) `tsc` kept its build info next to the tsconfig, so after tsup cleaned `dist/`, `tsc -b` said "up to date" and skipped writing `.d.ts` files. (2) After moving it into `dist/` as `.tsbuildinfo`, tsup's clean skipped it because it is a dotfile. Both were verified fixed by building twice in a row.
+
+## ADR-017: IR locations, attribute values, and a throwing `assertNever`
+
+- **Date:** 2026-11-16
+- **Decision:** (1) `Loc = { line, column, start, end }`: 1-based line/column for humans, 0-based offsets (end exclusive) for slicing the source. (2) `Attr.value` is `AttrPart[] | null`: `null` is a boolean attribute (`<input disabled>`), and a list of `text`/`expr` parts covers `class="btn <%= size %>"` (task 1.13). (3) `assertNever` throws.
+- **Alternatives:** (1) `{ start: Position; end: Position }` like acorn/Babel (more nesting for no current need); line only (can't slice source for error frames). (2) A separate `static`/`dynamic` attr union (two shapes where one list covers both); `value: string` with raw EJS inside (pushes parsing into the generator). (3) Return an `Issue` from `assertNever`.
+- **Why:** Flat `Loc` is easy to build and read. One attr shape keeps the generator simple. `assertNever` can only fire on a programmer bug or corrupt data, never on user input, so it is not a user-facing error. Throwing is the honest signal, and it is the only exception to "errors are values" in core.
+
+## ADR-018: Build v1 first, explain afterwards
+
+- **Date:** 2026-11-27
+- **Decision:** Replaces the per-piece teaching loop of ADR-005. Claude builds the rest of v1 (Phase 1 + 2) in large batches: tests first, one commit per task, `npm run check` green before each commit, but no stopping for understanding checks. A module-by-module walkthrough with questions follows once the build is done.
+- **Alternatives:** Keep the ADR-005 loop (one task per session); big batches with one question per batch.
+- **Why:** The developer's choice: they want a working tool sooner. The risk is code they can't explain in an interview. To counter it: tests and doc comments in every module, the TS concepts log kept up to date, and a planned walkthrough phase (logged as open work in `PROGRESS.md`).
+- **Not included:** outward-facing steps (npm publish 0.7, Vercel deploy 2.4) still wait for the developer.
+
+## ADR-019: Recover block structure with marker chunks + acorn
+
+- **Date:** 2026-11-27
+- **Decision:** Replace each text/output token with `__chunk(i);`, join it with the scriptlet code into one JS program, parse that with acorn, and walk the AST. A statement with no marker inside stays a `code` node. Supported blocks with HTML inside: `if`/`else if`/`else`, `for…of`, `for…in` (→ `Object.keys`), `.forEach`/`.map` with a function body, and counted `for (let i = 0; i < xs.length; i++)`. Anything else wrapping HTML (`while`, `switch`, template functions) is an `UNSUPPORTED_BLOCK` error.
+- **Alternatives:** A hand-written brace matcher over the scriptlets.
+- **Why:** Braces inside strings, regexes, template literals and comments break a brace matcher; acorn already handles all of them. The real JS parser also gives proper syntax errors, which we map back to the template line through a segment table.
+- **Also:** typescript-eslint's `switch-exhaustiveness-check` now has `considerDefaultExhaustiveForUnions: true`, so switches over acorn's big unions can use `default:`. IR switches stay exhaustive through `assertNever`, which `tsc` checks.
+
+## ADR-020: How the generator maps EJS semantics to JSX
+
+- **Date:** 2026-11-27
+- **Decision:**
+  - **Whitespace:** runs collapse to one space. Whitespace containing a line break is dropped at the start/end of a child list and next to "layout" neighbors (block elements, if/loop blocks, includes, code), the same way JSX drops it. The verifier's normalizer drops whitespace next to block elements and at element edges on _both_ sides, so only real visual differences remain.
+  - **`if`** → `test ? a : b` (never `&&`, which prints `0` for a falsy number). **Loops** → `.map((item, index) => …)` with `key={index}` on the single root element, or on a `<Fragment>`.
+  - **Raw `<%- x %>`:** a lone child becomes the parent's `dangerouslySetInnerHTML`; otherwise it goes in `<span data-ejs2react-raw>`, which the verifier unwraps. Always flagged with `RAW_HTML`.
+  - **Includes** → `<Partial {...props} extra={…} />`, because EJS gives a partial the parent's data plus the args.
+  - **Plain scriptlets** are hoisted into the nearest function (the component body or the `.map` callback). Inside an `if` branch they go into an IIFE, so they still only run when the branch does.
+  - **Inline `on*="…"` handlers** are dropped with `INLINE_EVENT_HANDLER` (React SSR never renders them, and a string isn't a handler).
+  - **Form fields** use `defaultValue`/`defaultChecked`; numeric props (`tabIndex`, `colSpan`…) get numbers.
+- **Alternatives:** keep every whitespace node as `{" "}` (faithful but unreadable); `&&` for ifs; a wrapper `<div>` for raw HTML (changes the DOM).
+- **Why:** readable output that still renders the same, with the verifier as the safety net. Every choice that can change output is either verified or flagged.
+- **Known limits:** `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order.
+
+## ADR-021: Splice layout partials into the page
+
+- **Date:** 2026-11-27
+- **Decision:** A partial that opens `<html>`/`<body>` without closing them, or that is unbalanced on its own (a footer with `</body></html>`), is a _layout partial_. A pre-pass over the include graph finds them, and the page is parsed with their tokens spliced in, so the page itself becomes one balanced component. Object-literal include args become uniquely named locals (`const headTitle = …`), and the partial's code is renamed to match (acorn tokenizer, so scriptlet fragments work). Includes _inside_ a spliced partial are rebased to the page's folder. Balanced partials stay separate components. If splicing doesn't balance the page, the partial's own error is reported.
+- **Alternatives:** Reject the pattern (`UNBALANCED_HTML`); generate a React layout component with `children` (needs the page split at the include points, which only works for strictly nested layouts).
+- **Why:** header/footer partials are the most common EJS layout in real apps: 11 of the 15 Express example pages use it. Splicing is exact (the EJS output is literally the concatenation), so the verifier can still prove the result. A `Layout` component is nicer and can come later, with the verifier checking it the same way.
+- **Limit:** non-literal include args (`include('head', data)`) on a layout partial can't be renamed safely, so they're an error.
+
+## ADR-022: The normalizer orders `<head>` children
+
+- **Date:** 2026-11-27
+- **Decision:** Inside `<head>`, the normalizer stable-sorts children by kind: meta, title, base, link, style, script, other.
+- **Why:** React 19 manages `<head>` and emits `<title>` before stylesheet `<link>`s whatever the JSX order. Head order doesn't change the rendered page, except stylesheet/script order among themselves, which a stable sort keeps. Found by the Express `mvc` fixture.
+
+## ADR-023: Conditional attributes (`Attr.when`)
+
+- **Date:** 2026-11-28
+- **Decision:** `Attr` gets an optional `when` (a JS condition). The HTML builder creates it from two EJS forms between attributes: `<%= c ? 'selected' : '' %>` (both branches string literals holding fixed attributes) and `<% if (c) { %>checked<% } else if … %>` (text-only branches; each branch gets its full condition, `!(a) && (b)`). An if inside an attribute _value_ becomes a ternary expression part. The generator prints `selected={cond}` for boolean attributes (`Boolean(cond)` unless the condition is already a comparison or `!x`) and `target={cond ? "_blank" : undefined}` for the rest.
+- **Alternatives:** a spread (`{...(c ? { selected: true } : {})}`): works for anything but is hard to read; keep rejecting it (it's in almost every real form).
+- **Why:** readable JSX, and the verifier checks each branch through the generated test data. Anything else EJS writes inside a tag (output tags inside the branch, loops, `<%= attrs %>`) is still `UNSUPPORTED_EJS_POSITION`, never a guess.
+
+## ADR-024: A `date` inferred type
+
+- **Date:** 2026-11-28
+- **Decision:** A value used with `Date` methods (`getFullYear`, `toLocaleDateString`…) or passed to `new Date(x)` is inferred as `Date`; test data makes real `Date` objects (fixed UTC times). If the same value is also printed or used as text, it's a `string` (an ISO string `new Date()` can parse).
+- **Why:** dates are in nearly every real page. Before this, the test data was text, `new Date("Tom & …").toISOString()` threw, and every dataset was skipped, so the page could never be verified.
+
+## ADR-025: App mode keeps the server code and adds one middleware
+
+- **Date:** 2026-11-28
+- **Decision:** `convert` copies the Express app unchanged into `apps/server` and adds one line after `const app = express()`: `require("./ejs2react/server.cjs")(app)`. That middleware, for `/api/<path>`, strips `/api` and runs the app's own routes, with `res.render(view, data)` answering `{ view, data }` and `res.redirect(url)` answering `{ redirect }`. Views are resolved with Express's own `View` class; data is merged like Express does (`app.locals` < `res.locals` < data) and then **picked by the template's inferred props**, so the API sends only what the page used to read (no password hashes, no settings). For other GET requests it serves the React build. The React app has one catch-all route: it fetches `/api` + the URL and renders the component registered for that template (`src/views.ts`); it handles same-origin links and forms itself (form posts go to `/api`, query strings kept, so `?_method=put` still works).
+- **Alternatives:** rewrite every handler's `res.render` to `res.json` in the source (fragile: callbacks, `res.format`, error handlers, middleware chains); re-create Express's routing in React Router (duplicates every path, breaks Express 5 path syntax and runtime routes).
+- **Why:** "move code, don't rewrite it" literally: every route, middleware, session and error handler keeps running, because it's still the app's code. The route scanner is still used, for the report and to know which templates are pages, but correctness doesn't depend on it.
+- **Limits:** helpers in `app.locals` (functions) can't travel as JSON; they're listed in the report. Inline `<script>`s don't run in React (`LEGACY_SCRIPT`). `res.send(html)` routes are shown as raw HTML.
+
+## ADR-026: Versions of the generated app; a small zip writer
+
+- **Date:** 2026-11-28
+- **Decision:** The generated app uses React 19.3, react-router 8.5, Vite 8.4 and TypeScript ~6.0.3 (the version ejs2react itself is tested with; TypeScript 7 is out but unverified here). Root `engines`: Node 22.22+ (react-router 8 requires it). Server packages the code uses but its `package.json` doesn't list are added as `latest` and flagged in the report. Zips come from a ~70-line writer on Node's built-in `zlib` (`deflateRawSync`, `crc32`), not archiver.
+- **Why:** these versions were installed, type-checked (`strict`, `noUncheckedIndexedAccess`) and built in a converted app. The zip writer has no dependency, is deterministic (fixed timestamps), and is tested by reading the zip back and by extracting it with the system `tar`.
+
+## ADR-027: The browser check runs the converted server twice
+
+- **Date:** 2026-11-28
+- **Decision:** `ejs2react check` starts the converted `apps/server` twice: once with `EJS2REACT_MODE=original` (the ejs2react middleware returns without registering anything, so the app renders its EJS views as before) and once normally (the React build). A `--require` preload moves the app's first `listen()` to a free port. playwright-core drives an installed Chrome or Edge (then Playwright's own Chromium, if installed). Both sides visit the same paths in the same order with one browser context each; links found on the old pages are followed (same origin, not files, max 30). Compared: content (`<body>` vs `#root`, through the verify normalizer, without `title/meta/link/style/base/script/noscript`), `document.title`, applied stylesheets, the URL after redirects, and a full-page screenshot (0 pixels tolerance; each pixel needs a clear color change; text nodes are merged first).
+- **Alternatives:** run the user's original project (needs its own `npm install`, and the Express examples `require('../..')`); compare against server-rendered HTML only (that's `verify`, and it missed the submit-button bug); pixel tolerance in percent (0.1% hid a changed button label).
+- **Why:** the only difference between the two runs is the one inserted line (and the express specifier), so it compares the old and new _pages_, with the same data, sessions and database. Installed browsers mean no 150 MB download.
+- **Limits:** only GET pages; forms aren't submitted. A page whose GET has side effects runs once per side. Screenshot equality assumes the same fonts and no animations.
+
+## ADR-028: app.locals helpers are copied to the browser when they're pure
+
+- **Date:** 2026-11-28
+- **Decision:** The scanner finds `app.locals.name = function…`, an arrow, or a function declared at the top of the same file. A small free-variable analysis (acorn) lists the names the function uses but doesn't declare; if all are browser globals (`Date`, `Math`, `Intl`, `JSON`…), the function's source is copied unchanged into `apps/web/src/helpers.ts` (`// @ts-nocheck`: untyped server JS), and the runtime passes the helpers to every page under the route's data. Otherwise the report names what it needs (`moment`, `config`…).
+- **Alternatives:** bundle the server module for the browser (pulls in server code, secrets, Node APIs); rewrite pages to import helpers (changes the verified code); leave every helper to the user (each page crashed).
+- **Why:** most view helpers are small pure formatters; copying them keeps the page code exactly as verified. The analysis is conservative: a name declared anywhere inside counts as bound, which can only miss a free name in shadowing code, never invent one.
+
+## ADR-029: Config file loading, and JavaScript output
+
+- **Date:** 2026-11-28
+- **Decision:** `ejs2react.config.{ts,mts,js,mjs,cjs,json}` is transpiled with the TypeScript compiler ejs2react already ships, then run with `new Function` and a `require` that answers `"ejs2react"` with the real `defineConfig`. zod validates it (`.strict()`: typos are errors). Layering: zod defaults < file < flags the person typed (commander's `getOptionValueSource() === "cli"`, so a flag's default never overrides the file). `init` shows planned answers (Next.js, React only, React 18) as disabled options. `language: "javascript"` strips the types from the verified TSX with `ts.transpileModule` (JSX preserved) and Prettier; the app gets `vite.config.js`, no tsconfig and no typecheck step.
+- **Alternatives:** `import()` the config (a `.ts` file needs a loader, and `import "ejs2react"` fails under `npx` when it isn't installed in the project); jiti/esbuild (another dependency); generate JSX separately in core (two code paths to verify).
+- **Why:** works with `npx`, no new dependency, and the JavaScript output is the same code that was verified, minus types.
+
+## ADR-030: React 18 through a workspace package, same component code
+
+- **Date:** 2026-11-28
+- **Decision:** `packages/react18` (private) depends on react@18.3.1 and react-dom@18.3.1; npm installs them in _its_ node_modules because the workspace root has React 19, so react-dom 18 finds React 18. It exports a `ReactRuntime` (React, jsx-runtime, createElement, renderToStaticMarkup); core's `renderReact`/`verify`/`convertTemplate` take one (React 19 by default), and core itself stays React 19-only (the playground bundle doesn't grow). The CLI passes React 18 when `react: 18`; tsup bundles the wrapper _with_ its React 18 (React is in `noExternal`; a plugin bundles React imports from inside the wrapper and keeps all others external), plus a `createRequire` banner for its CommonJS `require`s. The React 18 emitter writes the same code as React 19's: the components use nothing 19-only. React 18 apps get react-router 7 (8 needs React 19.2.7+); the runtime copies a page's `<title>` to `document.title`.
+- **Alternatives:** npm aliases `react-18`/`react-dom-18` (ADR-008's plan: react-dom-18's peer `react` resolves to the root's React 19, so it breaks); a second emitter with `useEffect` titles in every page (changes the verified code for a runtime concern).
+- **Why:** the proof uses the React version the app will run, with one code path for the components.
+- **Cost:** the CLI bundle grows by ~700 KB (React 18's development and production builds).
+
+## ADR-031: Inline event handlers are put back with a ref
+
+- **Date:** 2026-11-28
+- **Decision:** `onclick="…"` and the other `on*` attributes become one `ref={inlineHandlers({ onclick: "…" })}` per element. The small helper sets them as real attributes when the element mounts (and removes a conditional one that's gone), so the browser compiles and runs them exactly like the old page: `this` is the element, `this.form.submit()` works, `event` is there. Values with `<%= %>` become template literals. `INLINE_EVENT_HANDLER` stays as a warning that suggests a React prop.
+- **Alternatives:** drop them with a warning (before: a real app lost ticking and editing todos); rewrite them as React props (`onChange={() => …}`): React's `onChange` fires on every keystroke, not on change; `this` would have to be rewritten; code in a string would need `new Function`.
+- **Why:** the same behavior with no rewriting, and nothing changes for `verify` (server rendering doesn't run refs).
+- **Cost:** string code in attributes, like before: a strict Content-Security-Policy without `'unsafe-inline'` blocks it in the new app as it did in the old one.
+
+## ADR-032: The browser check skips what changes by itself, and visits pages in-app too
+
+- **Date:** 2026-11-28
+- **Decision:** each old page is loaded twice. An attribute or text that differs between the two loads (a CSRF token, a nonce, the time) isn't compared, and the screenshot may differ by as many pixels as the old page differs from itself. `autofocus` isn't compared; the element that has focus is (React calls `.focus()` and never writes the attribute). In a separate tab, the new app goes from page to page through its own link handling (a link outside `#root` is clicked), and each page reached that way must match its page load.
+- **Alternatives:** a list of known token names (`_csrf`, `authenticity_token`…), which always misses one; a mode that renders the new app with the old app's session (the apps must not share state); only full page loads (missed a real bug: inputs re-used across pages).
+- **Why:** nothing to configure, and it works for any value the app makes per request.
+- **Cost:** one more load per old page, and one more per new page (the in-app tab).
+
+## ADR-033: AI fixer, handoff mode first: `file --handoff` writes the task, `verify` proves the answer
+
+- **Date:** 2026-11-28
+- **Decision:** when `file` can't convert a template, or its component doesn't verify, `--handoff` writes `ejs2react-fixes.md` in the working folder. The file is a self-contained task for the person's own AI tool: the template and its partials (found by reading only the include calls, so a template that doesn't convert still works), the issue, the rules the check applies, and, when ejs2react did convert it, its code plus each failing dataset and its differences. The new `ejs2react verify <template> <component>` renders the EJS and that component with the same data (`verifyComponent` in core), type-checks it (strict), and exits 0 only when both pass. The component may import modules next to it. Test data comes from `--data`, or is generated when ejs2react can convert the template; otherwise `NEEDS_DATA`, and the task asks the AI tool to write the data too. Without `--handoff`, a failing `file` only prints a tip.
+- **Also:** the normalizer drops an empty `<tbody>` without attributes inside a `<table>` (on both sides). Found by playing the AI tool: the browser only adds a `<tbody>` for rows, so an EJS loop over an empty list leaves none, while the natural React code writes one (React warns about a `<tr>` directly in a `<table>`). It shows nothing.
+- **Alternatives:** call an AI API first (ollama / openai-compatible): needs keys, network, retries and a choice of what to send, and every result still needs the same check, so the check comes first; the person pastes code into the playground (no partials, no type check, no exit code for a script or an AI agent to read).
+- **Why:** it delivers "AI rewrites it, the tool proves it" with any AI tool, sends nothing anywhere, and `verify` is the piece a later built-in fixer reuses for its retries (PLAN: at most 3).
+- **Limit:** when the AI tool also writes the test data, the proof only covers what that data runs. The README says so; the person should read the data.
+
+## ADR-034: Handoff in app mode: `convert --handoff` writes a task per page, `verify --app` proves and adds it
+
+- **Date:** 2026-11-28
+- **Decision:** `convert --handoff` writes one task per page that didn't convert or doesn't verify, in `ejs2react-fixes/<Page>.md` inside the converted app, plus `ejs2react-fixes.md`, a checklist of them. `MIGRATION_REPORT.html` links each page to its task. Paths in a task are relative to the converted app (`apps/server/views/x.ejs` → `apps/web/src/pages/X.tsx`). A page that didn't convert also asks for `ejs2react-fixes/<Page>.data.json`. Each task ends with `ejs2react verify … --app`. `--app` compares the page without `<html>`/`<head>`/`<body>` (the app owns them; `verifyComponent` got a `shell` option for this), reads every module under `apps/web/src/pages`, and, once the page verifies and type-checks, adds it to the app if it isn't there yet: an import and an entry in `views.ts` (or `views.js`), and its props in the server's `views.json`. Those props come from the data that proved it (`shapeOfData` in core), so the server sends exactly the fields that data has.
+- **Alternatives:** the AI tool edits `views.ts` and `views.json` itself (it would have to write ejs2react's internal `Shape` JSON by hand, and a mistake there is silent); send all fields for a page added by hand (no list of fields: a user's password hash would go to the browser); a separate `register` command (one more step to forget; adding only after a passing check keeps an unproven page out of the app).
+- **Why:** the proof and the wiring are one command, and the field list (the API's privacy rule, ADR-025) still comes from evidence, now the sample data instead of the template.
+- **Limits:** a field that is `null` in every dataset has no type, so the server sends it whole; `verify --app` warns and names it. Data from JSON has no dates or helper functions, so a page that uses `app.locals` helpers or dates needs a person. `views.json` is read when the server starts: restart it after adding a page. `ejs2react check` is still the final proof in a browser.
+
+## ADR-035: The built-in AI fixer: one OpenAI-compatible client, the loop in core, `file --ai`
+
+- **Date:** 2026-11-28
+- **Decision:** `file --ai ollama|openai --model <name> [--base-url <url>]` asks a model when ejs2react can't convert a template, or its component doesn't verify. The prompt is the handoff task (ADR-033) in chat form: the same template, partials, generated code, failing data and rules, plus "reply with one code block". Each answer goes through `verifyComponent` and, for TypeScript, the strict type check. The differences go back to the model, at most 3 tries. Only a proven answer is written. If the model gives up or can't be reached, the task is written to `ejs2react-fixes.md` for a person. The loop (`fixWithAi`) is in core, behind an `AiProvider` interface, so it stays browser-safe and is tested with a fake. The HTTP client is in the CLI: one client for ollama (`http://localhost:11434/v1`) and any OpenAI-compatible API (OpenAI, Groq, OpenRouter…), `POST <base>/chat/completions` with `temperature: 0`. On 429/503 it waits as `Retry-After` says, or backs off 1 s, 2 s, 4 s…, for at most 4 retries.
+- **Also:** when the model writes the test data too (the template didn't convert, no `--data`), the data must render in the old template (EJS mustn't throw) and have 2 or more datasets, or the model is told to fix it. The CLI then says that the data is the AI's and should be read.
+- **Settings:** flags and `EJS2REACT_AI_MODEL` / `EJS2REACT_AI_BASE_URL`. The key is only in `EJS2REACT_AI_KEY` (never a flag, so it isn't in shell history), and never printed. Not in `ejs2react.config.ts` yet: that's `init` question 8, which v1 doesn't ask.
+- **Alternatives:** separate ollama and OpenAI clients (ollama serves the same API at `/v1`); the official `openai` package (a big dependency for one POST); the loop in the CLI (the playground couldn't reuse it); hard-coded free-tier limits (they change: follow the server's `Retry-After`).
+- **Why:** "AI rewrites it, the tool proves it" without leaving the terminal, and the model never decides whether it's right: `verifyComponent` does.
+- **Limits:** one file per answer (partials become functions in it). What's sent: the template, its partials, ejs2react's code, and the test data, which can be your `--data`, so only use a model you trust with those. Not tried against a real model in this session (no ollama or key on this machine): tested with a fake provider and a local fake server that speaks the API. `convert --ai` isn't built yet.
+
+## ADR-036: `convert --ai`: AI-written pages are a third kind of page
+
+- **Date:** 2026-11-28
+- **Decision:** `convert --ai` runs the built-in fixer (ADR-035) on every page that didn't convert or doesn't verify, before the app is generated. The task is the page's handoff task (ADR-034) in chat form. A proven answer becomes a new `PageResult`, `status: "ai"`, holding the code, the proof, the data and the props. A page ejs2react converted keeps ejs2react's props. For a page it couldn't convert, the props are read off the AI's data (`shapeOfData`), so the server sends only those fields. From there it's a page like the others: `generate` writes it to `apps/web/src/pages/` and lists it in `views.ts` and `views.json`, and the report shows it as verified, says the AI wrote it, and shows the AI's data. Pages the model couldn't fix get a handoff task, with or without `--handoff`. Answers are type-checked in a temporary folder.
+- **Alternatives:** generate the app first, then patch `views.ts`/`views.json` like `verify --app` (two ways to put a page in the app, and the report would need a second pass); mark the fixed page as "converted" (the report would hide who wrote it); fix pages in parallel (rate limits; one at a time is easy to follow).
+- **Why:** one place decides what a page in the app is, so the report, the summary and `check` see AI pages without special cases, and `never` checks find every place that must handle the new status.
+- **Limit:** an AI page is one file: a page ejs2react converted loses its partial components (they stay only if another page uses them).
+
+## ADR-037: A page without a `<title>` has no title; `check` explains quirks mode
+
+- **Date:** 2026-11-28
+- **Decision:** the generated `apps/web/index.html` has no `<title>`. With React 19, a page's `<title>` is put into `<head>` and removed when the page changes, so a page without one leaves the document title empty, as the old page did. With React 18, the runtime copies the page's `<title>` into `document.title`, or clears it, after each render. It doesn't do this on React 19, because setting `document.title` would overwrite React's `<title>`. `check` now also reads each page's rendering mode. When the old page was drawn in quirks mode (no `<!DOCTYPE html>`) and the screenshots differ, it says so, and that adding the doctype to the template makes them match. The page still counts as different, because it looks different.
+- **Alternatives:** keep the app name as the default title (a difference on every page without a `<title>`, and a stale title after in-app navigation on React 18); render the React app in quirks mode (a single-page app can't switch modes per page, and Vite's page needs a doctype); ignore pixel differences on quirks pages (hides a real difference).
+- **Why:** found while browser-checking `convert --ai` on the shop app. `/done` (a bare `<p>`) differed in its title and, after that fix, by 254 pixels: the text sat 8px lower. Both are now explained or fixed.
+- **Checked:** shop (React 19 and 18), route-separation (19 and 18, 7 pages each), blog (19 and 18, 10 each), todos (19, 5): all the same in Chrome, and `/done` the same once its template has a doctype.
+
+## ADR-038: Setup question 8 (the AI fixer) is in `init` and `ejs2react.config.ts`
+
+- **Date:** 2026-11-28
+- **Decision:** the config has `ai: "off" | "handoff" | "ollama" | "openai"` (default `"off"`), `aiModel` and `aiBaseUrl`. `init` asks question 8 after 1–3. For a model it also asks the model name and, for an OpenAI-compatible API, the base URL, then says the key goes in `EJS2REACT_AI_KEY`. `--ai` accepts the same four values and, like every flag, wins over the file (`--ai off` turns a configured fixer off). `--model` and `--base-url` win over `aiModel` and `aiBaseUrl`. `file` and `convert` resolve the model client after loading the config. A model setting without a model is a usage error (exit 2) before any work.
+- **The key is never in the file:** there's no key setting, and the strict schema refuses unknown keys, so `aiKey: "…"` is an error, not a silently committed secret.
+- **Alternatives:** a nested `ai: { provider, model, baseUrl }` (flags are layered one key deep, so a nested object would be replaced whole by one flag); keeping the AI settings flag-only (they'd have to be typed on every run).
+- **Why now:** CLAUDE.md held the later questions back until their features existed. The AI fixer exists (ADR-035, ADR-036), and question 8 configures only that. Questions 4–7 and 9 still wait for theirs.
+
+## ADR-039: Page by page: a page that isn't converted stays an EJS page in the new app
+
+- **Date:** 2026-11-28
+- **Decision:** in a built app, a page load runs the original route on the server, instead of sending `index.html` for every URL. `res.render` decides per view:
+  - **Converted view:** sends the React app with the page's answer inside it (`<script id="ejs2react-page" type="application/json">`, with `<` escaped). The runtime uses it once for the first render, so the route doesn't run a second time for `/api`.
+  - **View that isn't converted:** renders with EJS exactly as before.
+  - **Anything else** (redirects, `res.send`, Express's own 404) goes out as before, with its real status.
+  - **Under `/api`:** a view that isn't converted answers `{ legacy, html }`. For a link, the runtime loads the page for real (`location.replace`), so its own scripts run. A guard (sessionStorage, 10 s) shows the HTML in the app instead if that would loop, as on Vite's dev server. A form's answer is shown in the app from that HTML, so the POST isn't sent twice.
+  - **`check`:** a page without `#root` in the new app is compared whole and marked "(still EJS)".
+- **Alternatives:** keep `index.html` for every URL (a page that isn't converted showed an error, so the app wasn't usable until every page was converted); decide by URL ahead of time (which view a URL renders is only known by running the route); run the route for the page load and again for `/api` (side effects twice; the inline data avoids that).
+- **Why:** the plan's page-by-page mode, and it makes the converted app usable from day one. It also fixed something along the way: status codes and non-template answers (a 404 page, `res.send`) now come from the route on a page load, not from a 200 `index.html`.
+- **Cost:** a link to a page that's still EJS runs its GET route twice: once under `/api` to learn the view, then for the real page load. GET routes are expected to be safe to repeat. The browser only goes back and forth between the two kinds of pages with full page loads.
+- **Checked:** the shop app with a page that isn't converted (`/orders`) and links between all pages: `check` showed `/orders (still EJS)` the same as the old app. A Chrome script clicked React `/` → EJS `/orders` (a real page load) → React `/` (inline data used) → Back to `/orders`, and every step showed the right page. Regression: route-separation 19/18, blog 19, todos 18, auth, error-pages: 37 pages, all the same.
+
+## ADR-040: Handlebars is a second front end to the same IR; the real engine renders the old side
+
+- **Date:** 2026-11-28
+- **Decision:** `.hbs` and `.handlebars` templates go through a Handlebars front end (`parsers/hbs/parse.ts`). It builds the same token list and control-flow skeleton (`Flow`) as the EJS tokenizer and block finder, and hands them to the shared HTML tree builder. Handlebars' blocks are explicit, so it doesn't need EJS's acorn step. Inference, generation, test data and verification are unchanged. The old side of the proof is rendered by the real Handlebars engine (`render-hbs.ts`, a fresh instance per render).
+  - **Translation:** each mustache becomes the JavaScript the component needs. `{{#each users}}` makes the item the context, so `{{name}}` inside it is `user.name`. Also translated: `../` and `@root`, `@index`/`@first`/`@last`, block params, `{{#with}}`, `{{else if}}` chains, `{{^x}}`, `{{{raw}}}`, `~` and the standalone-line rule, helper calls (a prop, like EJS's app.locals helpers), subexpressions, and `lookup`.
+  - **Empty lists:** in Handlebars an empty list is false. That rule is used only for values the template loops over, so `{{#if user}}` doesn't read `user.length`.
+  - **Partials:** `{{> name}}` resolves next to the template or in a `partials/` folder, nearest first, and becomes a component. Inside `{{#each}}` it gets the item (`{...product}`). Inference gives that item the fields the partial reads, and a spread's keys aren't added to the page's props (this also applies to EJS includes with a spread).
+  - **Helpers in the proof:** both sides call them with the mustache's arguments, plus `{ hash }` only when there are `key=value` pairs.
+- **Not converted, reported:** other block helpers, `@key` (each over an object), partial blocks and inline partials, dynamic partial names, and a partial inside `<title>` or another text-only element (this also applies to EJS includes there).
+- **Alternatives:** compile Handlebars to EJS and reuse everything (two translations to trust instead of one); use Handlebars' own AST (`Handlebars.parse`), which doesn't apply the whitespace rules to locations the HTML builder needs, and is a second dependency on internals. The front end is about 1,000 lines, so writing our own was the smaller risk.
+- **Checked:** 9 tests on templates we wrote, verified against the real engine on full, empty and single datasets. The `express-handlebars` examples (BSD-3-Clause): 4 pages convert, type-check and verify, and 2 fail with the expected, located issues.
+- **Not done:** app mode for Handlebars apps. Both `hbs` and `express-handlebars` wrap every page in a layout (`{{{body}}}`) by default, and `convert` doesn't model layouts yet.
+
+## ADR-041: A library registry; libraries that work document-wide load once in index.html; questions 4–6
+
+- **Date:** 2026-11-28
+- **Decision:** `cli/src/app/libraries.ts` is a typed table (`as const satisfies Record<string, Library>`) of front-end libraries. It covers jQuery, Popper, Bootstrap JS and CSS, Font Awesome, Moment, Lodash/Underscore, Alpine, htmx, Chart.js, Select2 and DataTables. Each entry has a URL pattern, its npm names, a kind and a React alternative. `convert` detects them from the templates' `<script src>`/`<link href>` tags and from `package.json`.
+  - **`global`** (works on any DOM, whenever it appears: event delegation, a MutationObserver): its scripts go into `apps/web/index.html` once, in the table's order (jQuery and Popper before what needs them).
+  - **`per-page`** (a page starts it on its own elements) is listed for a person.
+  - **`style`:** the `<link>` already works.
+  - The report has a "Front-end libraries" section.
+  - Setup questions 4 (CSS), 5 (Bootstrap JS, asked when found) and 6 (jQuery and plugins, asked when found) are in `init` and the config. Only "keep" is built. "modernize", "react-bootstrap" and "replace" are shown as planned and refused in the config with a clear message, like `output: "nextjs"` was.
+- **Why:** React doesn't run a `<script src>` it renders, so a converted page's jQuery or Bootstrap JS never loaded, and its dropdowns stopped opening. The page still looked the same, so `check` couldn't tell.
+- **Alternatives:** move every `<script src>` to index.html, including the app's own (its code usually expects the page's elements at load time, which React renders later, so it would run and quietly do nothing); rewrite to react-bootstrap or React plugins (each library is its own project; these are the planned answers); detect libraries by global names at run time (needs the old app running).
+- **Checked:** our own Bootstrap 5 + jQuery app (CDN): `convert --check` showed the page the same, `index.html` got both scripts in order, and a Chrome script clicked the dropdown in the React app: `jQuery` and `bootstrap` were loaded, and the menu opened.
+- **Limit:** relative script URLs (`js/x.js`, no leading `/`) are kept as written, and from index.html they resolve against the page's URL.
+
+## ADR-042: Setup question 7: raw HTML is trusted, sanitized with DOMPurify, or left as a TODO
+
+- **Date:** 2026-11-28
+- **Decision:** a `rawHtml` setting (`"trust"` · `"sanitize"` · `"todo"`) decides how raw output (`<%- x %>`, `{{{x}}}`) is printed.
+  - **`"sanitize"`:** `dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(String(x ?? "")) }}`, plus `import DOMPurify from "dompurify"`. `String(x ?? "")` keeps EJS's "nothing for null". The app gets `dompurify` as a dependency, and the CLI ships it so `tsc` can type-check the import.
+  - **`"todo"`:** as before, with a `// TODO(ejs2react)` line in the tag.
+  - **`init`:** asks question 7 only when a template prints raw HTML, and recommends `"sanitize"`.
+  - **The default without a config:** stays `"trust"`, so existing runs don't change.
+- **The proof:** the verifier gives the component a stand-in `dompurify` that returns its input. Sanitizing only removes dangerous markup, which the test data doesn't contain, and the real DOMPurify needs a DOM, which the server-side render doesn't have. In the browser (`check`) it's the real library.
+- **Alternatives:** sanitize on the server (the API would change what the route sends, for every client); `isomorphic-dompurify` in the verifier (pulls jsdom into core, which must stay browser-safe); `"sanitize"` as the default for everyone (it can remove things a page needs, such as an embed or a script the app trusts, so it should be a choice someone makes).
+- **Checked:** core tests for all three modes on EJS and on Handlebars `{{{x}}}`, each still verified. `file` with `rawHtml: "sanitize"` passes the strict type check. Express's `auth` example converted with `"sanitize"`: install, typecheck and build passed, and 4/4 pages were the same in Chrome.
+
+## ADR-043: Setup question 9: the converted app uses the project's package manager
+
+- **Date:** 2026-11-28
+- **Decision:** `convert` finds the package manager from the project's `packageManager` field or its lockfile (`pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`). The `packageManager` setting (`init` question 9, recommending what it found) overrides it. npm, pnpm and yarn are built; Bun is detected but shown as planned, and npm is used with a note.
+  - **The root `package.json` scripts:** npm `-w <dir>`, pnpm `--filter ./<dir>`, yarn `workspace <name>`.
+  - **Workspaces:** pnpm gets `pnpm-workspace.yaml` (and no `workspaces` field, which it warns about). Yarn gets `.yarnrc.yml` with `nodeLinker: node-modules`, so Yarn 2+ doesn't use Plug'n'Play, which Vite and Express don't expect.
+  - **Both workspaces get a `version`:** Yarn 1 skips a workspace without one.
+  - **`ejs2react.json` records the manager,** so `check` installs, type-checks and builds with it.
+  - **Instructions:** the README, the report and the `convert` summary use its commands.
+- **Alternatives:** always npm (a pnpm project would get a second lockfile and a different install); `npx`-style detection at run time in `check` (the converted app may not have a lockfile yet).
+- **Checked:** route-separation with a `pnpm-lock.yaml` (pnpm 10.12.1 through corepack) and with a `yarn.lock` (yarn 1.22.22 through corepack). For each, `convert --check` installed, type-checked and built with that manager, and 7/7 pages were the same in Chrome. Yarn 1 enforces `engines` (Node 22.22+), and this machine has Node 22.14, so that one run set `YARN_IGNORE_ENGINES=true` in the shell; the generated app doesn't ignore engines.
+
+## ADR-044: Handlebars layouts are spliced into each page; Handlebars apps convert
+
+- **Date:** 2026-11-28
+- **Decision:** `convertTemplate` takes an optional `layout`. The layout is parsed with its partials, and the page's nodes replace the layout's `{{{body}}}`, so each page's component holds its layout, as EJS layout partials are spliced (ADR-021). The layout's own partials stay components, and the layout's data (`title`…) becomes the page's props. The old side renders the way hbs and express-handlebars do: the page, then the layout with the same data plus `body`.
+  - **In app mode,** a Handlebars page gets the engines' default layout when it exists: `layout.<ext>` (hbs) or `layouts/main.<ext>` (express-handlebars) at the views root. Those files aren't pages.
+  - **In `file` mode,** `--layout <file>` sets it.
+  - **`convert` now reads `.hbs`/`.handlebars` files.** Before, it saw no Handlebars templates, and the app still worked only because unconverted pages are served as before (ADR-039).
+  - **`check`'s label** for a page the new app doesn't render with React is now "(served as before)": that covers a view that isn't converted, and a response that isn't a page, such as Express's own 404.
+- **Alternatives:** a shared `Layout` component taking `children` (nicer code, but the layout reads the page's data, so every page would pass its props through, and the proof would need a second kind of composition); converting the layout as a page (it isn't one).
+- **Limits:** a per-render layout (`res.render(view, { layout: "other" })` or `layout: false`) isn't read, and the default layout is assumed. Helpers registered with `hbs.registerHelper` aren't moved to the browser (EJS's `app.locals` helpers are, ADR-028).
+- **Checked:** core tests (page + layout verified, the layout's fields as props, no `{{{body}}}` reported). Fixtures: express-handlebars `basic` home inside `layouts/main` verifies; `advanced` with its layout fails on its `<title>` partial, as expected. A Handlebars Express app with the `hbs` package (layout, partial, a loop, two routes): `convert --check` showed both pages verified, built, and the same in Chrome.
+
+## ADR-045: The Next.js target: the same Express app behind a server-rendered Next.js front end
+
+- **Date:** 2026-11-28
+- **Decision:** `output: "nextjs"` (setup question 1) writes `apps/web` as a Next.js 16 App Router app instead of Vite. `apps/server` is the same Express app with the same one-line middleware (ADR-025).
+  - **`src/proxy.ts`** (Next 16's name for middleware) runs the original route once for every page load through `/api`, with the browser's cookies. A redirect goes back to the browser with the cookies the route set, so sessions and flash messages survive. A page's answer is passed to the page in a request header, up to 64 KB; above that, the page asks itself. Form posts, other non-GET requests and `/api` are proxied to Express as they are.
+  - **`src/app/[[...path]]/page.tsx`** is a server component that renders the answer: a converted view through `src/ejs2react/view.tsx`, a client component, because helpers are functions and inline handlers need refs. Next still renders it on the server first. A view that isn't converted shows its HTML (page by page).
+  - **Converted pages go in `src/views/`:** Next would take `src/pages/` for its Pages Router.
+  - **Global libraries (ADR-041)** load from the root layout.
+  - **`check`** runs `next start` next to the new Express server, compares body content, ignores Next's empty `<div hidden>` and `<next-route-announcer>`, and removes server-rendered React's empty text-separator comments before the screenshot.
+  - **`init`** offers Next.js. React 18 and JavaScript output are refused for it for now.
+- **Alternatives:** Next.js alone, rewriting Express routes as route handlers (the server code would have to be rewritten, and nothing would prove it still behaves the same); the page component fetching the route itself (a server component can't set cookies, so a session created or changed on a GET was lost; that's how `/restricted`'s "Access denied!" disappeared in the first run); a client-only Next app (no server rendering, no reason to pick Next).
+- **Checked:** route-separation: 7/7 pages the same in Chrome. Express's `auth` example: 4/4 the same, and a Chrome script ran the whole flow through the Next app: "Access denied!" after a redirect, a wrong password, `tj`/`foobar`, the restricted page, logout, all as the original app is written to show.
+- **Limits:** links are full page loads (no client-side navigation between pages); status codes of pages are Next's (200); a page that isn't converted shows its HTML inside the Next app, and its own scripts don't run; React 19 and TypeScript only.
+
+## ADR-046: The AI fixer, tuned on a real model
+
+- **Date:** 2026-11-29
+- **Context:** the first runs against a real local model (ollama, `qwen2.5-coder:7b`). Before this, the loop had only met fakes.
+- **Decisions:**
+  - **Read the model's data as a literal, not only as JSON.** The model wrote `'"'` with single quotes inside its json block. When `JSON.parse` fails, the block is read with acorn as a literal-only JavaScript value (strings in any quotes, numbers, booleans, null, arrays, objects, trailing commas), built from the AST, so nothing runs. Code like `alert(1)` is refused.
+  - **Say why data was refused.** Invalid JSON used to be reported as "no json block", and the model sent the same answer three times. Now the feedback gives the parser's error, or "must be an array of objects".
+  - **Show both HTML outputs.** Along with the list of differences, the feedback has the template's and the component's HTML for the first failing dataset (3,000 characters each at most). A list like "extra `<p>`, missing `<p>`" says what, not where.
+  - **Vary the temperature on retries:** 0, then 0.5, then 0.8. At temperature 0 the model sent the same wrong answer three times. `AiProvider.complete` gets an optional `{ attempt }`.
+  - **`EJS2REACT_AI_LOG=<file>`** appends each prompt and reply to a file, so a person can see what the model was asked and answered. The key is never written.
+- **Results (`qwen2.5-coder:7b`, local):**
+  - a `while` list the rules can't convert, with the model writing the test data: verified on try 1;
+  - a boolean that ejs2react's own code printed wrong: fixed with `String(done)` on try 1;
+  - an orders table built in a `while`, with a partial and an empty-state message: not fixed. The model put "No orders yet." inside the table in all three tries in one run, and inside a table row in another. Each time the proof caught it, nothing was written, and the task went to `ejs2react-fixes.md` for a person.
+- **Why:** the proof makes a wrong answer harmless. These changes make a right answer more likely: clear feedback, retries that can differ, and lenient reading of data.
+- **Update, same day, with `qwen2.5-coder:14b` and a stronger proof:**
+  - **ejs2react's own edge cases are added to the model's data.** The model's data says which fields the page has, so their types are read from it (`shapeOfData`). The usual full / empty / single datasets (empty lists, missing optionals, `& < > ' "`) are added to the model's. Only the model's own datasets count against it when the old template can't render them. Why: 14b's data for the orders page had no empty list, so "verified" didn't cover the "No orders yet" branch.
+  - **`undefined` is read as a literal.** A 7b reply had `[null, undefined, true]`; any other name is still refused.
+  - **Results with the stronger proof:**
+
+    | Template                             | 7b                                                          | 14b                                                        |
+    | ------------------------------------ | ----------------------------------------------------------- | ---------------------------------------------------------- |
+    | `while` list, model writes data      | ✔ on try 3 (its own `true` caught, then a printed `"null"`) | ✔ on try 1                                                 |
+    | boolean in ejs2react's code          | ✔ on try 1                                                  | ✔ on try 1                                                 |
+    | orders table + partial + empty state | ✘ handed to a person                                        | ✔ on try 3 (its first two datasets were missing variables) |

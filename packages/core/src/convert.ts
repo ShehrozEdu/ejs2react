@@ -1,0 +1,442 @@
+// Level 1, end to end: one page template (plus every partial it includes)
+// → React components → verified against the original with the same data.
+
+import { parseExpressionAt } from "acorn";
+import {
+  componentName,
+  generateComponent,
+  type GeneratedComponent,
+  type ReactVersion,
+} from "./generate/component";
+import type { IncludeTarget, RawHtml } from "./generate/jsx";
+import { inferProps } from "./infer/infer";
+import { combineShapes, type Shape } from "./infer/types";
+import { unwrapDocument } from "./ir/document";
+import { assertNever, type Node } from "./ir/types";
+import { walk } from "./ir/walk";
+import type { Issue } from "./issue";
+import { err, ok, type Result } from "./result";
+import { tokenizeEjs } from "./parsers/ejs/tokenize";
+import { opensDocument, parseIncludeCall } from "./parsers/include";
+import { isHandlebars } from "./parsers/hbs/parse";
+import { legacyInclude, parseTemplate } from "./parsers/parse";
+import {
+  dirname,
+  joinPath,
+  normalizePath,
+  relativePath,
+  resolveIncludePath,
+  resolvePartialPath,
+} from "./paths";
+import { makeDatasets, type Dataset } from "./testdata/make";
+import { verify, type VerifyReport } from "./verify/verify";
+import { majorOf, REACT_19, type ReactRuntime } from "./verify/render-react";
+
+/** Reads a template by "/"-separated path; `undefined` if it doesn't exist. */
+export type LoadTemplate = (path: string) => string | undefined;
+
+export type ConvertInput = {
+  /** Path of the page template, e.g. "views/index.ejs". */
+  entry: string;
+  load: LoadTemplate;
+  /** Data to verify with. Default: generated from the inferred props. */
+  datasets?: readonly Dataset[];
+  /** Set to false to skip rendering and diffing. */
+  verify?: boolean;
+  /**
+   * Folder that module paths are relative to. Default: the page's folder.
+   * App mode passes the views root, so every page shares one tree.
+   */
+  root?: string;
+  /**
+   * "document" (default) keeps <html>/<head>/<body>. "fragment" unwraps them,
+   * for pages mounted inside an app (see ir/document.ts).
+   */
+  shell?: "document" | "fragment";
+  /**
+   * The React to write for and verify with (default: React 19). Pass
+   * REACT_18 from @ejs2react/react18 for React 18 (ADR-030).
+   */
+  react?: ReactRuntime;
+  /** Raw HTML output: trust (default), sanitize or todo (ADR-042). */
+  rawHtml?: RawHtml;
+  /**
+   * A Handlebars layout that wraps the page (`{{{body}}}`), e.g.
+   * "views/layout.hbs" (ADR-044).
+   */
+  layout?: string;
+};
+
+export type ConvertedFile = {
+  /** The template it came from, e.g. "views/partials/header.ejs". */
+  template: string;
+  /** Output module path without extension, relative to `root` (default: the page's folder). */
+  module: string;
+  component: GeneratedComponent;
+};
+
+export type ConvertResult = {
+  /** The page first, then partials in the order they were found. */
+  files: ConvertedFile[];
+  warnings: Issue[];
+  /** The props the whole page needs (page + partials), used for test data. */
+  props: Shape;
+  datasets: readonly Dataset[];
+  report: VerifyReport | undefined;
+  /** Every template the page uses: the page, its partials and spliced layout partials. */
+  templates: string[];
+};
+
+type Graph = { parsed: Map<string, Parsed>; sources: Record<string, string> };
+
+type Parsed = {
+  path: string;
+  nodes: Node[];
+  includes: Map<string, string>; /* include path → template path */
+};
+
+export async function convertTemplate(
+  input: ConvertInput,
+): Promise<Result<ConvertResult, Issue>> {
+  const entry = normalizePath(input.entry);
+  const runtime = input.react ?? REACT_19;
+  const reactVersion: ReactVersion = majorOf(runtime) === "18" ? "18" : "19";
+  const root =
+    input.root !== undefined ? normalizePath(input.root) : dirname(entry);
+
+  // 1. Parse the page and every partial it includes. Layout partials (a
+  //    header that opens <body>, a footer that closes it) can't stand alone
+  //    as components, so they're spliced into their parents (ADR-021).
+  const layouts = findLayoutPartials(entry, input.load);
+  const attempt = parseGraph(entry, input.load, new Set(layouts.keys()));
+  if (!attempt.ok) {
+    // If splicing didn't balance the page, a partial's own error explains it best.
+    const own = [...layouts.values()].find((e) => e !== undefined);
+    if (own && attempt.error.code === "UNBALANCED_HTML") {
+      return err({
+        ...own,
+        message: `${own.message} (ejs2react also tried splicing this partial into the page as a layout partial; the page is still unbalanced.)`,
+      });
+    }
+    return attempt;
+  }
+  const graph = attempt.value;
+  const { parsed, sources } = graph;
+
+  // 1b. A Handlebars layout (ADR-044): the page goes where the layout says
+  //     {{{body}}}, so the page's component holds both, like a spliced
+  //     layout partial.
+  if (input.layout !== undefined) {
+    const layoutPath = normalizePath(input.layout);
+    const wrapped = parseGraph(layoutPath, input.load, new Set());
+    if (!wrapped.ok) return wrapped;
+    const page = parsed.get(entry);
+    const frame = wrapped.value.parsed.get(layoutPath);
+    if (!page || !frame)
+      return err({
+        code: "INCLUDE_NOT_FOUND",
+        message: `Layout not found: ${layoutPath}`,
+        file: entry,
+      });
+    // The layout includes the page (a partial like nav): the spliced
+    // component would render itself inside itself, forever.
+    if (wrapped.value.parsed.has(entry))
+      return err({
+        code: "UNSUPPORTED_EJS_POSITION",
+        message: `The layout ${layoutPath} includes the page itself (${entry}); a partial isn't wrapped in the layout.`,
+        file: entry,
+      });
+    const spliced = spliceBody(frame.nodes, page.nodes);
+    if (!spliced)
+      return err({
+        code: "UNSUPPORTED_EJS_POSITION",
+        message: `The layout ${layoutPath} has no {{{body}}} for the page to go in.`,
+        file: layoutPath,
+      });
+    for (const [path, file] of wrapped.value.parsed)
+      if (path !== layoutPath && !parsed.has(path)) parsed.set(path, file);
+    parsed.set(entry, {
+      path: entry,
+      nodes: spliced,
+      includes: new Map([...frame.includes, ...page.includes]),
+    });
+    Object.assign(sources, wrapped.value.sources);
+  }
+
+  // 2. Each template's props: its own, plus what its partials need from the
+  //    shared data (minus keys the include call passes explicitly).
+  const propsMemo = new Map<string, Shape>();
+  const propsOf = (path: string, visiting: Set<string>): Shape => {
+    const memo = propsMemo.get(path);
+    if (memo) return memo;
+    const file = parsed.get(path);
+    if (!file || visiting.has(path)) return {}; // recursive partials: already counted
+    visiting.add(path);
+    let shape = inferProps(file.nodes, {
+      includeShape: (includePath) => {
+        const target = file.includes.get(includePath);
+        return target ? propsOf(target, visiting) : undefined;
+      },
+    });
+    walk(file.nodes, (n) => {
+      if (n.kind !== "include") return;
+      const target = file.includes.get(n.path);
+      if (!target) return;
+      const passed = argKeys(n.args);
+      // A spread (`{ ...post }`) supplies what the partial reads: none of it
+      // comes from the page's own props
+      const child = Object.fromEntries(
+        Object.entries(propsOf(target, visiting)).filter(
+          ([k]) => passed !== "all" && !passed.has(k),
+        ),
+      );
+      shape = combineShapes(shape, child);
+    });
+    visiting.delete(path);
+    propsMemo.set(path, shape);
+    return shape;
+  };
+
+  // 3. Generate one component per template.
+  const moduleOf = (template: string): string => {
+    const rel = relativePath(root, template).replace(/\.[^./]+$/, "");
+    const dir = dirname(rel);
+    return joinPath(dir, componentName(rel));
+  };
+  const files: ConvertedFile[] = [];
+  const warnings: Issue[] = [];
+  for (const file of parsed.values()) {
+    const self = moduleOf(file.path);
+    const usedNames = new Set<string>([componentName(file.path)]);
+    const targets = new Map<string, IncludeTarget>();
+    for (const [includePath, template] of file.includes) {
+      const module = moduleOf(template);
+      let name = componentName(template);
+      for (let i = 2; usedNames.has(name) && module !== self; i++)
+        name = `${componentName(template)}${i}`;
+      usedNames.add(name);
+      const rel = relativePath(dirname(self), module);
+      targets.set(includePath, {
+        name,
+        importPath: rel.startsWith(".") ? rel : `./${rel}`,
+      });
+    }
+    let nodes = file.nodes;
+    if (input.shell === "fragment") {
+      const unwrapped = unwrapDocument(nodes);
+      nodes = unwrapped.nodes;
+      warnings.push(
+        ...unwrapped.warnings.map((w) => ({ ...w, file: file.path })),
+      );
+    }
+    const generated = await generateComponent(nodes, {
+      name: componentName(file.path),
+      reactVersion,
+      props: propsOf(file.path, new Set()),
+      ...(input.rawHtml ? { rawHtml: input.rawHtml } : {}),
+      resolveInclude: (p) =>
+        targets.get(p) ?? {
+          name: componentName(p),
+          importPath: `./${componentName(p)}`,
+        },
+    });
+    if (!generated.ok) return err({ ...generated.error, file: file.path });
+    warnings.push(
+      ...generated.value.warnings.map((w) => ({ ...w, file: file.path })),
+    );
+    files.push({
+      template: file.path,
+      module: self,
+      component: generated.value,
+    });
+  }
+
+  // 4. Verify: same data through the old EJS and the new React.
+  const props = propsOf(entry, new Set());
+  const datasets = input.datasets ?? makeDatasets(props);
+  const report =
+    input.verify === false
+      ? undefined
+      : verify({
+          ejs: {
+            entry,
+            files: sources,
+            ...(input.layout !== undefined
+              ? { layout: normalizePath(input.layout) }
+              : {}),
+          },
+          react: {
+            entry: moduleOf(entry),
+            modules: Object.fromEntries(
+              files.map((f) => [f.module, f.component.code]),
+            ),
+          },
+          datasets,
+          normalize: { ignoreShellAttributes: input.shell === "fragment" },
+          runtime,
+        });
+
+  return ok({
+    files,
+    warnings,
+    props,
+    datasets,
+    report,
+    templates: Object.keys(sources),
+  });
+}
+
+/** Keys of an object literal passed to include(): `{ title: "x", user }` → title, user */
+function argKeys(args: string | undefined): Set<string> | "all" {
+  const keys = new Set<string>();
+  if (!args) return keys;
+  try {
+    const e = parseExpressionAt(args, 0, { ecmaVersion: "latest" });
+    if (e.type !== "ObjectExpression") return keys;
+    for (const p of e.properties) {
+      if (p.type === "SpreadElement") return "all";
+      if (!p.computed && p.key.type === "Identifier") keys.add(p.key.name);
+    }
+  } catch {
+    // not an object literal: nothing is known to be passed
+  }
+  return keys;
+}
+
+/**
+ * The layout's nodes with its `{{{body}}}` (a raw `body` output) replaced by
+ * the page's nodes; undefined when the layout has none.
+ */
+function spliceBody(
+  layout: readonly Node[],
+  page: readonly Node[],
+): Node[] | undefined {
+  // an object, not a `let`: TypeScript doesn't see a closure set a local,
+  // and would treat `found` as always false
+  const seen = { found: false };
+  const visit = (nodes: readonly Node[]): Node[] =>
+    nodes.flatMap((n): Node[] => {
+      switch (n.kind) {
+        case "expr":
+          if (!n.escaped && n.code.trim() === "body") {
+            seen.found = true;
+            return [...page];
+          }
+          return [n];
+        case "element":
+          return [{ ...n, children: visit(n.children) }];
+        case "if":
+          return [
+            {
+              ...n,
+              then: visit(n.then),
+              ...(n.else ? { else: visit(n.else) } : {}),
+            },
+          ];
+        case "loop":
+          return [{ ...n, body: visit(n.body) }];
+        case "text":
+        case "include":
+        case "code":
+          return [n];
+        default:
+          return assertNever(n);
+      }
+    });
+  const out = visit(layout);
+  return seen.found ? out : undefined;
+}
+
+/** Parse the page and, transitively, its partials (layout partials inlined). */
+function parseGraph(
+  entry: string,
+  load: LoadTemplate,
+  layouts: ReadonlySet<string>,
+): Result<Graph, Issue> {
+  const parsed = new Map<string, Parsed>();
+  const sources: Record<string, string> = {};
+  const inline = (path: string): string | undefined => {
+    if (!layouts.has(path)) return undefined;
+    const source = load(path);
+    if (source !== undefined) sources[path] = source; // the EJS render still needs it
+    return source;
+  };
+
+  const queue = [entry];
+  for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    if (parsed.has(path)) continue;
+    const source = load(path);
+    if (source === undefined) {
+      return err({
+        code: "INCLUDE_NOT_FOUND",
+        message: `Template not found: ${path}`,
+        file: path,
+      });
+    }
+    sources[path] = source;
+    const nodes = parseTemplate(source, { file: path, inline });
+    if (!nodes.ok)
+      return err({ ...nodes.error, file: nodes.error.file ?? path });
+
+    const includes = new Map<string, string>();
+    let missing: Issue | undefined;
+    walk(nodes.value, (n) => {
+      if (n.kind !== "include" || includes.has(n.path)) return;
+      const target = isHandlebars(path)
+        ? (resolvePartialPath(path, n.path, (p) => load(p) !== undefined) ??
+          resolveIncludePath(path, n.path).replace(/.ejs$/, ".hbs"))
+        : resolveIncludePath(path, n.path);
+      if (load(target) === undefined) {
+        missing ??= {
+          code: "INCLUDE_NOT_FOUND",
+          message: isHandlebars(path)
+            ? `{{> ${n.path}}}: no partial named "${n.path}" next to ${path}, in a partials/ folder, or above them.`
+            : `include("${n.path}") → ${target} doesn't exist.`,
+          loc: n.loc,
+          file: path,
+        };
+        return;
+      }
+      includes.set(n.path, target);
+      queue.push(target);
+    });
+    if (missing) return err(missing);
+    parsed.set(path, { path, nodes: nodes.value, includes });
+  }
+  return ok({ parsed, sources });
+}
+
+/**
+ * Partials that only make sense spliced into a page: they open <html>/<body>
+ * without closing it, or close tags they never opened. Maps each one to its
+ * own parse error (undefined for "opens the document" partials).
+ */
+function findLayoutPartials(
+  entry: string,
+  load: LoadTemplate,
+): Map<string, Issue | undefined> {
+  const layouts = new Map<string, Issue | undefined>();
+  const seen = new Set<string>();
+  const queue = [entry];
+  for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const source = load(path);
+    if (source === undefined) continue; // reported by parseGraph
+    const tokens = tokenizeEjs(source);
+    if (!tokens.ok) continue; // reported by parseGraph
+    for (const t of tokens.value.map(legacyInclude)) {
+      const call = t.kind === "output" ? parseIncludeCall(t.code) : undefined;
+      if (call) queue.push(resolveIncludePath(path, call.path));
+    }
+    if (path === entry) continue;
+    if (opensDocument(source)) {
+      layouts.set(path, undefined);
+      continue;
+    }
+    const alone = parseTemplate(source);
+    if (!alone.ok && alone.error.code === "UNBALANCED_HTML")
+      layouts.set(path, { ...alone.error, file: path });
+  }
+  return layouts;
+}

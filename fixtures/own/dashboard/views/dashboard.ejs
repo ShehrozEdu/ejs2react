@@ -1,0 +1,18 @@
+<div class="dashboard">
+  <% groups.forEach(function (g) { %>
+    <section class="group">
+      <h2><%- include('partials/icon') %> <%= g.title %></h2>
+      <% if (g.items.length) { %>
+        <% g.items.forEach(function (item) { %>
+          <div class="bar" style="width: <%= item.percent %>%; background: #4a90d9">
+            <span><%= item.label %>: <%= item.percent %>%</span>
+          </div>
+        <% }) %>
+      <% } else { %>
+        <em>No data</em>
+      <% } %>
+    </section>
+  <% }) %>
+  <pre class="debug">  generated at <%= generatedAt %>
+    keep   this   spacing</pre>
+</div>

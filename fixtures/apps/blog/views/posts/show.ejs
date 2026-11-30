@@ -1,0 +1,15 @@
+<%- include('../partials/header') %>
+<article>
+  <h1><%= post.title %><% if (post.draft) { %> <small class="badge">draft</small><% } %></h1>
+  <p class="meta">Posted <time datetime="<%= post.createdAt.toISOString() %>"><%= formatDate(post.createdAt) %></time></p>
+  <% post.body.split('\n').forEach(function (line) { %>
+    <p><%= line %></p>
+  <% }) %>
+  <% if (post.tags.length) { %>
+    <p class="tags">Tags:
+      <% post.tags.forEach(function (tag, i) { %><%= i > 0 ? ', ' : '' %><a href="/search?q=<%= encodeURIComponent(tag) %>"><%= tag %></a><% }) %>
+    </p>
+  <% } %>
+</article>
+<p><a href="/">&larr; All posts</a></p>
+<%- include('../partials/footer') %>

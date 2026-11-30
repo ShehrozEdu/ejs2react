@@ -3,4 +3,4 @@
 // Keep it tiny; the logic lives in program.ts so it can be tested.
 import { createProgram } from "./program";
 
-createProgram().parse();
+await createProgram().parseAsync();

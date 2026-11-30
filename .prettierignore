@@ -1,3 +1,12 @@
 dist/
 coverage/
 package-lock.json
+
+# generated output kept as snapshots
+fixtures/**/expected/
+ejs2react-out/
+.tmp-out/
+
+# fixtures stay byte-for-byte as their sources published them
+fixtures/**
+!fixtures/SOURCES.md

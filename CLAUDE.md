@@ -16,27 +16,26 @@
 - **New to TypeScript.** A main goal is to learn TypeScript well enough to put it on a CV and explain every line in an interview.
 - Works **30–90 minutes a day**. Every session ends with something small that works and is committed.
 
-## The learning rule (updated 2026-11-15, see ADR-005)
+## The learning rule (updated 2026-11-27, see ADR-018)
 
-**Claude writes all the code, core included. The developer learns it and must be able to explain it.**
+**Claude writes all the code, core included. The developer learns it afterwards and must be able to explain it.**
 
-For core code (`packages/core/src/ir/`, `parsers/`, `classify/`, `generate/`, `verify/diff*`, type inference):
+Current mode: **build first, explain later.** Claude builds v1 (Phase 1 + 2) in larger batches without stopping for understanding checks:
 
-1. **Concept first.** Before writing, explain the idea briefly with a tiny example.
-2. **Tests first.** Write the failing Vitest tests, show them, and explain what "done" means.
-3. **Small pieces.** Write the implementation in small steps (one function or concept at a time), not one big dump.
-4. **Walk through it.** After each piece, explain the important lines: why this type, why this shape, which edge case it handles.
-5. **Check understanding.** Ask 1–2 questions about the piece before moving on. If the answer is wrong, re-explain and ask again.
-6. **Optional hands-on.** Now and then, give a tiny exercise (such as "add the case for `<%#`" or "fix this failing test") so the developer writes some TypeScript too. Keep it small and skippable.
+1. Tests first for core code, still (they're the proof the code works).
+2. One conventional commit per roadmap task, `npm run check` green before each.
+3. Short doc comments on the important types and functions so the code reads on its own.
+4. Log every new TS concept with its file in `docs/PROGRESS.md` as it appears.
 
-For non-core code (repo setup, tsconfig, build, CI, fixtures, CLI wiring, README, zip and file glue): write it and explain it in a few lines. Answer any "why" properly.
+**Walkthrough phase (after the build):** go module by module (ir → parser → html → generate → infer → verify → cli). For each: the concept with a tiny example, the key lines, then 1–2 questions. Re-explain if the answer is wrong. Small optional exercises are welcome here.
+
+For non-core code: write it and explain it in a few lines. Answer any "why" properly.
 
 **Always:**
 
-- Before each commit, ask 1–2 quick questions about the code in it. If the developer can't answer, go over it first.
-- When a TypeScript feature shows up for the first time (unions, narrowing, generics, `never`, mapped types, `satisfies`, `infer`, etc.), stop and give a ~5-line explanation with an example from _this_ codebase.
+- When asked "why", answer properly, at any time.
 - Teaching style: short and direct. No long lectures.
-- Keep a running list of the TS concepts covered in `docs/PROGRESS.md` (interview prep).
+- Keep the running list of TS concepts in `docs/PROGRESS.md` (interview prep).
 
 ## Hard rules
 

@@ -1,0 +1,216 @@
+// Recognizing `include("path", { args })` calls, and splicing ("inlining")
+// layout partials into the page that includes them (ADR-021).
+
+import {
+  parseExpressionAt,
+  tokenizer,
+  tokTypes,
+  type ObjectExpression,
+  type Token,
+} from "acorn";
+import { componentName } from "../generate/naming";
+import type { Issue } from "../issue";
+import { err, ok, type Result } from "../result";
+import { dirname, relativePath, resolveIncludePath } from "../paths";
+import { tokenizeEjs, type EjsToken } from "./ejs/tokenize";
+
+export type IncludeCall = {
+  path: string;
+  /** Source of the second argument, if any. */
+  args?: string;
+  /** The second argument when it is an object literal. */
+  object?: ObjectExpression;
+};
+
+/** `include('a', { b })` → { path: "a", args: "{ b }" }; anything else → undefined. */
+export function parseIncludeCall(code: string): IncludeCall | undefined {
+  const c = code.trim();
+  if (!c.startsWith("include")) return undefined;
+  try {
+    const e = parseExpressionAt(c, 0, { ecmaVersion: "latest" });
+    if (c.slice(e.end).trim() !== "") return undefined;
+    if (
+      e.type !== "CallExpression" ||
+      e.callee.type !== "Identifier" ||
+      e.callee.name !== "include"
+    ) {
+      return undefined;
+    }
+    const [path, args] = e.arguments;
+    if (path?.type !== "Literal" || typeof path.value !== "string")
+      return undefined;
+    const call: IncludeCall = { path: path.value };
+    if (args) {
+      call.args = c.slice(args.start, args.end);
+      if (args.type === "ObjectExpression") call.object = args;
+    }
+    return call;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Gives the source of partials that should be spliced in, else undefined. */
+export type InlineSource = (templatePath: string) => string | undefined;
+
+/**
+ * Replace includes of layout partials with the partial's own tokens.
+ * - Include args become locals with unique names (`headTitle`), and the
+ *   partial's code is renamed to match, so they can't clash with page props.
+ * - Includes *inside* the partial are rewritten relative to the page.
+ */
+export function inlinePartials(
+  tokens: readonly EjsToken[],
+  file: string,
+  inline: InlineSource,
+  used: Set<string> = new Set(),
+  depth = 0,
+): Result<EjsToken[], Issue> {
+  const out: EjsToken[] = [];
+  for (const t of tokens) {
+    const call = t.kind === "output" ? parseIncludeCall(t.code) : undefined;
+    const target = call ? resolveIncludePath(file, call.path) : undefined;
+    const source = target !== undefined ? inline(target) : undefined;
+    if (!call || target === undefined || source === undefined) {
+      out.push(t);
+      continue;
+    }
+    if (depth > 20) {
+      return err({
+        code: "UNBALANCED_HTML",
+        message: `Layout partials include each other too deeply (${target}).`,
+        loc: t.loc,
+      });
+    }
+    if (call.args !== undefined && !call.object) {
+      return err({
+        code: "UNBALANCED_HTML",
+        message: `${target} is a layout partial (it opens or closes the page's tags), but its include args aren't an object literal, so it can't be inlined.`,
+        loc: t.loc,
+      });
+    }
+
+    const tokenized = tokenizeEjs(source);
+    if (!tokenized.ok) return err({ ...tokenized.error, file: target });
+    const inner = inlinePartials(
+      tokenized.value,
+      target,
+      inline,
+      used,
+      depth + 1,
+    );
+    if (!inner.ok) return inner;
+
+    // include args → `const headTitle = (…);`, and `title` → `headTitle` inside
+    const renames = new Map<string, string>();
+    for (const prop of call.object?.properties ?? []) {
+      if (
+        prop.type !== "Property" ||
+        prop.computed ||
+        prop.key.type !== "Identifier" ||
+        call.args === undefined
+      ) {
+        return err({
+          code: "UNBALANCED_HTML",
+          message: `Can't inline ${target}: unsupported include argument.`,
+          loc: t.loc,
+        });
+      }
+      const local = uniqueName(
+        `${lowerFirst(componentName(target))}${upperFirst(prop.key.name)}`,
+        used,
+      );
+      renames.set(prop.key.name, local);
+      const value = call.args.slice(
+        prop.value.start - (call.object?.start ?? 0),
+        prop.value.end - (call.object?.start ?? 0),
+      );
+      out.push({
+        kind: "scriptlet",
+        code: ` const ${local} = (${value}); `,
+        codeStart: t.loc.start,
+        loc: t.loc,
+      });
+    }
+    for (const it of inner.value) {
+      out.push(rebase(rename(it, renames), target, file));
+    }
+  }
+  return ok(out);
+}
+
+/** Point a non-inlined include inside the partial at the same file, from the page. */
+function rebase(t: EjsToken, partial: string, page: string): EjsToken {
+  if (t.kind !== "output") return t;
+  const call = parseIncludeCall(t.code);
+  if (!call) return t;
+  const absolute = resolveIncludePath(partial, call.path);
+  const fromPage = relativePath(dirname(page), absolute);
+  const quoted = JSON.stringify(fromPage);
+  return {
+    ...t,
+    code: `include(${quoted}${call.args !== undefined ? `, ${call.args}` : ""})`,
+  };
+}
+
+function rename(t: EjsToken, renames: ReadonlyMap<string, string>): EjsToken {
+  if (renames.size === 0 || t.kind === "text") return t;
+  return { ...t, code: renameIdentifiers(t.code, renames) };
+}
+
+/**
+ * Rename identifier tokens (not `.property` names). Works on code fragments
+ * like `if (user) {`, because acorn's tokenizer doesn't need whole programs.
+ */
+export function renameIdentifiers(
+  code: string,
+  renames: ReadonlyMap<string, string>,
+): string {
+  let out = "";
+  let last = 0;
+  let prev: Token | undefined;
+  try {
+    for (const tok of tokenizer(code, { ecmaVersion: "latest" })) {
+      // (acorn's Token type has no `value`; the source slice is the name)
+      const name =
+        tok.type === tokTypes.name
+          ? renames.get(code.slice(tok.start, tok.end))
+          : undefined;
+      const isProperty =
+        prev?.type === tokTypes.dot || prev?.type === tokTypes.questionDot;
+      if (name !== undefined && !isProperty) {
+        out += code.slice(last, tok.start) + name;
+        last = tok.end;
+      }
+      prev = tok;
+    }
+  } catch {
+    return code; // a fragment the tokenizer can't read: leave it alone
+  }
+  return out + code.slice(last);
+}
+
+function uniqueName(base: string, used: Set<string>): string {
+  let name = base;
+  for (let i = 2; used.has(name); i++) name = `${base}${i}`;
+  used.add(name);
+  return name;
+}
+
+const lowerFirst = (s: string): string =>
+  s.charAt(0).toLowerCase() + s.slice(1);
+const upperFirst = (s: string): string =>
+  s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Does this partial leave the document open (a header that opens <html> or
+ * <body> without closing it)? Such partials only make sense spliced in.
+ */
+export function opensDocument(source: string): boolean {
+  for (const tag of ["html", "body"]) {
+    const opens = new RegExp(`<${tag}[\\s>]`, "i").test(source);
+    const closes = new RegExp(`</${tag}\\s*>`, "i").test(source);
+    if (opens && !closes) return true;
+  }
+  return false;
+}
