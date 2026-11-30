@@ -49,8 +49,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # verbose: every test is listed as it finishes, so a crash shows which one
       - name: Test
-        run: npm test
+        run: npm test -- --reporter=verbose
 
       - name: Smoke-test the built CLI
         run: node packages/cli/dist/cli.js --version
