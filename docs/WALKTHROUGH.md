@@ -1,7 +1,7 @@
 # Walkthrough: every module, explained
 
 Interview prep for ejs2react. One section per module, in pipeline order:
-**ir → parser → html → generate → infer → verify → cli**.
+**ir → parser → html → generate → infer → verify → cli**. Part 2 covers Phase 4: **AI fixer → page by page → Handlebars → libraries and setup → Next.js**.
 
 Each section has the idea with a tiny example, the key lines (click through and read them), and 1–2 questions. Answers are folded under the questions: answer first, then open them. Every example output below was produced by running the real code (2026-11-28).
 
@@ -450,6 +450,207 @@ So tests can call them directly. A test passes `print: (l) => lines.push(l)`, th
 
 ---
 
+# Part 2: Phase 4
+
+Five more sections, for what came after v1: **AI fixer → page by page → Handlebars → libraries and setup → Next.js**. Same format. Each has its ADR in `docs/DECISIONS.md` (033–046).
+
+---
+
+## 8. AI fixer: `packages/core/src/ai/fix.ts` + `packages/cli/src/ai/`
+
+**Idea.** "AI rewrites it, the tool proves it." When the rules can't convert a template, or the component they made renders differently, a model writes the component. The model **never decides whether it's right**: the same `verifyComponent` that checks ejs2react's own output checks the answer, plus a strict type check. The differences go back to the model, up to 3 tries. Only a proven answer is written; otherwise the task goes to `ejs2react-fixes.md` for a person.
+
+```
+try 1/3: ✘ 2 problem(s), first: data[3]: ul > li[3] > text(): missing "true"
+try 2/3: ✘ 2 problem(s), first: data[3]: ul > li[1] > text(): extra "null"
+try 3/3: ✔ verified
+```
+
+That's a real run with ollama `qwen2.5-coder:7b`: its own test data had `true`, which its first component didn't print.
+
+**Key lines:**
+
+- [fix.ts:26](../packages/core/src/ai/fix.ts#L26): `AiProvider` is one method, `complete(messages, { attempt })`. Core knows nothing about HTTP, so it stays browser-safe, and tests use a fake that returns scripted replies.
+- [fix.ts:93](../packages/core/src/ai/fix.ts#L93): `fixWithAi` is the loop: ask, `parseAnswer`, `check`, and on failure push the model's answer and the feedback onto the conversation. The model sees what it wrote last time.
+- [fix.ts:134](../packages/core/src/ai/fix.ts#L134): `check` runs one answer through the same proof as `ejs2react verify`. `AiData` is a union: `given` (your data), `inferred` (ejs2react's), or `ai` (the model writes it, and it must render in the old template).
+- [fix.ts:387](../packages/core/src/ai/fix.ts#L387): `edgeCases`. The model's data says which fields the page has (`shapeOfData`); ejs2react adds its own full / empty / single datasets. Found by reading a real answer: the model's data never had an empty list.
+- [fix.ts:276](../packages/core/src/ai/fix.ts#L276) and [fix.ts:318](../packages/core/src/ai/fix.ts#L318): `parseAnswer` takes the code block and the data block. When the data isn't valid JSON, `literalValue` reads it with acorn as a literal-only value (any quotes, trailing commas, `undefined`) and refuses anything else. Nothing runs.
+- [fix.ts:232](../packages/core/src/ai/fix.ts#L232): `feedback` lists the differences **and** shows both HTML outputs for the first failing dataset. "extra `<p>`, missing `<p>`" says what; the HTML shows where.
+- [client.ts:78](../packages/cli/src/ai/client.ts#L78): one client for ollama and any OpenAI-compatible API: `POST <base>/chat/completions`. On 429/503 it waits as `Retry-After` says ([client.ts:166](../packages/cli/src/ai/client.ts#L166)) or backs off. [client.ts:161](../packages/cli/src/ai/client.ts#L161): temperature 0 on try 1, then 0.5 and 0.8, because at 0 a small model repeats the same wrong answer.
+- [client.ts:22](../packages/cli/src/ai/client.ts#L22): settings from flags, then the config, then `EJS2REACT_AI_*` variables. The key only comes from `EJS2REACT_AI_KEY`.
+- [handoff.ts:80](../packages/cli/src/handoff.ts#L80): the same task text serves two readers. `"files"` is for your own AI tool, which runs `verify`; `"chat"` is the built-in loop's prompt, asking for code blocks.
+- [verify-component.ts:47](../packages/core/src/verify-component.ts#L47): `verifyComponent` proves a component someone else wrote. [verify-component.ts:82](../packages/core/src/verify-component.ts#L82): `collectTemplates` finds partials by reading only the include calls, so it works on a template that doesn't convert.
+
+**Q1.** The model writes both the component and the test data. Why isn't "the component renders the same with the model's data" enough?
+
+<details><summary>Answer</summary>
+
+Because the model chose which cases to test. A component can be wrong only for an empty list, and the model may never send one. That really happened with `qwen2.5-coder:14b`. So ejs2react adds its own edge cases (empty lists, one item, missing values, `& < > ' "`), built from the fields in the model's data. Only the model's own datasets count against it when the old template can't render them.
+
+</details>
+
+**Q2.** Why does the loop live in core, behind an interface, and not in the CLI where the HTTP client is?
+
+<details><summary>Answer</summary>
+
+Dependency inversion. The loop's logic (ask, prove, give feedback, stop at 3) doesn't depend on how a model is reached. With `AiProvider` it's tested with fakes, it stays browser-safe (the playground could use it with a local model), and the CLI only supplies the HTTP part.
+
+</details>
+
+---
+
+## 9. Page by page: `packages/cli/runtime/server/ejs2react-server.cjs` + `runtime/web/`
+
+**Idea.** A view that wasn't converted stays an EJS page in the new app, so the app works before every page is converted. On a full page load the server runs the route first and decides per view: a converted view gets the React app **with its data inside the HTML**; anything else (an unconverted view, a redirect, `res.send`, a 404) goes out as before, with its real status.
+
+```
+GET /users    → route runs → res.render("users")  → converted   → React app + data inside
+GET /orders   → route runs → res.render("orders") → not yet     → the EJS page, as before
+in-app link   → GET /api/orders → { legacy: "views/orders.ejs", html } → real page load
+```
+
+**Key lines:**
+
+- [ejs2react-server.cjs:57](../packages/cli/runtime/server/ejs2react-server.cjs#L57): `pageMode` swaps `res.render` for one page load only. An unconverted view calls the original `render`. A converted one sends `index.html` with a JSON `<script>` holding the answer, so the route doesn't run twice.
+- [ejs2react-server.cjs:89](../packages/cli/runtime/server/ejs2react-server.cjs#L89): `safeJson` escapes `<`, so `</script>` in the data can't end the script it sits in. It's read with `JSON.parse`, never run, so nothing else needs escaping.
+- [ejs2react-server.cjs:99](../packages/cli/runtime/server/ejs2react-server.cjs#L99): `apiMode`: under `/api`, `res.render` answers `{ view, data }`, or `{ legacy, html }` for a view that's still EJS.
+- [ejs2react-server.cjs:175](../packages/cli/runtime/server/ejs2react-server.cjs#L175): `pickFields` sends only the fields the template reads.
+- [runtime.tsx:108](../packages/cli/runtime/web/src/ejs2react/runtime.tsx#L108): `takeInlinePage` uses the data from the HTML once, for that URL.
+- [runtime.tsx:133](../packages/cli/runtime/web/src/ejs2react/runtime.tsx#L133): `loadLegacyPage` does a real page load for an EJS page, with a 10-second `sessionStorage` marker against loops. On Vite's dev server every URL returns the React app, so a reload would loop forever.
+
+**Q1.** Before this, page loads just got `index.html`. Why run the route on the server first?
+
+<details><summary>Answer</summary>
+
+Which view a URL renders is only known by running its route, and that decides between React and EJS. It also fixed status codes: a 404 page or a redirect used to arrive as a 200 React page. The data goes inside the HTML so the route still runs once per load.
+
+</details>
+
+**Q2.** A form posts to a page that's still EJS. Why is its answer shown inside the React app, not loaded as a real page?
+
+<details><summary>Answer</summary>
+
+A real page load would send the POST again: a second order, a second payment. The `/api` answer already holds the rendered HTML, so the runtime shows it. Its own scripts don't run, which is a stated limit.
+
+</details>
+
+---
+
+## 10. Handlebars: `packages/core/src/parsers/hbs/parse.ts` + `verify/render-hbs.ts`
+
+**Idea.** A second front end to **the same IR**. It builds the same tokens and `Flow` tree as the EJS tokenizer and block finder, then hands them to the shared HTML builder. Inference, generation, test data and the proof are reused unchanged. Handlebars' blocks are explicit, so it doesn't need the acorn trick. The hard part is **context**: inside `{{#each users}}`, `{{name}}` means `user.name`.
+
+```
+{{#each orders}}<li>{{@index}} {{customer.name}} at {{../shop}}</li>{{else}}<li>None</li>{{/each}}
+→ if (Array.isArray(orders) ? orders.length > 0 : orders)
+    orders.map((order, index) => <li>{index} {order.customer.name} at {shop}</li>)
+  else <li>None</li>
+```
+
+**Key lines:**
+
+- [parse.ts:24](../packages/core/src/parsers/hbs/parse.ts#L24): `parseHandlebars` runs three steps (lex, build flows, `buildTree`); `parseTemplate` picks it by file extension.
+- [parse.ts:68](../packages/core/src/parsers/hbs/parse.ts#L68) and [parse.ts:215](../packages/core/src/parsers/hbs/parse.ts#L215): the lexer, and Handlebars' whitespace rules: `~` trims, and a block tag alone on its line takes the line with it ("standalone").
+- [parse.ts:318](../packages/core/src/parsers/hbs/parse.ts#L318): `parseCall` reads `helper a "b" key=c as |x y|` into a small AST: paths, literals, sub-expressions, hash pairs, block params.
+- [parse.ts:406](../packages/core/src/parsers/hbs/parse.ts#L406) and [parse.ts:648](../packages/core/src/parsers/hbs/parse.ts#L648): `Frame` is a stack of contexts (root, each, with); `path()` turns `../x`, `@index`, `@root.x` and block params into JavaScript.
+- [parse.ts:787](../packages/core/src/parsers/hbs/parse.ts#L787): `block()` handles `if`, `unless`, `each` (with `{{else}}`), `with` and `{{^x}}`. Any other block helper is reported, not guessed.
+- [parse.ts:1007](../packages/core/src/parsers/hbs/parse.ts#L1007): `truthy`: in Handlebars an empty list is false. The guard is only used for values the template loops over, so `{{#if user}}` doesn't read `user.length`.
+- [parse.ts:740](../packages/core/src/parsers/hbs/parse.ts#L740): `{{> card}}` becomes `include("card", { ...product })` inside a loop, because the partial's context is the item.
+- [render-hbs.ts:12](../packages/core/src/verify/render-hbs.ts#L12): the old side is the real Handlebars engine. [render-hbs.ts:73](../packages/core/src/verify/render-hbs.ts#L73): `asHelper` calls helpers the way the generated code does, so both sides call them the same way.
+- [paths.ts:37](../packages/core/src/paths.ts#L37): `resolvePartialPath`: next to the template, or in a `partials/` folder, nearest first. A page is never its own partial (that bug was endless recursion).
+- [convert.ts:302](../packages/core/src/convert.ts#L302): `spliceBody` puts the page where the layout says `{{{body}}}`.
+
+**Q1.** Why translate `{{name}}` to JavaScript at parse time, instead of teaching the generator about Handlebars?
+
+<details><summary>Answer</summary>
+
+Everything after the parser works on the IR, whose expressions are JavaScript. Translating context once at the edge (`name` inside `each users` → `user.name`) means inference, generation and the proof needed no change at all. That's the payoff of one IR with several front ends.
+
+</details>
+
+**Q2.** Why does the `{{#if}}` translation only sometimes add `Array.isArray(x) ? x.length > 0 : x`?
+
+<details><summary>Answer</summary>
+
+It's needed for correctness: Handlebars treats `[]` as false, JavaScript doesn't. But on a value that isn't a list, inference would see `user.length` and give `user` a field it doesn't have. So it's only added for values the template also loops over, which is the usual `{{#if items}}` + `{{#each items}}` pattern. Any mistake still shows up in the proof's empty dataset.
+
+</details>
+
+---
+
+## 11. Libraries and setup: `cli/src/app/libraries.ts`, `config.ts`, `init.ts`, `package-manager.ts`
+
+**Idea.** Two problems a real app hits after conversion. First, **React doesn't run a `<script src>` it renders**, so a page's jQuery or Bootstrap JS never loaded. A Bootstrap dropdown stopped opening, and the page still _looked_ the same. Second, a migration has choices (CSS, Bootstrap, raw HTML, AI, package manager), so `init` asks them and saves them, validated.
+
+```
+detectLibraries → jquery (global), bootstrapJs (global), chartJs (per-page)
+index.html     ← <script src="/js/jquery.min.js">, then the Bootstrap bundle
+report         ← "Chart.js: needs a person (start it in a useEffect); React instead: react-chartjs-2"
+```
+
+**Key lines:**
+
+- [libraries.ts:32](../packages/cli/src/app/libraries.ts#L32): `LIBRARIES = { … } as const satisfies Record<string, Library>`. Each entry is checked against `Library`, and the keys stay literal types, so `keyof typeof LIBRARIES` is exactly the ids. The table's order is the load order.
+- [libraries.ts:140](../packages/cli/src/app/libraries.ts#L140) and [libraries.ts:186](../packages/cli/src/app/libraries.ts#L186): detection from `<script src>`/`<link href>` and `package.json`; `globalScripts` gives each script once, in load order.
+- [config.ts:20](../packages/cli/src/config.ts#L20): the zod schema for every setting, `.strict()`, so a typo or a key written into the config (`aiKey`) is an error, not silently ignored.
+- [settings.ts:6](../packages/cli/src/commands/settings.ts#L6): `unsupported` refuses a planned answer (`react-bootstrap`, Bun, Next.js with React 18) with a clear message instead of half-working.
+- [package-manager.ts:19](../packages/cli/src/app/package-manager.ts#L19) and [package-manager.ts:53](../packages/cli/src/app/package-manager.ts#L53): `COMMANDS` per manager (`satisfies Record<PackageManager, Commands>` types the callbacks' parameters), and detection from the lockfile.
+- [jsx.ts:293](../packages/core/src/generate/jsx.ts#L293): question 7, `innerHtml`: raw output is trusted, sanitized (`DOMPurify.sanitize(String(x ?? ""))`) or marked with a TODO.
+
+**Q1.** Why load only "global" libraries in `index.html`, not every `<script src>` the templates have?
+
+<details><summary>Answer</summary>
+
+A global library works on any DOM, whenever it appears: jQuery, Bootstrap 5's data attributes (it listens on the whole document), Alpine (it watches the DOM). The app's own scripts usually look for the page's elements once, at load time. React renders later, so they'd run and quietly do nothing, which is worse than a clear note in the report.
+
+</details>
+
+**Q2.** What does `satisfies` give the registry that a type annotation `: Record<string, Library>` wouldn't?
+
+<details><summary>Answer</summary>
+
+With an annotation, the table's type _is_ `Record<string, Library>`: the ids become plain `string`, and a typo in `LIBRARIES.jquerry` compiles. With `satisfies`, each entry is still checked against `Library`, but the table keeps its own inferred type. `keyof typeof LIBRARIES` is then the exact union of ids, so a wrong id is a compile error.
+
+</details>
+
+---
+
+## 12. Next.js target: `packages/cli/runtime/next/`
+
+**Idea.** The same Express app with Next.js as the front end: every page is rendered on the server. Express keeps the API, form posts, sessions and redirects. The design was decided by a bug: **a server component can't set cookies**. When the page fetched the route itself, a session cookie set during that request never reached the browser, and the "Access denied!" flash message vanished after a redirect.
+
+```
+GET /restricted → proxy.ts runs the route (with cookies)
+               → { redirect: "/login" } + Set-Cookie → redirect + Set-Cookie to the browser
+GET /login     → proxy.ts runs the route → answer in a request header → page.tsx renders it
+POST /login    → proxy.ts → Express, as is
+```
+
+**Key lines:**
+
+- [proxy.ts:16](../packages/cli/runtime/next/src/proxy.ts#L16): `proxy` (Next 16's name for middleware). Non-GET requests and `/api` go to Express as they are. A page load runs the route here once: a redirect goes back with its cookies, and a page's answer goes on to the page in the `x-ejs2react-answer` header (up to 64 KB, else the page asks itself).
+- [page.tsx:19](../packages/cli/runtime/next/src/app/[[...path]]/page.tsx#L19): the catch-all server component reads the answer and renders `<View>` for a converted view, or the HTML for anything else.
+- [view.tsx:33](../packages/cli/runtime/next/src/ejs2react/view.tsx#L33): `"use client"`. The converted components run here because helper functions can't be passed from a server component to a client one, and inline handlers need refs. Next still renders them on the server first.
+- [browser-check.ts:304](../packages/cli/src/app/browser-check.ts#L304): `startNext` runs `next start` next to the new Express server for `check`. The check ignores Next's empty `<div hidden>` and `<next-route-announcer>`, and removes server-rendered React's empty `<!-- -->` text separators before screenshots.
+
+**Q1.** Why does the route run in `proxy.ts` and not in the page component, which could also fetch from Express?
+
+<details><summary>Answer</summary>
+
+A server component can render but can't set cookies, so a `Set-Cookie` from the route (a new session, a flash message) was lost. The proxy can set cookies on its response. Running the route there keeps sessions working, and passing the answer to the page in a header keeps it to one run per page load.
+
+</details>
+
+**Q2.** Converted pages live in `src/views/` in the Next app, but in `src/pages/` in the Vite app. Why?
+
+<details><summary>Answer</summary>
+
+In Next.js, a `src/pages/` folder is the Pages Router: every file there becomes a route. The converted components aren't routes; one catch-all route renders them. So in the Next app they go in `src/views/`, and the generator, `verify --app` and `addView` all take the folder into account.
+
+</details>
+
+---
+
 ## The 60-second pitch (for interviews)
 
 > ejs2react converts Express + EJS apps to React and **proves** the result renders the same.
@@ -459,9 +660,14 @@ So tests can call them directly. A test passes `print: (l) => lines.push(l)`, th
 > **How it proves.** It renders the original with the real EJS engine and the new component with React, using generated test data that hits every branch, including empty lists and HTML-special characters. It normalizes both DOMs the way a browser would and diffs them with an LCS.
 >
 > **Design.** Core is browser-safe, so the same verifier runs in the playground. Errors are values (`Result<T, Issue>` with coded issues). For whole apps it scans the Express routes statically, keeps the server and adds a JSON API to it, and checks every page in a real browser against the original.
+>
+> **What the rules can't do.** A model writes it (ollama or any OpenAI-compatible API), and the same proof decides whether the answer counts, with the differences fed back for up to three tries. Unconverted pages keep working as EJS, so apps move to React one page at a time. Handlebars is a second parser into the same IR, and there's a Next.js target with server-rendered pages.
 
 ## Optional exercises
 
 1. **IR:** add a `"comment"` kind to `Node`, run `npm run typecheck` and read the errors (then revert). Q1 of section 1, for real.
 2. **Generate:** in `component.test.ts`, write a test for `<p><%= n %></p>` where `n` is used as `n > 0` too. Predict the props type first.
 3. **Verify:** in a test, change one generated component by hand (e.g. drop a `className`) and see what `verify` reports.
+4. **AI fixer:** in `fix.test.ts`, write a fake provider whose first answer forgets the empty-list branch and whose data never has an empty list. Predict which dataset catches it, then run it.
+5. **Handlebars:** convert `{{#with author}}{{name}}{{/with}}` with `parseHandlebars` + `debugPrint` and explain the IR you get.
+6. **Real model:** run `file --ai ollama --model qwen2.5-coder:7b` on one of your own templates with `EJS2REACT_AI_LOG=log.txt`, and read what the model was told after each try.
