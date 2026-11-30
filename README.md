@@ -80,7 +80,7 @@ node packages/cli/dist/cli.js file views/orders.ejs --ai ollama --model qwen2.5-
 EJS2REACT_AI_KEY=… node packages/cli/dist/cli.js file views/orders.ejs --ai openai --base-url https://api.groq.com/openai/v1 --model llama-3.3-70b-versatile
 ```
 
-Each answer is rendered, compared and type-checked, and the differences go back to the model, at most 3 tries. Set `EJS2REACT_AI_LOG=<file>` to keep the conversation. Tried with ollama `qwen2.5-coder:7b`: simple cases verify on the first try; a harder table didn't, and was handed to a person (ADR-046). Only a proven answer is written; otherwise you get `ejs2react-fixes.md`. The key is read only from `EJS2REACT_AI_KEY`. What's sent: the template, its partials, ejs2react's own code and the test data (your `--data`, if you gave it) (ADR-035).
+Each answer is rendered, compared and type-checked, and the differences go back to the model, at most 3 tries. Set `EJS2REACT_AI_LOG=<file>` to keep the conversation. When the model writes the test data, ejs2react adds its own edge cases (empty lists, missing values, `& < > ' "`). Tried with ollama: `qwen2.5-coder:14b` fixed all three test templates, `qwen2.5-coder:7b` two of three; the one it couldn't fix was handed to a person (ADR-046). Only a proven answer is written; otherwise you get `ejs2react-fixes.md`. The key is read only from `EJS2REACT_AI_KEY`. What's sent: the template, its partials, ejs2react's own code and the test data (your `--data`, if you gave it) (ADR-035).
 
 `verify` works for any component, AI-written or not. It generates the test data when ejs2react can read the template; otherwise it needs `--data` (the task asks the AI tool to write it). Nothing is sent anywhere: the AI tool is yours (ADR-033).
 

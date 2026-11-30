@@ -421,3 +421,13 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
   - a boolean that ejs2react's own code printed wrong: fixed with `String(done)` on try 1;
   - an orders table built in a `while`, with a partial and an empty-state message: not fixed. The model put "No orders yet." inside the table in all three tries in one run, and inside a table row in another. Each time the proof caught it, nothing was written, and the task went to `ejs2react-fixes.md` for a person.
 - **Why:** the proof makes a wrong answer harmless. These changes make a right answer more likely: clear feedback, retries that can differ, and lenient reading of data.
+- **Update, same day, with `qwen2.5-coder:14b` and a stronger proof:**
+  - **ejs2react's own edge cases are added to the model's data.** The model's data says which fields the page has, so their types are read from it (`shapeOfData`). The usual full / empty / single datasets (empty lists, missing optionals, `& < > ' "`) are added to the model's. Only the model's own datasets count against it when the old template can't render them. Why: 14b's data for the orders page had no empty list, so "verified" didn't cover the "No orders yet" branch.
+  - **`undefined` is read as a literal.** A 7b reply had `[null, undefined, true]`; any other name is still refused.
+  - **Results with the stronger proof:**
+
+    | Template                             | 7b                                                          | 14b                                                        |
+    | ------------------------------------ | ----------------------------------------------------------- | ---------------------------------------------------------- |
+    | `while` list, model writes data      | ✔ on try 3 (its own `true` caught, then a printed `"null"`) | ✔ on try 1                                                 |
+    | boolean in ejs2react's code          | ✔ on try 1                                                  | ✔ on try 1                                                 |
+    | orders table + partial + empty state | ✘ handed to a person                                        | ✔ on try 3 (its first two datasets were missing variables) |
