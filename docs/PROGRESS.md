@@ -98,6 +98,18 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-30: pull request #1 (phase-4 → main), and CI made green
+
+- **Opened:** PR #1 with all of Phase 4.
+- **CI fixes found by running on GitHub (Ubuntu, Node 22 and 24):**
+  - Lint ran before build, so type-aware rules couldn't see core's types: build now runs first.
+  - npm 11 on Node 24 doesn't install `@types/node` as an optional peer: declared at the root.
+  - A real bug: `convert` gave the Handlebars layout to `views/partials/nav.hbs` too. The layout says `{{> nav}}`, so the Nav component rendered `<Nav/>` inside itself forever. Linux ran out of memory; Windows caught it as a render error, so it passed locally. Fixed in the CLI (included partials get no layout) and in core (`convertTemplate` refuses a layout that includes the page).
+  - Tests run with the verbose reporter, so a crash shows which test was running.
+- **Lesson:** "passes on my machine" isn't proof. The same code failed differently on another OS.
+- **Tests:** 365 (+1: a layout that includes the page is refused), `npm run check` green.
+- **Next task:** your steps: npm publish (0.7), Vercel (2.4).
+
 ### 2026-11-30: the AI fixer with qwen2.5-coder:14b, and a stronger proof for AI data
 
 - **Ran:** all three AI tests with both local models.
