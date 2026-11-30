@@ -6,6 +6,8 @@ import { posix } from "node:path";
 import {
   convertTemplate,
   isHandlebars,
+  partialNames,
+  resolvePartialPath,
   type ConvertResult,
   type Dataset,
   type RawHtml,
@@ -82,6 +84,21 @@ function isLayout(template: string, root: string): boolean {
   );
 }
 
+/** Every Handlebars template that some template includes with `{{> name}}`. */
+function handlebarsPartials(
+  templates: ReadonlyMap<string, string>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const [path, source] of templates) {
+    if (!isHandlebars(path)) continue;
+    for (const name of partialNames(source)) {
+      const file = resolvePartialPath(path, name, (p) => templates.has(p));
+      if (file) out.add(file);
+    }
+  }
+  return out;
+}
+
 /** The layout a Handlebars page is rendered into, if the app has one. */
 export function layoutFor(
   template: string,
@@ -106,11 +123,17 @@ export async function convertViews(
   options: { verify: boolean; react?: ReactRuntime; rawHtml?: RawHtml },
 ): Promise<ConvertedViews> {
   const results: PageResult[] = [];
+  // Handlebars partials: the layout wraps pages, not the partials it (or a
+  // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
+  // component that renders itself forever.
+  const included = handlebarsPartials(templates);
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
     // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
     if (isLayout(template, root)) continue;
-    const layout = layoutFor(template, root, templates);
+    const layout = included.has(template)
+      ? undefined
+      : layoutFor(template, root, templates);
     const r = await convertTemplate({
       entry: template,
       root,
