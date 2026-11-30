@@ -172,6 +172,16 @@ describe("layouts: the page goes where the layout says {{{body}}}", () => {
     });
     expect(r.ok ? "ok" : r.error.message).toContain("has no {{{body}}}");
   });
+
+  it("a partial the layout includes isn't wrapped in it (it would render itself forever)", async () => {
+    const r = await convertTemplate({
+      entry: "views/partials/nav.hbs",
+      layout: "views/layout.hbs",
+      load: (p) => files[p],
+      verify: false,
+    });
+    expect(r.ok ? "ok" : r.error.message).toContain("includes the page itself");
+  });
 });
 
 describe("what isn't converted is reported, never guessed", () => {

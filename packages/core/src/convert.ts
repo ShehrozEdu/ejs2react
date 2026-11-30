@@ -138,6 +138,14 @@ export async function convertTemplate(
         message: `Layout not found: ${layoutPath}`,
         file: entry,
       });
+    // The layout includes the page (a partial like nav): the spliced
+    // component would render itself inside itself, forever.
+    if (wrapped.value.parsed.has(entry))
+      return err({
+        code: "UNSUPPORTED_EJS_POSITION",
+        message: `The layout ${layoutPath} includes the page itself (${entry}); a partial isn't wrapped in the layout.`,
+        file: entry,
+      });
     const spliced = spliceBody(frame.nodes, page.nodes);
     if (!spliced)
       return err({
