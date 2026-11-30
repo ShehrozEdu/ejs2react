@@ -1,0 +1,20 @@
+{
+  "name": "@ejs2react/react18",
+  "version": "0.0.0",
+  "private": true,
+  "description": "React 18 for the verifier, next to React 19 (ADR-030). Its own node_modules holds react@18, so react-dom@18 finds the right React.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}

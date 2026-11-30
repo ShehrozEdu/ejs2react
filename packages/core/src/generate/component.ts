@@ -1,0 +1,169 @@
+// The generate stage: IR → a formatted .tsx file with one React component.
+
+import * as estree from "prettier/plugins/estree";
+import * as typescript from "prettier/plugins/typescript";
+import * as prettier from "prettier/standalone";
+import type { Node } from "../ir/types";
+import { inferProps } from "../infer/infer";
+import { printShape, type Shape } from "../infer/types";
+import type { Issue } from "../issue";
+import { err, ok, type Result } from "../result";
+import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
+import { componentName } from "./naming";
+
+export { componentName };
+import {
+  ESCAPE_HTML_SOURCE,
+  JsxPrinter,
+  type Helper,
+  type IncludeTarget,
+  type RawHtml,
+} from "./jsx";
+
+/** React versions we can emit (ADR-008, ADR-030). */
+export type ReactVersion = "19" | "18";
+
+/** Everything an emitter needs to write one component file. */
+export type ComponentParts = {
+  name: string;
+  propsTypeName: string;
+  propsType: string;
+  propNames: readonly string[];
+  imports: readonly string[];
+  helpers: readonly string[];
+  statements: readonly string[];
+  jsx: string;
+  usesLocals: boolean;
+};
+
+/** Writes a component file for one React version. */
+export type Emitter = (parts: ComponentParts) => string;
+
+const react19: Emitter = (p) => {
+  const destructure =
+    p.propNames.length > 0
+      ? `const { ${p.propNames.join(", ")} } = props;`
+      : "";
+  return [
+    ...p.imports,
+    "",
+    ...p.helpers,
+    "",
+    `export type ${p.propsTypeName} = ${p.propsType};`,
+    "",
+    `export default function ${p.name}(props: ${p.propsTypeName}) {`,
+    destructure,
+    p.usesLocals ? "const locals = props;" : "",
+    ...p.statements,
+    `return (${p.jsx});`,
+    "}",
+  ].join("\n");
+};
+
+/**
+ * React 18 gets the same code: the components use nothing React 19-only (no
+ * `ref` prop, no `use`, no actions), and EJS rendered <title>/<meta> in
+ * place, which is what React 18 does. What differs is the renderer that
+ * verifies them, and the app runtime (it sets document.title itself).
+ */
+const react18: Emitter = react19;
+
+/** One emitter per React version. Adding to ReactVersion forces adding it here. */
+export const EMITTERS: Record<ReactVersion, Emitter> = {
+  "19": react19,
+  "18": react18,
+};
+
+export type GenerateOptions = {
+  /** Component name, e.g. from `componentName("views/user-list.ejs")`. */
+  name: string;
+  reactVersion?: ReactVersion;
+  /** Where an included partial's component lives. Defaults to `./<Name>`. */
+  resolveInclude?: (path: string) => IncludeTarget;
+  /** Props to use instead of inferring them (e.g. merged with partials). */
+  props?: Shape;
+  /** Raw HTML output: trust, sanitize or todo (default trust, ADR-042). */
+  rawHtml?: RawHtml;
+};
+
+export type GeneratedComponent = {
+  name: string;
+  /** The formatted .tsx source. */
+  code: string;
+  props: Shape;
+  /** include path → component, for every partial this file renders. */
+  includes: ReadonlyMap<string, IncludeTarget>;
+  /** Converted, but worth a human look. */
+  warnings: Issue[];
+};
+
+const HELPER_SOURCE: Record<Helper, string> = {
+  styleToObject: STYLE_TO_OBJECT_SOURCE,
+  escapeHtml: ESCAPE_HTML_SOURCE,
+  inlineHandlers: INLINE_HANDLERS_SOURCE,
+};
+
+export async function generateComponent(
+  nodes: readonly Node[],
+  options: GenerateOptions,
+): Promise<Result<GeneratedComponent, Issue>> {
+  const props = options.props ?? inferProps(nodes);
+  const printer = new JsxPrinter(
+    options.resolveInclude ?? defaultInclude,
+    options.rawHtml,
+  );
+  const { statements, jsx } = printer.body(nodes);
+
+  const imports: string[] = [];
+  if (printer.usesFragment) imports.push('import { Fragment } from "react";');
+  if (printer.usesSanitizer) imports.push('import DOMPurify from "dompurify";');
+  for (const target of printer.includes.values()) {
+    imports.push(
+      `import ${target.name} from ${JSON.stringify(target.importPath)};`,
+    );
+  }
+
+  const source = EMITTERS[options.reactVersion ?? "19"]({
+    name: options.name,
+    propsTypeName: `${options.name}Props`,
+    propsType: printShape(props),
+    propNames: Object.keys(props).sort(),
+    imports,
+    helpers: [...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+    statements,
+    jsx,
+    usesLocals: usesLocals(nodes),
+  });
+
+  try {
+    const code = await prettier.format(source, {
+      parser: "typescript",
+      plugins: [estree, typescript],
+    });
+    return ok({
+      name: options.name,
+      code,
+      props,
+      includes: printer.includes,
+      warnings: printer.warnings,
+    });
+  } catch (e: unknown) {
+    return err({
+      code: "GENERATE_FAILED",
+      message: `The generated component isn't valid TSX (${e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e)}). This is a bug in ejs2react, or an expression it can't handle.\n\n${source}`,
+    });
+  }
+}
+
+/** "partials/header" → `import Header from "./partials/Header"` */
+function defaultInclude(path: string): IncludeTarget {
+  const clean = path.replace(/\.ejs$/, "").replace(/^\.\//, "");
+  const parts = clean.split("/");
+  const name = componentName(clean);
+  parts[parts.length - 1] = name;
+  return { name, importPath: `./${parts.join("/")}` };
+}
+
+function usesLocals(nodes: readonly Node[]): boolean {
+  return /\blocals\b/.test(JSON.stringify(nodes));
+}

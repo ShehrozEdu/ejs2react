@@ -1,0 +1,173 @@
+// Convert every template in the app's views folders, and decide which ones
+// are pages: a template is a page when a route renders it, or when no other
+// template includes it (a view rendered by a computed name is still covered).
+
+import { posix } from "node:path";
+import {
+  convertTemplate,
+  isHandlebars,
+  partialNames,
+  resolvePartialPath,
+  type ConvertResult,
+  type Dataset,
+  type RawHtml,
+  type ReactRuntime,
+  type Issue,
+  type Shape,
+  type VerifyReport,
+} from "@ejs2react/core";
+import { resolveView, type AppScan } from "./scan";
+
+export type PageResult =
+  | {
+      template: string;
+      root: string;
+      status: "converted";
+      result: ConvertResult;
+    }
+  | { template: string; root: string; status: "failed"; issue: Issue }
+  /** ejs2react couldn't, the AI fixer could: written by a model, then proven. */
+  | { template: string; root: string; status: "ai"; ai: AiPage };
+
+export type AiPage = {
+  /** The page component (one file, TSX or JSX as configured). */
+  code: string;
+  /** What the server sends it: ejs2react's props, or read off the AI's data. */
+  props: Shape;
+  /** The proof, with the data it used. */
+  report: VerifyReport;
+  datasets: readonly Dataset[];
+  /** True when the model wrote the test data too. */
+  dataFromAi: boolean;
+  tries: number;
+  model: string;
+  /** What ejs2react made of it alone. */
+  before: "failed" | "different";
+};
+
+export type ConvertedViews = {
+  pages: PageResult[];
+  /** Templates only used through include() (or spliced in as layouts). */
+  partials: Set<string>;
+};
+
+/** Templates under the views folders with an EJS extension. */
+export function findTemplates(
+  paths: Iterable<string>,
+  scan: Pick<AppScan, "viewsDirs" | "templateExtensions">,
+): string[] {
+  const out: string[] = [];
+  for (const p of paths) {
+    const ext = posix.extname(p).slice(1);
+    if (!scan.templateExtensions.includes(ext)) continue;
+    if (viewsRootOf(p, scan.viewsDirs) !== undefined) out.push(p);
+  }
+  return out.sort();
+}
+
+/**
+ * The default layouts of the two Handlebars engines for Express: hbs's
+ * `layout.hbs` and express-handlebars' `layouts/main.handlebars`, at the
+ * views root.
+ */
+function layoutCandidates(root: string, ext: string): string[] {
+  const at = (p: string) => (root ? `${root}/${p}` : p);
+  return [at(`layout.${ext}`), at(`layouts/main.${ext}`)];
+}
+
+function isLayout(template: string, root: string): boolean {
+  if (!isHandlebars(template)) return false;
+  const ext = posix.extname(template).slice(1);
+  return (
+    layoutCandidates(root, ext).includes(template) ||
+    template.startsWith(root ? `${root}/layouts/` : "layouts/")
+  );
+}
+
+/** Every Handlebars template that some template includes with `{{> name}}`. */
+function handlebarsPartials(
+  templates: ReadonlyMap<string, string>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const [path, source] of templates) {
+    if (!isHandlebars(path)) continue;
+    for (const name of partialNames(source)) {
+      const file = resolvePartialPath(path, name, (p) => templates.has(p));
+      if (file) out.add(file);
+    }
+  }
+  return out;
+}
+
+/** The layout a Handlebars page is rendered into, if the app has one. */
+export function layoutFor(
+  template: string,
+  root: string,
+  templates: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!isHandlebars(template)) return undefined;
+  const ext = posix.extname(template).slice(1);
+  return layoutCandidates(root, ext).find((p) => templates.has(p));
+}
+
+export function viewsRootOf(
+  path: string,
+  viewsDirs: readonly string[],
+): string | undefined {
+  return viewsDirs.find((d) => d === "" || path.startsWith(`${d}/`));
+}
+
+export async function convertViews(
+  templates: ReadonlyMap<string, string>,
+  scan: AppScan,
+  options: { verify: boolean; react?: ReactRuntime; rawHtml?: RawHtml },
+): Promise<ConvertedViews> {
+  const results: PageResult[] = [];
+  // Handlebars partials: the layout wraps pages, not the partials it (or a
+  // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
+  // component that renders itself forever.
+  const included = handlebarsPartials(templates);
+  for (const template of findTemplates(templates.keys(), scan)) {
+    const root = viewsRootOf(template, scan.viewsDirs) ?? "";
+    // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
+    if (isLayout(template, root)) continue;
+    const layout = included.has(template)
+      ? undefined
+      : layoutFor(template, root, templates);
+    const r = await convertTemplate({
+      entry: template,
+      root,
+      load: (p) => templates.get(p),
+      shell: "fragment",
+      verify: options.verify,
+      ...(options.react ? { react: options.react } : {}),
+      ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),
+      ...(layout ? { layout } : {}),
+    });
+    results.push(
+      r.ok
+        ? { template, root, status: "converted", result: r.value }
+        : { template, root, status: "failed", issue: r.error },
+    );
+  }
+
+  const partials = new Set<string>();
+  for (const r of results) {
+    if (r.status !== "converted") continue;
+    for (const used of r.result.templates)
+      if (used !== r.template) partials.add(used);
+  }
+  const rendered = new Set<string>();
+  for (const route of scan.routes) {
+    for (const view of route.views) {
+      const file = resolveView(view, scan, (p) => templates.has(p));
+      if (file) rendered.add(file);
+    }
+  }
+  return {
+    pages: results.filter(
+      (r) => rendered.has(r.template) || !partials.has(r.template),
+    ),
+    partials,
+  };
+}

@@ -9,7 +9,22 @@ const CORE_IS_BROWSER_SAFE =
   "packages/core must run in the browser (ADR-002). Move Node-only code to packages/cli, or pass the data in.";
 
 export default defineConfig([
-  globalIgnores(["**/dist/", "**/coverage/"]),
+  // fixtures/**/expected: generated output kept as snapshots, not our source
+  globalIgnores([
+    "**/dist/",
+    "**/coverage/",
+    "fixtures/**/expected/",
+    // third-party example apps (input data for the scanner), not our source
+    "fixtures/express/**/*.js",
+    "fixtures/apps/**",
+    // a 15-line JS wrapper that exists only for its own node_modules (React 18, ADR-030)
+    "packages/react18/",
+    // templates copied into converted apps: the server one is tested by running it
+    // (server-runtime.test.ts), the web ones are type-checked inside the generated app
+    "packages/cli/runtime/",
+    "**/ejs2react-out/",
+    ".tmp-out/",
+  ]),
 
   // Base rules for every JS/TS file
   js.configs.recommended,
@@ -29,7 +44,19 @@ export default defineConfig([
     },
     rules: {
       // Every `switch` over a union (like IR `kind`) must handle every case.
-      "@typescript-eslint/switch-exhaustiveness-check": "error",
+      // A `default:` counts as handling the rest, so switches over big foreign
+      // unions (acorn's ~30 statement types) can pick a few. IR switches are
+      // still exhaustive: their `default: assertNever(node)` fails `tsc`
+      // if a kind is missing.
+      "@typescript-eslint/switch-exhaustiveness-check": [
+        "error",
+        { considerDefaultExhaustiveForUnions: true },
+      ],
+      // `onClick={() => setTab("x")}` is the normal React idiom.
+      "@typescript-eslint/no-confusing-void-expression": [
+        "error",
+        { ignoreArrowShorthand: true },
+      ],
       // Numbers in template strings are fine: `line ${loc.line}`
       "@typescript-eslint/restrict-template-expressions": [
         "error",

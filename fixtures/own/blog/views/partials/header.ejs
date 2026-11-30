@@ -1,0 +1,13 @@
+<header class="site-header">
+  <a class="logo" href="/"><%= siteName %></a>
+  <nav>
+    <% menu.forEach(function (item) { %>
+      <a href="<%= item.href %>" class="<%= item.href === current ? 'active' : '' %>"><%= item.label %></a>
+    <% }) %>
+  </nav>
+  <% if (user) { %>
+    <span class="who">Hi, <%= user.name %></span>
+  <% } else { %>
+    <a href="/login">Log in</a>
+  <% } %>
+</header>

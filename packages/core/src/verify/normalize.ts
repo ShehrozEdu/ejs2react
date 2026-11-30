@@ -1,0 +1,280 @@
+// Normalize rendered HTML so that only differences a user could see remain.
+// Both sides (EJS output and React output) go through exactly the same steps:
+// parse5 parses them like a browser would, then we clean up the tree.
+
+import {
+  parse,
+  parseFragment,
+  type DefaultTreeAdapterTypes as P5,
+} from "parse5";
+import {
+  BLOCK_ELEMENTS,
+  BOOLEAN_ATTRIBUTES,
+  PRESERVE_WHITESPACE,
+} from "../html/elements";
+import { RAW_WRAPPER_ATTR } from "../generate/jsx";
+
+export type NormNode =
+  | {
+      type: "element";
+      tag: string;
+      attrs: [name: string, value: string][];
+      children: NormNode[];
+    }
+  | { type: "text"; value: string };
+
+/** Full documents when either side has <html>/<head>/<body>, else fragments. */
+export function isDocument(html: string): boolean {
+  return /<(!doctype|html|head|body)[\s>]/i.test(html);
+}
+
+export type NormalizeOptions = {
+  /**
+   * Drop attributes of <html>, <head> and <body>. App mode renders pages
+   * without the document shell and reports those attributes separately
+   * (DOCUMENT_ATTRIBUTES), so they aren't a difference to prove.
+   */
+  ignoreShellAttributes?: boolean;
+  /**
+   * Leave out these elements, at any depth, before whitespace is cleaned (so
+   * `a <script></script> b` still reads "a b"). The browser check compares
+   * <title> and stylesheets on their own and doesn't compare scripts.
+   */
+  dropTags?: ReadonlySet<string>;
+};
+
+export function normalizeHtml(
+  html: string,
+  asDocument = isDocument(html),
+  options: NormalizeOptions = {},
+): NormNode[] {
+  const root = asDocument ? parse(html) : parseFragment(html);
+  const converted = convert(root.childNodes);
+  const tree = cleanChildren(
+    options.dropTags ? dropTags(converted, options.dropTags) : converted,
+    false,
+  );
+  return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
+}
+
+function dropTags(
+  nodes: readonly NormNode[],
+  tags: ReadonlySet<string>,
+): NormNode[] {
+  return nodes.flatMap((n): NormNode[] =>
+    n.type !== "element"
+      ? [n]
+      : tags.has(n.tag)
+        ? []
+        : [{ ...n, children: dropTags(n.children, tags) }],
+  );
+}
+
+const SHELL = new Set(["html", "head", "body"]);
+
+function withoutShellAttributes(nodes: NormNode[]): NormNode[] {
+  return nodes.map((n) =>
+    n.type === "element" && SHELL.has(n.tag)
+      ? { ...n, attrs: [], children: withoutShellAttributes(n.children) }
+      : n,
+  );
+}
+
+/** parse5 tree → NormNode, dropping comments/doctypes, unwrapping raw wrappers. */
+function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
+  const out: NormNode[] = [];
+  for (const n of nodes) {
+    if (n.nodeName === "#text" && "value" in n) {
+      out.push({ type: "text", value: n.value });
+    } else if ("tagName" in n) {
+      const kids = "content" in n ? n.content.childNodes : n.childNodes;
+      if (n.attrs.some((a) => a.name === RAW_WRAPPER_ATTR)) {
+        out.push(...convert(kids)); // our own <span> around raw HTML: not real
+        continue;
+      }
+      out.push({
+        type: "element",
+        tag: n.tagName,
+        attrs: normalizeAttrs(n.tagName, n.attrs),
+        children: convert(kids),
+      });
+    }
+    // comments and doctypes: React never renders them
+  }
+  return out;
+}
+
+const BUTTON_INPUTS = new Set(["submit", "reset", "button"]);
+
+function normalizeAttrs(
+  tag: string,
+  attrs: readonly { name: string; value: string }[],
+): [string, string][] {
+  const out: [string, string][] = [];
+  const type = attrs
+    .find((a) => a.name.toLowerCase() === "type")
+    ?.value.toLowerCase();
+  for (const { name, value } of attrs) {
+    const lower = name.toLowerCase();
+    if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
+    // React leaves out an empty defaultValue; an empty text field looks the
+    // same either way. On a button, value="" is an empty label: keep it.
+    if (
+      tag === "input" &&
+      lower === "value" &&
+      value === "" &&
+      !BUTTON_INPUTS.has(type ?? "")
+    )
+      continue;
+    // React 19 leaves out an empty src (and href, except on <a>); a browser
+    // loads nothing for either, so src="" and no src look the same.
+    if (value === "" && (lower === "src" || (lower === "href" && tag !== "a")))
+      continue;
+    if (BOOLEAN_ATTRIBUTES.has(lower)) out.push([lower, ""]);
+    else if (lower === "class")
+      out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);
+    else if (lower === "style") out.push([lower, normalizeStyle(value)]);
+    else out.push([lower, value]);
+  }
+  return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** "font-size:12px;color: red;" and "font-size: 12px; color: red" are equal. */
+function normalizeStyle(css: string): string {
+  return css
+    .split(";")
+    .map((d) => {
+      const i = d.indexOf(":");
+      if (i < 0) return "";
+      return `${d.slice(0, i).trim().toLowerCase()}: ${d
+        .slice(i + 1)
+        .trim()
+        .replace(/\s+/g, " ")}`;
+    })
+    .filter((d) => d !== "")
+    .join("; ");
+}
+
+/**
+ * A browser adds <tbody> to a table only when it has rows, so an EJS loop
+ * with no items leaves none, while React code (which must write <tbody>, or
+ * React warns) leaves an empty one. An empty, attribute-less <tbody> shows
+ * nothing, so it isn't a difference (ADR-033).
+ */
+const isEmptyTbody = (n: NormNode): boolean =>
+  n.type === "element" &&
+  n.tag === "tbody" &&
+  n.attrs.length === 0 &&
+  n.children.length === 0;
+
+const isBlock = (n: NormNode | undefined): boolean =>
+  n?.type === "element" && BLOCK_ELEMENTS.has(n.tag);
+
+/**
+ * Merge neighboring text, collapse whitespace, and trim it where a browser
+ * wouldn't show it: at element edges and next to block elements.
+ */
+function cleanChildren(
+  nodes: readonly NormNode[],
+  preserve: boolean,
+): NormNode[] {
+  const merged: NormNode[] = [];
+  for (const n of nodes) {
+    const last = merged.at(-1);
+    if (n.type === "text" && last?.type === "text") last.value += n.value;
+    else merged.push(n.type === "element" ? { ...n } : { ...n });
+  }
+
+  const out: NormNode[] = [];
+  merged.forEach((n, i) => {
+    if (n.type === "element") {
+      const children = cleanChildren(
+        n.children,
+        preserve || PRESERVE_WHITESPACE.has(n.tag),
+      );
+      out.push({
+        ...n,
+        children:
+          n.tag === "head"
+            ? orderHead(children)
+            : n.tag === "table"
+              ? children.filter((c) => !isEmptyTbody(c))
+              : children,
+      });
+      return;
+    }
+    if (preserve) {
+      out.push(n);
+      return;
+    }
+    let value = n.value.replace(/\s+/g, " ");
+    if (i === 0 || isBlock(merged[i - 1])) value = value.trimStart();
+    if (i === merged.length - 1 || isBlock(merged[i + 1]))
+      value = value.trimEnd();
+    if (value !== "") out.push({ type: "text", value });
+  });
+  return out;
+}
+
+/**
+ * React 19's server renderer adds `<link rel="preload" as="image">` for every
+ * `<img>`: a loading hint, not page content. Remove the ones in the React
+ * tree that the EJS tree doesn't have itself.
+ */
+export function dropInjectedPreloads(
+  react: readonly NormNode[],
+  ejs: readonly NormNode[],
+): NormNode[] {
+  const own = new Map<string, number>();
+  const visit = (nodes: readonly NormNode[]) => {
+    for (const n of nodes) {
+      if (n.type !== "element") continue;
+      if (isImagePreload(n)) {
+        const key = JSON.stringify(n.attrs);
+        own.set(key, (own.get(key) ?? 0) + 1);
+      }
+      visit(n.children);
+    }
+  };
+  visit(ejs);
+  const strip = (nodes: readonly NormNode[]): NormNode[] =>
+    nodes.flatMap((n): NormNode[] => {
+      if (n.type !== "element") return [n];
+      if (isImagePreload(n)) {
+        const key = JSON.stringify(n.attrs);
+        const left = own.get(key) ?? 0;
+        if (left > 0) own.set(key, left - 1);
+        else return [];
+      }
+      return [{ ...n, children: strip(n.children) }];
+    });
+  // Removing a node can leave two texts side by side, so clean again
+  // (cleaning an already clean tree changes nothing).
+  return cleanChildren(strip(react), false);
+}
+
+function isImagePreload(n: Extract<NormNode, { type: "element" }>): boolean {
+  const attr = (name: string) => n.attrs.find(([k]) => k === name)?.[1];
+  return (
+    n.tag === "link" && attr("rel") === "preload" && attr("as") === "image"
+  );
+}
+
+/** Rank of each <head> child kind, in the order React 19 emits them. */
+const HEAD_ORDER = ["meta", "title", "base", "link", "style", "script"];
+
+/**
+ * React 19 manages <head> itself: it emits <meta>/<title> before stylesheet
+ * <link>s and scripts, whatever order the JSX used. Head order doesn't change
+ * the page, except stylesheet/script order, which a *stable* sort keeps.
+ */
+function orderHead(children: NormNode[]): NormNode[] {
+  const rank = (n: NormNode): number => {
+    const i = n.type === "element" ? HEAD_ORDER.indexOf(n.tag) : -1;
+    return i < 0 ? HEAD_ORDER.length : i;
+  };
+  return children
+    .map((n, i) => ({ n, i }))
+    .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)
+    .map(({ n }) => n);
+}

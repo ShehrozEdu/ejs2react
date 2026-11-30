@@ -37,17 +37,28 @@ jobs:
       - name: Format
         run: npm run format:check
 
-      - name: Lint
-        run: npm run lint
-
+      # Before lint: type-aware lint rules read @ejs2react/core's types from
+      # its build (packages/core/dist). Without it, the playground's imports
+      # don't resolve and every use of them is "unsafe any".
       - name: Build
         run: npm run build
+
+      - name: Lint
+        run: npm run lint
 
       - name: Typecheck
         run: npm run typecheck
 
+      # verbose: every test is listed as it finishes, so a crash shows which one
       - name: Test
-        run: npm test
+        run: npm test -- --reporter=verbose
 
       - name: Smoke-test the built CLI
         run: node packages/cli/dist/cli.js --version
+
+      - name: Smoke-test `ejs2react file` on an open-source fixture
+        working-directory: fixtures/express/route-separation
+        run: node ../../../packages/cli/dist/cli.js file views/users/index.ejs --out ${{ runner.temp }}/out
+
+      - name: Build the playground (proves core bundles for the browser)
+        run: npm run build -w @ejs2react/playground

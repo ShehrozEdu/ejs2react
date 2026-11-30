@@ -1,0 +1,250 @@
+import { REACT_18 } from "@ejs2react/react18";
+import { describe, expect, it } from "vitest";
+import { convertTemplate, type LoadTemplate } from "./convert";
+import { formatDiff } from "./verify/diff";
+import { renderReact } from "./verify/render-react";
+import type { VerifyReport } from "./verify/verify";
+
+const loader =
+  (files: Record<string, string>): LoadTemplate =>
+  (path) =>
+    files[path];
+
+function explain(report: VerifyReport | undefined): string {
+  return (report?.results ?? [])
+    .map((r) => {
+      if (r.status === "different")
+        return `${r.name}: ${r.diffs.map(formatDiff).join("; ")}`;
+      if (r.status === "react-failed" || r.status === "skipped")
+        return `${r.name}: ${r.issue.message}`;
+      return `${r.name}: ok`;
+    })
+    .join("\n");
+}
+
+const site = {
+  "views/index.ejs": `<%- include('partials/header', { title: "Users" }) %>
+<main>
+  <% if (users.length) { %>
+    <ul>
+      <% users.forEach(function (u) { %>
+        <%- include('partials/user-card', { u }) %>
+      <% }) %>
+    </ul>
+  <% } else { %>
+    <p>Nobody here.</p>
+  <% } %>
+</main>
+<%- include('partials/footer') %>`,
+  "views/partials/header.ejs": `<header><h1><%= title %> · <%= siteName %></h1></header>`,
+  "views/partials/user-card.ejs": `<li class="card"><b><%= u.name %></b> <%= u.email %></li>`,
+  "views/partials/footer.ejs": `<footer>&copy; <%= year %></footer>`,
+};
+
+describe("convertTemplate", () => {
+  it("converts a page with partials and verifies it", async () => {
+    const r = await convertTemplate({
+      entry: "views/index.ejs",
+      load: loader(site),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files.map((f) => f.module)).toEqual([
+      "Index",
+      "partials/Header",
+      "partials/UserCard",
+      "partials/Footer",
+    ]);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+    expect(r.value.templates.sort()).toEqual([
+      "views/index.ejs",
+      "views/partials/footer.ejs",
+      "views/partials/header.ejs",
+      "views/partials/user-card.ejs",
+    ]);
+  });
+
+  it("page props include what partials need from shared data", async () => {
+    const r = await convertTemplate({
+      entry: "views/index.ejs",
+      load: loader(site),
+      verify: false,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    // title and u are passed explicitly; siteName and year come from the page data
+    expect(Object.keys(r.value.props).sort()).toEqual([
+      "siteName",
+      "users",
+      "year",
+    ]);
+  });
+
+  it("imports partials with relative paths", async () => {
+    const r = await convertTemplate({
+      entry: "views/index.ejs",
+      load: loader(site),
+      verify: false,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toContain(
+      'import Header from "./partials/Header";',
+    );
+  });
+
+  it("root: module paths relative to a folder (app mode: the views root)", async () => {
+    const r = await convertTemplate({
+      entry: "views/users/list.ejs",
+      root: "views",
+      load: loader({
+        "views/users/list.ejs": "<%- include('../nav') %><p><%= n %></p>",
+        "views/nav.ejs": "<nav>x</nav>",
+      }),
+      verify: false,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files.map((f) => f.module)).toEqual(["users/List", "Nav"]);
+    expect(r.value.files[0]?.component.code).toContain(
+      'import Nav from "../Nav";',
+    );
+  });
+
+  it("shell: fragment renders a full document as head + body content", async () => {
+    const r = await convertTemplate({
+      entry: "views/index.ejs",
+      shell: "fragment",
+      load: loader({
+        "views/index.ejs": `<%- include('head') %><main><%= msg %></main>
+<script>console.log(1)</script>
+<%- include('foot') %>`,
+        "views/head.ejs":
+          '<!DOCTYPE html><html lang="en"><head><title><%= title %></title><link rel="stylesheet" href="/s.css"></head><body class="page">',
+        "views/foot.ejs": "</body></html>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const code = r.value.files[0]?.component.code ?? "";
+    expect(code).not.toMatch(/<(html|head|body)\b/);
+    expect(code).toContain("<title>{title}</title>");
+    // no whitespace left over from between </head> and <body>
+    expect(code).not.toContain('{" "}');
+    expect(r.value.warnings.map((w) => w.code).sort()).toEqual([
+      "DOCUMENT_ATTRIBUTES", // <html lang>
+      "DOCUMENT_ATTRIBUTES", // <body class>
+      "LEGACY_SCRIPT",
+    ]);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
+  it("reports a missing partial with its location", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": "line\n<%- include('nope') %>" }),
+    });
+    expect(
+      r.ok
+        ? null
+        : { code: r.error.code, line: r.error.loc?.line, file: r.error.file },
+    ).toEqual({
+      code: "INCLUDE_NOT_FOUND",
+      line: 2,
+      file: "a.ejs",
+    });
+  });
+
+  it("tags parse errors with the file they came from", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": "<%- include('b') %>",
+        "b.ejs": "<% if (x) { %><div><% } %></div>",
+      }),
+    });
+    expect(r.ok ? null : [r.error.code, r.error.file]).toEqual([
+      "UNBALANCED_HTML",
+      "b.ejs",
+    ]);
+  });
+});
+
+/** Patterns found in real Express + EJS apps: each must convert AND verify. */
+const PATTERNS: Record<string, string> = {
+  "selected via ternary": `<select><% opts.forEach(o => { %><option value="<%= o.v %>" <%= o.v === cur ? 'selected' : '' %>><%= o.l %></option><% }) %></select>`,
+  "checked via if": `<input type="checkbox" name="done" <% if (done) { %>checked<% } %>>`,
+  "disabled via ternary": `<button <%= busy ? 'disabled' : '' %>>Go</button>`,
+  "if inside class": `<li class="item <% if (active) { %>active<% } %>">x</li>`,
+  "non-boolean conditional attribute": `<a href="/x" <% if (external) { %>target="_blank" rel="noopener"<% } %>>x</a>`,
+  "default with ||": `<p>Hello <%= name || 'guest' %></p>`,
+  "default with ??": `<a href="<%= url ?? '#' %>"><%= label ?? 'link' %></a>`,
+  "date methods": `<time><%= post.date.toLocaleDateString('en-US') %> (<%= post.date.getFullYear() %>)</time>`,
+  "new Date(string)": `<time datetime="<%= created %>"><%= new Date(created).getUTCFullYear() %></time>`,
+  images: `<div><img src="/logo.png" alt="logo"><img src="<%= avatar %>" alt=""></div>`,
+  "entries()": `<ol><% for (const [i, t] of todos.entries()) { %><li><%= i + 1 %>. <%= t.text %></li><% } %></ol>`,
+  // whitespace next to an if/loop that renders inline content is visible
+  "inline loop after text": `<p>Tags:
+  <% tags.forEach(function (t, i) { %><%= i > 0 ? ', ' : '' %><a href="/t/<%= t %>"><%= t %></a><% }) %>
+</p>`,
+  "inline loop after an element": `<li><a href="/">x</a>
+  <time><%= when %></time>
+  <% tags.forEach(function (t) { %><a class="tag">#<%= t %></a> <% }) %>
+</li>`,
+  "inline if after an input": `<p><label for="t">Title</label>
+  <input id="t" name="t" value="<%= v %>">
+  <% if (err) { %><span class="error"><%= err %></span><% } %>
+</p>`,
+  "block loop keeps line breaks out": `<ul>
+  <% items.forEach(function (x) { %>
+    <li><%= x %></li>
+  <% }) %>
+</ul>`,
+};
+
+describe("real-world patterns convert and verify", () => {
+  for (const [name, source] of Object.entries(PATTERNS)) {
+    it(name, async () => {
+      const r = await convertTemplate({
+        entry: "views/t.ejs",
+        load: loader({ "views/t.ejs": source }),
+      });
+      if (!r.ok) throw new Error(`${r.error.code}: ${r.error.message}`);
+      const compared = r.value.report?.results.filter(
+        (x) => x.status !== "skipped",
+      );
+      expect(compared?.length, explain(r.value.report)).toBe(3);
+      expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+    });
+  }
+});
+
+describe("React 18 (ADR-030)", () => {
+  const page = {
+    "views/p.ejs": `<p>Hi <%= name %></p><title><%= title %></title>
+<ul><% items.forEach(function (x) { %><li><%= x %></li><% }) %></ul>`,
+  };
+
+  it("writes the same components, and verifies them with React 18 itself", async () => {
+    const r18 = await convertTemplate({
+      entry: "views/p.ejs",
+      load: loader(page),
+      react: REACT_18,
+    });
+    const r19 = await convertTemplate({
+      entry: "views/p.ejs",
+      load: loader(page),
+    });
+    if (!r18.ok || !r19.ok) throw new Error("didn't convert");
+    expect(r18.value.files[0]?.component.code).toBe(
+      r19.value.files[0]?.component.code,
+    );
+    expect(r18.value.report?.verified, explain(r18.value.report)).toBe(true);
+  });
+
+  it("really renders with React 18: <title> stays where it is (React 19 moves it)", () => {
+    const modules = {
+      P: `export default function P() { return <><p>x</p><title>T</title></>; }`,
+    };
+    const html18 = renderReact("P", modules, {}, REACT_18);
+    const html19 = renderReact("P", modules, {});
+    expect(REACT_18.version).toMatch(/^18\./);
+    expect(html18.ok && html18.value.html).toBe("<p>x</p><title>T</title>");
+    expect(html19.ok && html19.value.html).not.toBe("<p>x</p><title>T</title>");
+  });
+});

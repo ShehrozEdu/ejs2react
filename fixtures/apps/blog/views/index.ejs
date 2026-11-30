@@ -1,0 +1,20 @@
+<%- include('partials/header') %>
+<h1>Latest posts</h1>
+<% if (posts.length === 0) { %>
+  <p>No posts yet.</p>
+<% } else { %>
+  <ul class="posts">
+  <% posts.forEach(function (post) { %>
+    <li>
+      <a href="/posts/<%= post.id %>"><%= post.title %></a>
+      <time datetime="<%= post.createdAt.toISOString() %>"><%= formatDate(post.createdAt) %></time>
+      <% post.tags.forEach(function (tag) { %><a class="tag" href="/search?q=<%= encodeURIComponent(tag) %>">#<%= tag %></a> <% }) %>
+    </li>
+  <% }) %>
+  </ul>
+<% } %>
+<form method="post" action="/reader" class="reader-form">
+  <label>Your name <input name="name" value="<%= reader || '' %>" maxlength="40"></label>
+  <button>Save</button>
+</form>
+<%- include('partials/footer') %>
