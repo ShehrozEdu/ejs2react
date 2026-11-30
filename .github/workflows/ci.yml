@@ -37,11 +37,14 @@ jobs:
       - name: Format
         run: npm run format:check
 
-      - name: Lint
-        run: npm run lint
-
+      # Before lint: type-aware lint rules read @ejs2react/core's types from
+      # its build (packages/core/dist). Without it, the playground's imports
+      # don't resolve and every use of them is "unsafe any".
       - name: Build
         run: npm run build
+
+      - name: Lint
+        run: npm run lint
 
       - name: Typecheck
         run: npm run typecheck
