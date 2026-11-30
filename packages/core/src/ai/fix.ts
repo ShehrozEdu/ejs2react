@@ -10,7 +10,8 @@ import type { Issue } from "../issue";
 type AcornNode = ReturnType<typeof parseExpressionAt>;
 import type { LoadTemplate } from "../convert";
 import { ok, type Result } from "../result";
-import { datasetsFromJson, type Dataset } from "../testdata/make";
+import { shapeOfData } from "../infer/from-data";
+import { datasetsFromJson, makeDatasets, type Dataset } from "../testdata/make";
 import { formatDiff } from "../verify/diff";
 import type { ReactRuntime } from "../verify/render-react";
 import type { VerifyReport } from "../verify/verify";
@@ -157,6 +158,10 @@ async function check(
         problems.push(
           "Give 2 to 4 data objects, so the check runs more than one branch.",
         );
+      // The model's data says which fields the page has; its edge cases are
+      // its own choice (a real model never sent an empty list). Add
+      // ejs2react's: empty lists, one item, missing optionals, `& < > ' "`.
+      else datasets = [...datasets, ...edgeCases(datasets)];
       break;
     default: {
       const never: never = input.data;
@@ -206,8 +211,9 @@ function reportProblems(report: VerifyReport, fromAi: boolean): string[] {
       case "react-failed":
         return [`${r.name}: the component threw: ${r.issue.message}`];
       case "skipped":
-        // Data the person gave or ejs2react made isn't the model's to fix.
-        return fromAi
+        // Data the person gave or ejs2react made isn't the model's to fix:
+        // only the model's own datasets (data, data[0]…) are
+        return fromAi && /^data(\[\d+\])?$/.test(r.name)
           ? [
               `${r.name}: the EJS template throws with this data (${lastLine(r.issue.message)}). Fix the data: every variable the template reads needs a key.`,
             ]
@@ -324,6 +330,10 @@ export function literalValue(text: string): unknown {
         return n.value instanceof RegExp || typeof n.value === "bigint"
           ? NO
           : n.value;
+      // `undefined` is the one name allowed (a real qwen2.5-coder:7b reply
+      // had `[null, undefined, true]`); any other name could mean code
+      case "Identifier":
+        return n.name === "undefined" ? undefined : NO;
       case "TemplateLiteral":
         return n.expressions.length === 0
           ? n.quasis.map((q) => q.value.cooked ?? "").join("")
@@ -368,6 +378,14 @@ export function literalValue(text: string): unknown {
   };
   const result = value(ast);
   return result === NO ? undefined : result;
+}
+
+/**
+ * ejs2react's own test data for the fields the model's data has: the same
+ * full / empty / single datasets it makes for any template it converts.
+ */
+function edgeCases(datasets: readonly Dataset[]): Dataset[] {
+  return makeDatasets(shapeOfData(datasets.map((d) => d.data)));
 }
 
 function clip(html: string): string {

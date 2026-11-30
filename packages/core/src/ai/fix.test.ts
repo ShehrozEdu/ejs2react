@@ -69,6 +69,12 @@ describe("parseAnswer", () => {
       { name: "data[0]", data: { items: [] } },
       { name: "data[1]", data: { items: ["Item 1", "<", "&", '"', "'"] } },
     ]);
+    // another real reply: `undefined` is a literal too
+    expect(
+      parseAnswer(
+        tsx(GOOD) + "\n```json\n[{ items: [null, undefined, true] }]\n```",
+      ).data,
+    ).toEqual([{ name: "data", data: { items: [null, undefined, true] } }]);
   });
 
   it("says why a json block was refused; code in it is never run", () => {
@@ -79,6 +85,10 @@ describe("parseAnswer", () => {
       parseAnswer(tsx(GOOD) + "\n```json\n[{ items: alert(1) }]\n```")
         .dataError,
     ).toContain("isn't valid JSON");
+    // a name other than `undefined` could mean code
+    expect(
+      parseAnswer(tsx(GOOD) + "\n```json\n[{ items: window }]\n```").data,
+    ).toBeUndefined();
     expect(
       parseAnswer(tsx(GOOD) + "\n```json\n[1, 2]\n```").dataError,
     ).toContain("must be an array of objects");
@@ -167,6 +177,37 @@ describe("fixWithAi", () => {
     if (!r.ok) throw new Error(r.error.message);
     expect(r.value.tries).toBe(2);
     expect(r.value.verified).toBe(true);
+  });
+
+  it("the AI's data gets ejs2react's edge cases too: an empty list it never sent is checked", async () => {
+    // Shows "none" for an empty list. The component forgets that branch, and
+    // the model's data (like qwen2.5-coder:14b's) never has an empty list.
+    const EMPTY = `<% if (items.length === 0) { %><p>none</p><% } %><ul><% let i = 0; while (i < items.length) { %><li><%= items[i] %></li><% i++; } %></ul>`;
+    const forgetful = tsx(GOOD);
+    const twoFull =
+      '\n```json\n[{ "items": ["a"] }, { "items": ["b", "c"] }]\n```';
+    const { provider } = fake(
+      forgetful + twoFull,
+      forgetful + twoFull,
+      forgetful + twoFull,
+    );
+    const r = await fixWithAi({
+      ...base,
+      load: (p) => (p === "views/list.ejs" ? EMPTY : undefined),
+      provider,
+      data: { from: "ai" },
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.verified).toBe(false);
+    expect(r.value.problems.join("\n")).toContain("empty: p: missing <p>");
+    // ejs2react's datasets ran next to the model's
+    expect(r.value.report?.results.map((x) => x.name)).toEqual([
+      "data[0]",
+      "data[1]",
+      "full",
+      "empty",
+      "single",
+    ]);
   });
 
   it("when the AI writes the data: it must be there, 2 or more, and the template must render it", async () => {

@@ -74,8 +74,9 @@ describe("file --ai", () => {
     );
     const { code, output } = await file("views/list.ejs", { provider: ai });
     expect(output).toContain("AI fixer: fake model. Sending views/list.ejs.");
-    expect(output).toContain(
-      "try 1/3: ✘ 2 problem(s), first: data[0]: ul > li[1]: attribute class",
+    // the model's data and ejs2react's own edge cases both catch it
+    expect(output).toMatch(
+      /try 1\/3: ✘ \d+ problem\(s\), first: data\[0\]: ul > li\[1\]: attribute class/,
     );
     expect(output).toContain("try 2/3: ✔ verified");
     expect(output).toContain(
