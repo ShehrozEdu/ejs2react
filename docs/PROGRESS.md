@@ -98,6 +98,18 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-11-30: the AI fixer with qwen2.5-coder:14b, and a stronger proof for AI data
+
+- **Ran:** all three AI tests with both local models.
+  - **14b:** passes all three, including the orders table (try 3, after fixing its own data).
+  - **7b:** passes the list (try 3) and the boolean (try 1); hands the table to a person.
+- **Found by reading the data:** 14b's orders data had no empty list, so the "No orders yet" branch wasn't proven. Now ejs2react adds its own full / empty / single datasets, built from the fields the model's data has, to every AI-written dataset (ADR-046 update).
+- **Also:** `undefined` is accepted in model data.
+- **Tests:** 364 (+1: edge cases catch an empty-list branch the model's data skipped; plus checks for `undefined` and a refused name in existing tests), `npm run check` green.
+- **Next task:** your steps: the pull request, npm, Vercel.
+
+---
+
 ### 2026-11-29: the AI fixer against a real model (ollama, qwen2.5-coder:7b)
 
 - **Ran:** three templates through `file --ai ollama --model qwen2.5-coder:7b`.
