@@ -37,7 +37,8 @@
     "runtime"
   ],
   "scripts": {
-    "build": "tsup"
+    "build": "tsup",
+    "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('fs').copyFileSync('../../' + f, f)\""
   },
   "devDependencies": {
     "@ejs2react/core": "0.0.0",
