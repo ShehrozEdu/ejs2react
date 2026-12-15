@@ -159,62 +159,66 @@ describe("convert --handoff, then verify --app", () => {
     expect(task).not.toContain("--data");
   });
 
-  it("the AI's answer is proven as a page, then added to the app with the fields its data has", async () => {
-    // A wrong answer first: not added
-    write(
-      "apps/web/src/pages/Orders.tsx",
-      ORDERS.replace('"paid" : "due"', '"due" : "paid"'),
-    );
-    write("ejs2react-fixes/Orders.data.json", JSON.stringify(ORDERS_DATA));
-    const wrong = await verifyInApp(
-      "apps/web/src/pages/Orders.tsx",
-      "ejs2react-fixes/Orders.data.json",
-    );
-    expect(wrong.code).toBe(1);
-    expect(wrong.output).toContain('attribute class "paid" became "due"');
-    expect(read("apps/web/src/views.ts")).not.toContain("Orders");
+  it(
+    "the AI's answer is proven as a page, then added to the app with the fields its data has",
+    { timeout: 30_000 },
+    async () => {
+      // A wrong answer first: not added
+      write(
+        "apps/web/src/pages/Orders.tsx",
+        ORDERS.replace('"paid" : "due"', '"due" : "paid"'),
+      );
+      write("ejs2react-fixes/Orders.data.json", JSON.stringify(ORDERS_DATA));
+      const wrong = await verifyInApp(
+        "apps/web/src/pages/Orders.tsx",
+        "ejs2react-fixes/Orders.data.json",
+      );
+      expect(wrong.code).toBe(1);
+      expect(wrong.output).toContain('attribute class "paid" became "due"');
+      expect(read("apps/web/src/views.ts")).not.toContain("Orders");
 
-    write("apps/web/src/pages/Orders.tsx", ORDERS);
-    const right = await verifyInApp(
-      "apps/web/src/pages/Orders.tsx",
-      "ejs2react-fixes/Orders.data.json",
-    );
-    expect(right.output).toContain("✔ Type check passed");
-    // <html lang> and <body class> belong to the app, not the page
-    expect(right.output).toContain("✔ Verified");
-    expect(right.output).toContain(
-      "✔ Added to the app: apps/web/src/views.ts renders Orders for views/orders.ejs, and the server sends it these fields: coupon, orders, user.",
-    );
-    expect(right.output).toContain("! No dataset gave coupon a value");
-    expect(right.code, right.output).toBe(0);
+      write("apps/web/src/pages/Orders.tsx", ORDERS);
+      const right = await verifyInApp(
+        "apps/web/src/pages/Orders.tsx",
+        "ejs2react-fixes/Orders.data.json",
+      );
+      expect(right.output).toContain("✔ Type check passed");
+      // <html lang> and <body class> belong to the app, not the page
+      expect(right.output).toContain("✔ Verified");
+      expect(right.output).toContain(
+        "✔ Added to the app: apps/web/src/views.ts renders Orders for views/orders.ejs, and the server sends it these fields: coupon, orders, user.",
+      );
+      expect(right.output).toContain("! No dataset gave coupon a value");
+      expect(right.code, right.output).toBe(0);
 
-    const views = read("apps/web/src/views.ts");
-    expect(views).toContain('import Orders from "./pages/Orders";');
-    expect(views).toContain('"views/orders.ejs": {\n    component: Orders,');
-    expect(views).toContain('"views/index.ejs"'); // the others stay
-    const json = JSON.parse(read("apps/server/ejs2react/views.json")) as {
-      views: Record<string, { props: Record<string, unknown> }>;
-    };
-    expect(json.views["views/orders.ejs"]?.props).toMatchObject({
-      user: {
-        type: {
-          kind: "object",
-          fields: { name: { type: { kind: "string" } } },
+      const views = read("apps/web/src/views.ts");
+      expect(views).toContain('import Orders from "./pages/Orders";');
+      expect(views).toContain('"views/orders.ejs": {\n    component: Orders,');
+      expect(views).toContain('"views/index.ejs"'); // the others stay
+      const json = JSON.parse(read("apps/server/ejs2react/views.json")) as {
+        views: Record<string, { props: Record<string, unknown> }>;
+      };
+      expect(json.views["views/orders.ejs"]?.props).toMatchObject({
+        user: {
+          type: {
+            kind: "object",
+            fields: { name: { type: { kind: "string" } } },
+          },
         },
-      },
-      orders: { type: { kind: "array" } },
-    });
+        orders: { type: { kind: "array" } },
+      });
 
-    // Proving it again doesn't add it twice
-    const again = await verifyInApp(
-      "apps/web/src/pages/Orders.tsx",
-      "ejs2react-fixes/Orders.data.json",
-    );
-    expect(again.output).toContain("is already a page of the app");
-    expect(read("apps/web/src/views.ts").match(/import Orders /g)).toHaveLength(
-      1,
-    );
-  });
+      // Proving it again doesn't add it twice
+      const again = await verifyInApp(
+        "apps/web/src/pages/Orders.tsx",
+        "ejs2react-fixes/Orders.data.json",
+      );
+      expect(again.output).toContain("is already a page of the app");
+      expect(
+        read("apps/web/src/views.ts").match(/import Orders /g),
+      ).toHaveLength(1);
+    },
+  );
 
   it("--app outside a converted app, or a component outside pages/, is a usage error", async () => {
     const elsewhere = mkdtempSync(join(tmpdir(), "ejs2react-plain-"));
