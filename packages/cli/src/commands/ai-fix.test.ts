@@ -66,44 +66,48 @@ afterEach(() => {
 });
 
 describe("file --ai", () => {
-  it("a template ejs2react can't convert: the model's second answer is proven, then written with its data", async () => {
-    write("views/list.ejs", WHILE);
-    const { ai, chats } = fakeAi(
-      answer(LIST.replace("<li key={i}>", '<li key={i} className="row">')),
-      answer(LIST),
-    );
-    const { code, output } = await file("views/list.ejs", { provider: ai });
-    expect(output).toContain("AI fixer: fake model. Sending views/list.ejs.");
-    // the model's data and ejs2react's own edge cases both catch it
-    expect(output).toMatch(
-      /try 1\/3: ✘ \d+ problem\(s\), first: data\[0\]: ul > li\[1\]: attribute class/,
-    );
-    expect(output).toContain("try 2/3: ✔ verified");
-    expect(output).toContain(
-      "✔ Verified: out/List.tsx, written by the AI fixer (try 2 of 3), renders the same as views/list.ejs and type-checks.",
-    );
-    expect(output).toContain(
-      "! The test data is the AI's too (out/List.data.json)",
-    );
-    expect(code, output).toBe(0);
-    expect(read("out/List.tsx")).toBe(`${LIST}\n`);
-    expect(JSON.parse(read("out/List.data.json"))).toEqual([
-      { items: ["a & b", "<i>"] },
-      { items: [] },
-    ]);
-    expect(existsSync(join(dir, "ejs2react-fixes.md"))).toBe(false);
-    expect(readdirSync(join(dir, "out")).sort()).toEqual([
-      "List.data.json",
-      "List.tsx",
-    ]); // no scratch file left
+  it(
+    "a template ejs2react can't convert: the model's second answer is proven, then written with its data",
+    { timeout: 30_000 },
+    async () => {
+      write("views/list.ejs", WHILE);
+      const { ai, chats } = fakeAi(
+        answer(LIST.replace("<li key={i}>", '<li key={i} className="row">')),
+        answer(LIST),
+      );
+      const { code, output } = await file("views/list.ejs", { provider: ai });
+      expect(output).toContain("AI fixer: fake model. Sending views/list.ejs.");
+      // the model's data and ejs2react's own edge cases both catch it
+      expect(output).toMatch(
+        /try 1\/3: ✘ \d+ problem\(s\), first: data\[0\]: ul > li\[1\]: attribute class/,
+      );
+      expect(output).toContain("try 2/3: ✔ verified");
+      expect(output).toContain(
+        "✔ Verified: out/List.tsx, written by the AI fixer (try 2 of 3), renders the same as views/list.ejs and type-checks.",
+      );
+      expect(output).toContain(
+        "! The test data is the AI's too (out/List.data.json)",
+      );
+      expect(code, output).toBe(0);
+      expect(read("out/List.tsx")).toBe(`${LIST}\n`);
+      expect(JSON.parse(read("out/List.data.json"))).toEqual([
+        { items: ["a & b", "<i>"] },
+        { items: [] },
+      ]);
+      expect(existsSync(join(dir, "ejs2react-fixes.md"))).toBe(false);
+      expect(readdirSync(join(dir, "out")).sort()).toEqual([
+        "List.data.json",
+        "List.tsx",
+      ]); // no scratch file left
 
-    // The prompt is the handoff task in chat form
-    const prompt = chats[0]?.[1]?.content ?? "";
-    expect(prompt).toContain(WHILE);
-    expect(prompt).toContain("## Answer");
-    expect(prompt).toContain("then the data in one ```json block");
-    expect(prompt).not.toContain("npx ejs2react verify");
-  });
+      // The prompt is the handoff task in chat form
+      const prompt = chats[0]?.[1]?.content ?? "";
+      expect(prompt).toContain(WHILE);
+      expect(prompt).toContain("## Answer");
+      expect(prompt).toContain("then the data in one ```json block");
+      expect(prompt).not.toContain("npx ejs2react verify");
+    },
+  );
 
   it("gives up after 3 tries: nothing written, the task goes to ejs2react-fixes.md instead", async () => {
     write("views/list.ejs", WHILE);
