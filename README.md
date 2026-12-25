@@ -4,6 +4,8 @@
 
 > Migrate Express + EJS apps to React, and **prove** the converted pages render the same.
 
+**Try it in your browser:** [ejs2react.vercel.app](https://ejs2react.vercel.app). Paste an EJS template, get a React component and the proof.
+
 **Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Level 2 (`convert`, a whole app → React + Express API) works on the Express example apps, checked page by page in a real browser. Not published to npm yet. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## The idea
@@ -120,7 +122,7 @@ node packages/cli/dist/cli.js convert path/to/express-app --language javascript 
 
 ### Playground
 
-`npm run dev -w @ejs2react/playground` opens a page where you paste EJS and see the TSX, the proof and both HTML outputs side by side. Everything (parser, generator, EJS, TypeScript, React) runs in the browser.
+Live at **[ejs2react.vercel.app](https://ejs2react.vercel.app)** (deployed from `main` on every push). To run it locally, `npm run dev -w @ejs2react/playground` opens a page where you paste EJS and see the TSX, the proof and both HTML outputs side by side. Everything (parser, generator, EJS, TypeScript, React) runs in the browser.
 
 ![The playground: an EJS form on the left, verified on the right](docs/playground.png)
 
