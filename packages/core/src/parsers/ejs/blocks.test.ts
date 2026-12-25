@@ -92,6 +92,56 @@ describe("buildBlocks: loops", () => {
     ).toEqual([{ loop: "rows", item: UNNAMED_ITEM, index: "i", body: [1] }]);
   });
 
+  it("for…of over xs.entries(): a loop over xs with an index", () => {
+    expect(
+      shape("<% for (const [i, r] of post.reviews.entries()) { %>x<% } %>"),
+    ).toEqual([{ loop: "post.reviews", item: "r", index: "i", body: [1] }]);
+    // no index name: just the item
+    expect(shape("<% for (const [, r] of rs.entries()) { %>x<% } %>")).toEqual([
+      { loop: "rs", item: "r", body: [1] },
+    ]);
+  });
+
+  it("switch: an if / else if chain (cases with break, default last)", () => {
+    expect(
+      shape(
+        "<% switch (o.status) { case 'a': %>A<% break; case 'b': case 'c': %>B<% break; default: %>Z<% } %>",
+      ),
+    ).toEqual([
+      {
+        if: "o.status === 'a'",
+        then: [1],
+        else: [
+          { if: "o.status === 'b' || o.status === 'c'", then: [3], else: [5] },
+        ],
+      },
+    ]);
+    // no default: nothing renders when no case matches
+    expect(
+      shape("<% switch (n) { case 1: %>one<% break; case 2: %>two<% } %>"),
+    ).toEqual([
+      { if: "n === 1", then: [1], else: [{ if: "n === 2", then: [3] }] },
+    ]);
+  });
+
+  it("a switch stays refused when it isn't a plain chain", () => {
+    for (const source of [
+      // falls through from a to b
+      "<% switch (s) { case 'a': %>A<% case 'b': %>B<% break; } %>",
+      // default before the last case
+      "<% switch (s) { default: %>Z<% break; case 'a': %>A<% break; } %>",
+      // a call in the value: it would run once per case
+      "<% switch (next()) { case 'a': %>A<% break; } %>",
+      // a break inside an if: not the case's end
+      "<% switch (s) { case 'a': if (x) { break; } %>A<% break; } %>",
+    ]) {
+      const r = blocks(source);
+      expect(r.ok ? "converted" : r.error.code, source).toBe(
+        "UNSUPPORTED_BLOCK",
+      );
+    }
+  });
+
   it("a range with literal bounds becomes a list of its numbers", () => {
     expect(shape("<% for (let i = 1; i <= 5; i++) { %>x<% } %>")).toEqual([
       { loop: "[1, 2, 3, 4, 5]", item: "i", body: [1] },

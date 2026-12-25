@@ -21,8 +21,8 @@ export default function Index(props: IndexProps) {
         <div id="users">
           {users.map((user, index) => (
             <li key={index}>
-              <a href={`/user/${index}`}>{user.name}</a>{" "}
-              <a href={`/user/${index}/edit`}>edit</a>
+              <a href={`/user/${index ?? ""}`}>{user.name}</a>{" "}
+              <a href={`/user/${index ?? ""}/edit`}>edit</a>
             </li>
           ))}
         </div>

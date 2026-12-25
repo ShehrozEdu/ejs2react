@@ -1,0 +1,42 @@
+<%- include('partials/head') %>
+<h1>Contact us</h1>
+<% const hasErrors = Object.keys(errors).length > 0; %>
+<% if (hasErrors) { %>
+  <div class="error-summary" role="alert">
+    <p>Please fix <%= Object.keys(errors).length %> problem<%= Object.keys(errors).length === 1 ? '' : 's' %>:</p>
+    <ul>
+      <% Object.entries(errors).forEach(function ([field, msg]) { %>
+        <li><a href="#<%= field %>"><%= msg %></a></li>
+      <% }) %>
+    </ul>
+  </div>
+<% } %>
+
+<form method="post" action="/contact" novalidate>
+  <div class="field<%= errors.name ? ' has-error' : '' %>">
+    <label for="name">Name</label>
+    <input id="name" name="name" value="<%= values.name %>" required>
+    <% if (errors.name) { %><p class="error"><%= errors.name %></p><% } %>
+  </div>
+  <div class="field<%= errors.email ? ' has-error' : '' %>">
+    <label for="email">Email</label>
+    <input id="email" type="email" name="email" value="<%= values.email %>">
+    <% if (errors.email) { %><p class="error"><%= errors.email %></p><% } %>
+  </div>
+  <div class="field">
+    <label for="topic">Topic</label>
+    <select id="topic" name="topic">
+      <% [['order', 'An order'], ['product', 'A product'], ['other', 'Something else']].forEach(function ([value, label]) { %>
+        <option value="<%= value %>"<%= values.topic === value ? ' selected' : '' %>><%= label %></option>
+      <% }) %>
+    </select>
+  </div>
+  <div class="field<%= errors.message ? ' has-error' : '' %>">
+    <label for="message">Message</label>
+    <textarea id="message" name="message" rows="5"><%= values.message %></textarea>
+    <% if (errors.message) { %><p class="error"><%= errors.message %></p><% } %>
+  </div>
+  <label><input type="checkbox" name="subscribe" <%= values.subscribe ? 'checked' : '' %>> Send me the newsletter</label>
+  <button>Send</button>
+</form>
+<%- include('partials/foot') %>

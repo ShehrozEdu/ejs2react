@@ -1,0 +1,32 @@
+<%- include('partials/head') %>
+<h1>Your cart</h1>
+<% if (lines.length === 0) { %>
+  <p class="empty">Your cart is empty. <a href="/products">Start shopping</a></p>
+<% } else { %>
+  <% const subtotal = lines.reduce(function (sum, l) { return sum + l.unit * l.qty; }, 0); %>
+  <% const shipping = subtotal >= 5000 ? 0 : 499; %>
+  <table class="cart">
+    <thead>
+      <tr><th>Product</th><th>Qty</th><th>Price</th><th>Total</th></tr>
+    </thead>
+    <tbody>
+      <% lines.forEach(function (l) { %>
+        <tr>
+          <td><a href="/products/<%= l.product.slug %>"><%= l.product.name %></a></td>
+          <td><%= l.qty %></td>
+          <td><%= formatPrice(l.unit) %></td>
+          <td><%= formatPrice(l.unit * l.qty) %></td>
+        </tr>
+      <% }) %>
+    </tbody>
+    <tfoot>
+      <tr><td colspan="3">Subtotal</td><td><%= formatPrice(subtotal) %></td></tr>
+      <tr><td colspan="3">Shipping</td><td><%= shipping === 0 ? 'Free' : formatPrice(shipping) %></td></tr>
+      <tr class="grand"><td colspan="3">Total</td><td><%= formatPrice(subtotal + shipping) %></td></tr>
+    </tfoot>
+  </table>
+  <% if (shipping > 0) { %>
+    <p class="hint">Add <%= formatPrice(5000 - subtotal) %> more for free shipping.</p>
+  <% } %>
+<% } %>
+<%- include('partials/foot') %>

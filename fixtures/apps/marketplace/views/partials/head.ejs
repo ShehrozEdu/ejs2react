@@ -1,0 +1,29 @@
+<%# The top of every page: <head>, the nav with the cart count, and the flash message %>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %> · <%= siteName %></title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body class="<%= currentUser ? 'signed-in' : 'guest' %>">
+  <header class="site-header">
+    <a class="brand" href="/"><%= siteName %></a>
+    <nav>
+      <a href="/products">Shop</a>
+      <a href="/categories">Categories</a>
+      <a href="/contact">Contact</a>
+      <a href="/cart" class="cart-link">Cart<% if (cartCount > 0) { %> <span class="badge"><%= cartCount %></span><% } %></a>
+      <% if (currentUser) { -%>
+        <a href="/account">Hi, <%= currentUser.name.split(' ')[0] %></a>
+        <form method="post" action="/account/logout" class="inline"><button>Log out</button></form>
+      <% } else { -%>
+        <a href="/account/login">Log in</a>
+      <% } -%>
+    </nav>
+  </header>
+  <% if (flash) { %>
+    <div class="flash flash-<%= flash.type %>" role="status"><%= flash.text %></div>
+  <% } %>
+  <main>

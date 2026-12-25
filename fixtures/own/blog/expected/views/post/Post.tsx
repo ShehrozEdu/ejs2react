@@ -21,7 +21,7 @@ export default function Post(props: PostProps) {
         <ul className="tags">
           {post.tags.map((tag, index) => (
             <li key={index}>
-              <a href={`/tags/${tag}`}>#{tag}</a>
+              <a href={`/tags/${tag ?? ""}`}>#{tag}</a>
             </li>
           ))}
         </ul>
@@ -33,7 +33,7 @@ export default function Post(props: PostProps) {
           <div
             key={i}
             className={`comment ${i % 2 === 0 ? "even" : "odd"}`}
-            id={`c${c.id}`}
+            id={`c${c.id ?? ""}`}
           >
             <strong>{c.author}</strong>
             <p>{c.text}</p>

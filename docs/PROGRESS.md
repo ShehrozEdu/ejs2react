@@ -98,6 +98,19 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-25: Phase 5: the marketplace converts completely
+
+- **Done:** the marketplace is a fixture (`fixtures/apps/marketplace`), tested page by page (proof + strict type check) and as a whole app. Every gap it showed is fixed with a test, except one (below). ADR-047 (inference rules), ADR-048 (`switch`).
+- **Results in Chrome:** marketplace 20/20 URLs the same, the five pack apps still 75/75.
+- **Logged-in flows** (`--check` can't log in, so a script did the same clicks in both apps): cart, flash, form errors, wrong password, login, the `switch` page and logout behave the same. One difference: "Hi, Ada Log out" lost its space, because the shop's CSS makes that `<form>` inline.
+- **Lessons:**
+  - A shared list keeps the generator and the proof consistent, and also consistently wrong: both called `<select>` a block, so the proof said "same" while a visible space was missing. The pixel comparison, which shares nothing with them, caught it.
+  - A page that redirects to the login compares the login page. "20/20" didn't cover the pages behind it.
+- **TS concepts:** discriminated-union narrowing on acorn nodes, `ReadonlySet`, optional members on one union kind (`index?`), definite `!` in generated code and why TS2869 rejects a dead `??`.
+- **Tests:** 406, `npm run check` green.
+- **Open question:** CSS-inline block elements: read the CSS, or keep more spaces?
+- **Next task:** npm (0.7).
+
 ### 2026-12-25: the test pack: 5 template sets + a marketplace app
 
 - **Tested:** the developer's `ejs_test_projects` pack (5 small sites, 15 pages + 5 partials each, templates only) and a 6th project we wrote: a marketplace Express app (routers, sessions, helpers, `res.locals`, nested partials, pagination, forms, a deliberate `switch`). The 5 sets got a small test `app.js` each for Level 2.

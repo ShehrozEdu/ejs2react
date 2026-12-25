@@ -1,0 +1,13 @@
+<% if (totalPages > 1) { %>
+<nav class="pagination" aria-label="Pages">
+  <% if (page > 1) { %><a href="?<%= query %>&page=<%= page - 1 %>" rel="prev">&laquo; Prev</a><% } %>
+  <% for (let p = 1; p <= totalPages; p++) { %>
+    <% if (p === page) { %>
+      <span aria-current="page"><%= p %></span>
+    <% } else { %>
+      <a href="?<%= query %>&page=<%= p %>"><%= p %></a>
+    <% } %>
+  <% } %>
+  <% if (page < totalPages) { %><a href="?<%= query %>&page=<%= page + 1 %>" rel="next">Next &raquo;</a><% } %>
+</nav>
+<% } %>

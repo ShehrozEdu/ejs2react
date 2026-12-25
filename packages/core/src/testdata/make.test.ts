@@ -8,6 +8,17 @@ const item = {
   orString: true,
 } as const;
 
+describe("makeDatasets: nullable", () => {
+  it("a field compared with null is null in the empty data", () => {
+    const shape: Shape = {
+      sale: { type: { kind: "number" }, optional: false, nullable: true },
+    };
+    const [full, empty] = makeDatasets(shape);
+    expect(full?.data.sale).toBe(42);
+    expect(empty?.data.sale).toBeNull();
+  });
+});
+
 describe("makeDatasets: string | object", () => {
   it("a list's full data has a string among the objects, so both branches are proven", () => {
     const shape: Shape = {

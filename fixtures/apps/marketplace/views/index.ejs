@@ -1,0 +1,19 @@
+<%- include('partials/head') %>
+<section class="hero">
+  <h1>Welcome<%= currentUser ? ', ' + currentUser.name : '' %>!</h1>
+  <% if (announcement) { %><p class="announcement"><%= announcement %></p><% } %>
+</section>
+
+<h2>On sale now</h2>
+<%- include('partials/product-grid', { products: featured, emptyText: 'No sales right now. Check back soon!' }) %>
+
+<h2>Browse</h2>
+<ul class="category-list">
+  <% categories.forEach(function (c) { %>
+    <li>
+      <a href="/products?category=<%= c.slug %>"><%= c.name %></a>
+      <small>(<%= counts[c.slug] || 0 %> <%= (counts[c.slug] || 0) === 1 ? 'item' : 'items' %>)</small>
+    </li>
+  <% }) %>
+</ul>
+<%- include('partials/foot') %>

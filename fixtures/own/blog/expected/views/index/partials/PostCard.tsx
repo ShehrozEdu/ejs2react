@@ -14,7 +14,7 @@ export default function PostCard(props: PostCardProps) {
   return (
     <article className="post-card">
       <h2>
-        <a href={`/posts/${post.slug}`}>{post.title}</a>
+        <a href={`/posts/${post.slug ?? ""}`}>{post.title}</a>
       </h2>
       <p className="meta">
         {post.author} &middot; {post.date}

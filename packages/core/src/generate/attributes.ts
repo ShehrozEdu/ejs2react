@@ -1,7 +1,7 @@
 // HTML attributes → JSX props.
 //   class → className, for → htmlFor, style="a: b" → style={{ a: "b" }}, …
 
-import { parseExpressionAt } from "acorn";
+import { parseExpressionAt, type Expression } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
@@ -212,16 +212,61 @@ function printValue(parts: readonly AttrPart[]): string {
   return `{${templateLiteral(parts)}}`;
 }
 
-/** Parts → a JS template literal: [text "btn ", expr size] → `btn ${size}` */
+/**
+ * Parts → a JS template literal: [text "btn ", expr size] → `btn ${size ?? ""}`.
+ * EJS prints "" for undefined and null; a template literal would print
+ * "undefined", hence `?? ""`.
+ */
 export function templateLiteral(parts: readonly AttrPart[]): string {
   const body = parts
     .map((p) =>
       p.kind === "text"
         ? escapeTemplate(decodeHTMLAttribute(p.value))
-        : `\${${p.code}}`,
+        : `\${${orEmpty(p.code)}}`,
     )
     .join("");
   return `\`${body}\``;
+}
+
+/**
+ * `x ?? ""`, with parentheses unless x is a path or a simple call. Left as
+ * `x` when its syntax can't be nullish (`a ? 'b' : ''`, `n + 1`, `'x'`):
+ * TypeScript rejects a `??` it can see is dead (TS2869).
+ */
+function orEmpty(code: string): string {
+  const c = code.trim();
+  let node: Expression;
+  try {
+    node = parseExpressionAt(c, 0, { ecmaVersion: "latest" });
+  } catch {
+    return `(${c}) ?? ""`;
+  }
+  if (neverNullish(node)) return c;
+  return /^[\w$.]+(\([^()]*\))?$/.test(c) ? `${c} ?? ""` : `(${c}) ?? ""`;
+}
+
+/** TypeScript's syntactic "never nullish" (the cases TS2869 flags). */
+function neverNullish(e: Expression): boolean {
+  switch (e.type) {
+    case "Literal":
+      return e.value !== null;
+    case "TemplateLiteral":
+    case "ArrayExpression":
+    case "ObjectExpression":
+    case "ArrowFunctionExpression":
+    case "FunctionExpression":
+    case "ClassExpression":
+    case "UnaryExpression":
+    case "UpdateExpression":
+    case "BinaryExpression":
+      return true;
+    case "ConditionalExpression":
+      return neverNullish(e.consequent) && neverNullish(e.alternate);
+    case "ParenthesizedExpression":
+      return neverNullish(e.expression);
+    default:
+      return false;
+  }
 }
 
 export function escapeTemplate(s: string): string {

@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 
 export type HeaderProps = {
-  current: unknown;
+  current: string;
   menu: {
     href: string;
     label: string | number;

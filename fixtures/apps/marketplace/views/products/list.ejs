@@ -1,0 +1,27 @@
+<%- include('../partials/head') %>
+<h1>
+  <%= category ? categories.find(function (c) { return c.slug === category; }).name : 'All products' %>
+  <small>(<%= total %>)</small>
+</h1>
+
+<form method="get" action="/products" class="filters">
+  <label>Category
+    <select name="category">
+      <option value="">All</option>
+      <% categories.forEach(function (c) { %>
+        <option value="<%= c.slug %>"<%= c.slug === category ? ' selected' : '' %>><%= c.name %></option>
+      <% }) %>
+    </select>
+  </label>
+  <label>Sort
+    <select name="sort">
+      <option value="newest"<% if (sort === 'newest') { %> selected<% } %>>Newest</option>
+      <option value="price"<% if (sort === 'price') { %> selected<% } %>>Lowest price</option>
+    </select>
+  </label>
+  <button>Apply</button>
+</form>
+
+<%- include('../partials/product-grid', { products: items, emptyText: 'No products match these filters.' }) %>
+<%- include('../partials/pagination', { page: page, totalPages: totalPages, query: 'category=' + encodeURIComponent(category) + '&sort=' + sort }) %>
+<%- include('../partials/foot') %>

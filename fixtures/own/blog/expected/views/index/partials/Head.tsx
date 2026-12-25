@@ -9,7 +9,7 @@ export default function Head(props: HeadProps) {
   return (
     <head>
       <meta charSet="utf-8" />
-      <title>{`${title} | ${siteName}`}</title>
+      <title>{`${title ?? ""} | ${siteName ?? ""}`}</title>
       <link rel="stylesheet" href="/css/site.css" />
     </head>
   );

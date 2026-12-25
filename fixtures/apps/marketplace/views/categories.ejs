@@ -1,0 +1,18 @@
+<%- include('partials/head') %>
+<h1>Categories</h1>
+<% categories.forEach(function (c, index) { %>
+  <% const inCategory = products.filter(function (p) { return p.category === c.slug; }); %>
+  <section class="category <%= index % 2 === 0 ? 'even' : 'odd' %>">
+    <h2><a href="/products?category=<%= c.slug %>"><%= c.name %></a></h2>
+    <p>
+      <%= inCategory.length %> product<%= inCategory.length === 1 ? '' : 's' %>,
+      from <%= inCategory.length ? formatPrice(Math.min.apply(null, inCategory.map(function (p) { return p.salePrice ?? p.price; }))) : '—' %>
+    </p>
+    <ol>
+      <% inCategory.slice(0, 3).forEach(function (p) { %>
+        <li><a href="/products/<%= p.slug %>"><%= p.name %></a><% if (p.stock === 0) { %> <em>(sold out)</em><% } %></li>
+      <% }) %>
+    </ol>
+  </section>
+<% }) %>
+<%- include('partials/foot') %>

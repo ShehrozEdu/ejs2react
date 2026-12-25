@@ -18,10 +18,14 @@ export type Inferred =
   | { kind: "date" }
   | { kind: "function" }
   | { kind: "array"; of: Inferred }
-  // orString: the value may also be a plain string (core's Inferred type)
-  | { kind: "object"; fields: Shape; orString?: boolean };
+  // A copy of core's Inferred type. orString: may also be a plain string;
+  // index: the values of any key (a lookup table, counts[c.slug])
+  | { kind: "object"; fields: Shape; orString?: boolean; index?: Inferred };
 
-export type Shape = Record<string, { type: Inferred; optional: boolean }>;
+export type Shape = Record<
+  string,
+  { type: Inferred; optional: boolean; nullable?: boolean }
+>;
 
 export type ViewEntry = {
   // Each page has its own props type; this table holds all of them, and the

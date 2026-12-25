@@ -18,9 +18,19 @@ export type Inferred =
    * `'Name'` or `{ name, url }` that the template tells apart with
    * `typeof item === 'string'`. Printed as `string | { … }`.
    */
-  | { kind: "object"; fields: Shape; orString?: boolean };
+  | {
+      kind: "object";
+      fields: Shape;
+      orString?: boolean;
+      /**
+       * Read with a computed key (`counts[c.slug]`): the values of any key.
+       * Printed as `Record<string, T>` (with the known fields, if any).
+       */
+      index?: Inferred;
+    };
 
-export type Field = { type: Inferred; optional: boolean };
+/** `nullable`: compared with null (`x !== null`), so `T | null`. */
+export type Field = { type: Inferred; optional: boolean; nullable?: boolean };
 
 /** The fields of an object type, also used for the component's props. */
 export type Shape = Record<string, Field>;
@@ -36,10 +46,17 @@ export function mergeInferred(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
   if (a.kind === "object" && b.kind === "object") {
-    const fields = mergeShapes(a.fields, b.fields);
-    return a.orString || b.orString
-      ? { kind: "object", fields, orString: true }
-      : { kind: "object", fields };
+    const out: Inferred = {
+      kind: "object",
+      fields: mergeShapes(a.fields, b.fields),
+    };
+    if (a.orString || b.orString) out.orString = true;
+    const index =
+      a.index && b.index
+        ? mergeInferred(a.index, b.index)
+        : (a.index ?? b.index);
+    if (index) out.index = index;
+    return out;
   }
   // ['a', { name }]: a string or an object
   if (a.kind === "object" && isText(b)) return { ...a, orString: true };
@@ -71,14 +88,23 @@ export function mergeShapes(a: Shape, b: Shape): Shape {
     const x = a[key];
     const y = b[key];
     if (x && y)
-      out[key] = {
-        type: mergeInferred(x.type, y.type),
-        optional: x.optional || y.optional,
-      };
-    else if (x) out[key] = { type: x.type, optional: true };
-    else if (y) out[key] = { type: y.type, optional: true };
+      out[key] = withNullable(
+        {
+          type: mergeInferred(x.type, y.type),
+          optional: x.optional || y.optional,
+        },
+        x,
+        y,
+      );
+    else if (x) out[key] = { ...x, optional: true };
+    else if (y) out[key] = { ...y, optional: true };
   }
   return out;
+}
+
+/** A merged field is nullable if either side was. */
+function withNullable(f: Field, x: Field, y: Field): Field {
+  return x.nullable || y.nullable ? { ...f, nullable: true } : f;
 }
 
 /**
@@ -91,10 +117,14 @@ export function combineShapes(a: Shape, b: Shape): Shape {
   for (const [key, y] of Object.entries(b)) {
     const x = out[key];
     out[key] = x
-      ? {
-          type: mergeInferred(x.type, y.type),
-          optional: x.optional && y.optional,
-        }
+      ? withNullable(
+          {
+            type: mergeInferred(x.type, y.type),
+            optional: x.optional && y.optional,
+          },
+          x,
+          y,
+        )
       : y;
   }
   return out;
@@ -125,10 +155,15 @@ export function printType(t: Inferred, indent = ""): string {
         ? `${inner}[]`
         : `(${inner})[]`;
     }
-    case "object":
-      return t.orString
-        ? `string | ${printShape(t.fields, indent)}`
-        : printShape(t.fields, indent);
+    case "object": {
+      let shape = printShape(t.fields, indent);
+      if (t.index) {
+        const record = `Record<string, ${printType(t.index, indent)}>`;
+        shape =
+          Object.keys(t.fields).length === 0 ? record : `${shape} & ${record}`;
+      }
+      return t.orString ? `string | ${shape}` : shape;
+    }
     default: {
       const never: never = t;
       return never;
@@ -145,7 +180,12 @@ export function printShape(shape: Shape, indent = ""): string {
   const lines = keys.map((key) => {
     const f = shape[key] ?? { type: UNKNOWN, optional: false };
     const name = IDENTIFIER.test(key) ? key : JSON.stringify(key);
-    return `${inner}${name}${f.optional ? "?" : ""}: ${printType(f.type, inner)};`;
+    const type = printType(f.type, inner);
+    // `(() => any) | null`: a function type needs parentheses before `| null`
+    const nullable = f.nullable
+      ? `${type.includes("=>") ? `(${type})` : type} | null`
+      : type;
+    return `${inner}${name}${f.optional ? "?" : ""}: ${nullable};`;
   });
   return `{\n${lines.join("\n")}\n${indent}}`;
 }

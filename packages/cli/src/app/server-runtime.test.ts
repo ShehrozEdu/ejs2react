@@ -68,6 +68,29 @@ function project(options: { build?: boolean } = {}): {
           props: props({
             title: { type: { kind: "printable" }, optional: false },
             site: { type: { kind: "string" }, optional: false },
+            // counts[c.slug]: a lookup table, read by any key
+            counts: {
+              type: {
+                kind: "object",
+                fields: {},
+                index: { kind: "printable" },
+              },
+              optional: false,
+            },
+            // a list of "text" or { name }
+            links: {
+              type: {
+                kind: "array",
+                of: {
+                  kind: "object",
+                  orString: true,
+                  fields: {
+                    name: { type: { kind: "printable" }, optional: false },
+                  },
+                },
+              },
+              optional: false,
+            },
             users: {
               type: {
                 kind: "array",
@@ -127,6 +150,8 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
   app.get("/users", (_req, res) => {
     res.render("users", {
       title: "Users",
+      counts: { books: 2, games: 1 },
+      links: ["plain", { name: "Docs", secret: "x" }],
       users: [
         { name: "Ann", hash: "x1", joined: new Date(Date.UTC(2024, 0, 2)) },
       ],
@@ -178,6 +203,8 @@ describe("ejs2react server runtime", () => {
       data: {
         title: "Users",
         site: "Example", // app.locals, like Express merges it
+        counts: { books: 2, games: 1 }, // every key: the page reads any of them
+        links: ["plain", { name: "Docs" }], // strings kept, objects picked
         users: [{ name: "Ann", joined: "2024-01-02T00:00:00.000Z" }], // no hash
       },
     });
@@ -234,6 +261,8 @@ describe("ejs2react server runtime", () => {
       data: {
         title: "Users",
         site: "Example",
+        counts: { books: 2, games: 1 },
+        links: ["plain", { name: "Docs" }],
         users: [{ name: "Ann", joined: "2024-01-02T00:00:00.000Z" }],
       },
     });

@@ -1,0 +1,26 @@
+<article class="card<%= product.stock === 0 ? ' sold-out' : '' %>">
+  <h3><a href="/products/<%= product.slug %>"><%= product.name %></a></h3>
+  <%- include('stars', { rating: product.rating }) %>
+  <p class="price">
+    <% if (product.salePrice !== null) { %>
+      <del><%= formatPrice(product.price) %></del>
+      <strong><%= formatPrice(product.salePrice) %></strong>
+      <span class="save">-<%= Math.round((1 - product.salePrice / product.price) * 100) %>%</span>
+    <% } else { %>
+      <strong><%= formatPrice(product.price) %></strong>
+    <% } %>
+  </p>
+  <% if (product.tags.length) { %>
+    <ul class="tags">
+      <% product.tags.forEach(function (tag) { %><li><%= tag %></li><% }) %>
+    </ul>
+  <% } %>
+  <% if (showButton !== false && product.stock > 0) { %>
+    <form method="post" action="/cart">
+      <input type="hidden" name="productId" value="<%= product.id %>">
+      <button>Add to cart</button>
+    </form>
+  <% } else if (product.stock === 0) { %>
+    <p class="muted">Sold out</p>
+  <% } %>
+</article>

@@ -1,0 +1,11 @@
+<%- include('../partials/head') %>
+<h1>Log in</h1>
+<% if (error) { %><p class="error" role="alert"><%= error %></p><% } %>
+<form method="post" action="/account/login">
+  <input type="hidden" name="next" value="<%= next %>">
+  <label>Email <input type="email" name="email" value="<%= email %>" autocomplete="username"></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password"></label>
+  <button>Log in</button>
+</form>
+<p class="muted">Demo login: ada@example.com / secret</p>
+<%- include('../partials/foot') %>

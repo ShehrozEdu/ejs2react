@@ -1,0 +1,21 @@
+<%- include('../partials/head') %>
+<%# A switch around HTML: JSX has no switch, so ejs2react turns it into an if / else if chain %>
+<h1>All orders</h1>
+<ul class="orders">
+  <% orders.forEach(function (o) { %>
+    <li>
+      <%= o.id %>:
+      <% switch (o.status) {
+        case 'shipped': %>
+          <span class="ok">On its way</span>
+      <%   break;
+        case 'processing': %>
+          <span class="wait">Being packed</span>
+      <%   break;
+        default: %>
+          <span class="bad"><%= o.status %></span>
+      <% } %>
+    </li>
+  <% }) %>
+</ul>
+<%- include('../partials/foot') %>

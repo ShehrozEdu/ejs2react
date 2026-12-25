@@ -47,7 +47,7 @@ export default function Dashboard(props: DashboardProps) {
                 key={index}
                 className="bar"
                 style={styleToObject(
-                  `width: ${item.percent}%; background: #4a90d9`,
+                  `width: ${item.percent ?? ""}%; background: #4a90d9`,
                 )}
               >
                 <span>

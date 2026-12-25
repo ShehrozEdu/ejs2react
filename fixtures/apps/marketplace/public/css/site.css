@@ -1,0 +1,33 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #222; background: #fafafa; }
+.site-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; background: #1f2937; }
+.site-header a, .site-header button { color: #fff; margin-left: 16px; text-decoration: none; background: none; border: 0; font: inherit; cursor: pointer; }
+.brand { font-weight: 700; font-size: 1.2rem; margin-left: 0 !important; }
+.badge { background: #f59e0b; color: #000; border-radius: 999px; padding: 0 8px; font-size: 0.8rem; }
+.inline { display: inline; }
+main { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+.flash { max-width: 960px; margin: 16px auto 0; padding: 10px 16px; border-radius: 6px; }
+.flash-success { background: #dcfce7; }
+.flash-warning { background: #fef3c7; }
+.hero { padding: 24px; background: #e0e7ff; border-radius: 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; }
+.card.sold-out { opacity: 0.6; }
+.price del { color: #888; margin-right: 6px; }
+.save { color: #dc2626; margin-left: 6px; }
+.tags { display: flex; gap: 6px; list-style: none; padding: 0; }
+.tags li { background: #f3f4f6; border-radius: 4px; padding: 0 6px; font-size: 0.8rem; }
+.stars { color: #f59e0b; }
+.muted, .empty { color: #6b7280; }
+.detail { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; }
+.low-stock { color: #d97706; } .no-stock { color: #dc2626; } .in-stock { color: #16a34a; }
+table { width: 100%; border-collapse: collapse; background: #fff; }
+th, td { padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: left; }
+.grand td { font-weight: 700; }
+.field { margin-bottom: 12px; } .field label { display: block; }
+.has-error input, .has-error textarea { border-color: #dc2626; }
+.error { color: #dc2626; }
+.error-summary { border: 2px solid #dc2626; padding: 8px 16px; border-radius: 6px; }
+.pagination { display: flex; gap: 8px; margin: 16px 0; }
+.site-footer { text-align: center; color: #6b7280; padding: 24px; }
+@media (max-width: 640px) { .detail { grid-template-columns: 1fr; } }

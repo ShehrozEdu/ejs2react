@@ -1,0 +1,24 @@
+<%- include('../partials/head') %>
+<% const labels = { shipped: 'Shipped', processing: 'Being packed', cancelled: 'Cancelled' }; %>
+<h1>Your account</h1>
+<p>Signed in as <strong><%= currentUser.name %></strong><% if (currentUser.role === 'admin') { %> · <a href="/account/orders">All orders (admin)</a><% } %></p>
+
+<h2>Your orders</h2>
+<% if (!orders.length) { %>
+  <p class="empty">No orders yet.</p>
+<% } else { %>
+  <table>
+    <tr><th>Order</th><th>Placed</th><th>Items</th><th>Total</th><th>Status</th></tr>
+    <% orders.forEach(function (o) { %>
+      <tr class="status-<%= o.status %>">
+        <td><%= o.id %></td>
+        <td><%= formatDate(o.placed) %></td>
+        <td><%= o.items %></td>
+        <td><%= formatPrice(o.total) %></td>
+        <td><%= labels[o.status] || o.status %></td>
+      </tr>
+    <% }) %>
+  </table>
+  <p>Total spent (not counting cancelled): <%= formatPrice(orders.filter(function (o) { return o.status !== 'cancelled'; }).reduce(function (s, o) { return s + o.total; }, 0)) %></p>
+<% } %>
+<%- include('../partials/foot') %>
