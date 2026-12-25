@@ -26,7 +26,9 @@ type Hint =
   | "array"
   | "object"
   | "date"
-  | "lengthy";
+  | "lengthy"
+  /** `typeof x === "string"`: x may be a string (and an object, if it has fields). */
+  | "orString";
 
 /** Mutable evidence about one data path. */
 class Facts {
@@ -549,6 +551,10 @@ export class PropsInference {
         if (["===", "!==", "==", "!="].includes(n.operator)) {
           compareWith(left, n.right);
           compareWith(right, n.left);
+          // typeof x === "string", either way round
+          const checked =
+            typeofString(n.left, n.right) ?? typeofString(n.right, n.left);
+          if (checked) this.use(checked, scope)?.hints.add("orString");
         }
         return undefined;
       }
@@ -680,6 +686,7 @@ function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
       return;
     case "object":
       f.hints.add("object");
+      if (t.orString) f.hints.add("orString");
       for (const [key, field] of Object.entries(t.fields)) {
         applyInferred(f.field(key), field.type, field.optional);
       }
@@ -687,6 +694,16 @@ function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
     default:
       assertNever(t);
   }
+}
+
+/** `typeof x` compared with `"string"`: returns x. */
+function typeofString(side: AnyNode, other: AnyNode): AnyNode | undefined {
+  return side.type === "UnaryExpression" &&
+    side.operator === "typeof" &&
+    other.type === "Literal" &&
+    other.value === "string"
+    ? side.argument
+    : undefined;
 }
 
 /** `x === "a"` → x is a string. */
@@ -702,7 +719,9 @@ function resolve(f: Facts): Inferred {
   const h = f.hints;
   if (h.has("function")) return { kind: "function" };
   if (f.fields.size > 0)
-    return { kind: "object", fields: resolveFields(f.fields) };
+    return h.has("orString")
+      ? { kind: "object", fields: resolveFields(f.fields), orString: true }
+      : { kind: "object", fields: resolveFields(f.fields) };
   if (
     h.has("lengthy") &&
     !h.has("array") &&

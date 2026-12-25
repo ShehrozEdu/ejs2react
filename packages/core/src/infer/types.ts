@@ -13,7 +13,12 @@ export type Inferred =
   /** Called like a helper: `formatDate(d)`. */
   | { kind: "function" }
   | { kind: "array"; of: Inferred }
-  | { kind: "object"; fields: Shape };
+  /**
+   * `orString`: the value may also be a plain string, e.g. a list of
+   * `'Name'` or `{ name, url }` that the template tells apart with
+   * `typeof item === 'string'`. Printed as `string | { … }`.
+   */
+  | { kind: "object"; fields: Shape; orString?: boolean };
 
 export type Field = { type: Inferred; optional: boolean };
 
@@ -31,8 +36,14 @@ export function mergeInferred(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
   if (a.kind === "object" && b.kind === "object") {
-    return { kind: "object", fields: mergeShapes(a.fields, b.fields) };
+    const fields = mergeShapes(a.fields, b.fields);
+    return a.orString || b.orString
+      ? { kind: "object", fields, orString: true }
+      : { kind: "object", fields };
   }
+  // ['a', { name }]: a string or an object
+  if (a.kind === "object" && isText(b)) return { ...a, orString: true };
+  if (b.kind === "object" && isText(a)) return { ...b, orString: true };
   if (a.kind === "array" && b.kind === "array") {
     return { kind: "array", of: mergeInferred(a.of, b.of) };
   }
@@ -44,6 +55,10 @@ export function mergeInferred(a: Inferred, b: Inferred): Inferred {
   if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
+}
+
+function isText(t: Inferred): boolean {
+  return t.kind === "string" || t.kind === "printable";
 }
 
 function isDateText(a: Inferred, b: Inferred): boolean {
@@ -111,7 +126,9 @@ export function printType(t: Inferred, indent = ""): string {
         : `(${inner})[]`;
     }
     case "object":
-      return printShape(t.fields, indent);
+      return t.orString
+        ? `string | ${printShape(t.fields, indent)}`
+        : printShape(t.fields, indent);
     default: {
       const never: never = t;
       return never;

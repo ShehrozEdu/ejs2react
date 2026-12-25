@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseTemplate } from "../parsers/parse";
 import { inferProps } from "./infer";
-import { mergeInferred, mergeShapes, printShape, type Shape } from "./types";
+import {
+  mergeInferred,
+  mergeShapes,
+  printShape,
+  type Inferred,
+  type Shape,
+} from "./types";
 
 function props(source: string): string {
   const r = parseTemplate(source);
@@ -16,6 +22,19 @@ describe("inferProps", () => {
   it("printed values are string | number", () => {
     expect(props("<h1><%= title %></h1>")).toBe(
       lines("title: string | number;"),
+    );
+  });
+
+  it("typeof x === 'string' next to x.field: a string or an object", () => {
+    const list = `<% items.forEach(function (item) { %>
+<% if (typeof item === 'string') { %><%= item %><% } else { %><%= item.name %><% } %>
+<% }) %>`;
+    expect(props(list)).toBe(
+      lines("items: (string | {", "  name: string | number;", "})[];"),
+    );
+    // reversed operands and !== mean the same (and typeof makes it optional)
+    expect(props(`<%= 'string' !== typeof user ? user.name : user %>`)).toBe(
+      lines("user?: string | {", "  name: string | number;", "};"),
     );
   });
 
@@ -156,6 +175,25 @@ describe("mergeInferred", () => {
     expect(printShape(mergeShapes(a, b))).toBe(
       lines("age?: number;", "name?: string;"),
     );
+  });
+
+  it("a string and an object: string | object (data like ['a', { name }])", () => {
+    const obj: Inferred = {
+      kind: "object",
+      fields: { name: { type: { kind: "string" }, optional: false } },
+    };
+    expect(mergeInferred(obj, { kind: "string" })).toEqual({
+      ...obj,
+      orString: true,
+    });
+    expect(mergeInferred({ kind: "printable" }, obj)).toEqual({
+      ...obj,
+      orString: true,
+    });
+    // kept when two objects merge
+    expect(mergeInferred({ ...obj, orString: true }, obj)).toMatchObject({
+      orString: true,
+    });
   });
 
   it("gives up on real conflicts", () => {

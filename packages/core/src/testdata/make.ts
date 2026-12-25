@@ -87,11 +87,17 @@ function makeValue(t: Inferred, mode: Mode, key: string): unknown {
           .join(" ");
     case "array": {
       const count = mode === "empty" ? 0 : mode === "full" ? 2 : 1;
-      return Array.from({ length: count }, (_, i) =>
+      const items = Array.from({ length: count }, (_, i) =>
         makeValue(t.of, mode, `${key}${i + 1}`),
       );
+      // string | object items: the full list has both, so both branches run
+      if (mode === "full" && t.of.kind === "object" && t.of.orString)
+        items.push(TRICKY_STRING);
+      return items;
     }
     case "object":
+      // string | object: "single" takes the string branch
+      if (t.orString && mode === "single") return key;
       return makeShape(t.fields, mode === "empty" ? "single" : mode);
     default:
       return assertNever(t);
