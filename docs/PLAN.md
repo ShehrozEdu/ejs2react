@@ -296,20 +296,23 @@ Each task ends with a passing test (or a green check) and a commit.
 
 ### Phase 5: hardening on real apps (found by the test pack, 2026-12-25)
 
-The ejs_test_projects pack (5 template sets + a marketplace app we wrote) found these. Done items are fixed and tested; the rest are ordered by how many real templates they'd unblock.
+The ejs_test_projects pack (5 template sets + a marketplace app we wrote) found these. All but the last are fixed, each with a test; the inference rules are ADR-047. The marketplace is a fixture now (`fixtures/apps/marketplace`), checked page by page and as a whole app.
 
 - [x] `typeof x === 'string'` lists: `string | {…}` types, and the string branch proven (`orString`)
 - [x] A type error fails `file` (exit 1) and never prints "✔ Verified"
 - [x] `for` over a range of numbers (`i = 1; i <= 5`, `p <= totalPages`)
-- [ ] `for (const [i, x] of xs.entries())`: the generator prints `xs.entries().map(…)`, which doesn't exist; print `xs.map((x, i) => …)`
-- [ ] An attribute with text + `<%= undefined %>`: EJS prints "", the template literal prints "undefined" (`href="/p/<%= p.slug %>"`)
-- [ ] `xs.find(…).name`: EJS assumes it's found; the TSX needs `!` to compile (same throw when it isn't)
-- [ ] A local `const` holding `xs.filter(…)` loses the element type (`inCategory.map(p => p.slug)` doesn't type `slug` on xs)
-- [ ] A value only passed to a helper (`formatPrice(o.total)`) is `unknown`, then fails arithmetic elsewhere
-- [ ] A page that reads `user.name` unguarded gets `user?` because a partial tests `user`: unguarded use in the page should win
-- [ ] A local lookup object indexed by data (`labels[o.status]`) needs `Record<string, string>`
-- [ ] `x !== null` makes x optional (`undefined`), not `T | null`
-- [ ] A value tested _and_ compared with a string (`category ? … : …`, `c.slug === category`) is typed boolean instead of string
-- [ ] Whitespace after an `<%# comment %>` line differs (product detail page)
-- [ ] When the pages that include a partial fail, `convert` lists the partial as a page
-- [ ] `switch` around HTML (refused today, honestly; could become a chain of ternaries)
+- [x] `for (const [i, x] of xs.entries())`: the generator prints `xs.entries().map(…)`, which doesn't exist; print `xs.map((x, i) => …)`
+- [x] An attribute with text + `<%= undefined %>`: EJS prints "", the template literal prints "undefined" (`href="/p/<%= p.slug %>"`)
+- [x] `xs.find(…).name`: EJS assumes it's found; the TSX needs `!` to compile (same throw when it isn't)
+- [x] A local `const` holding `xs.filter(…)` loses the element type (`inCategory.map(p => p.slug)` doesn't type `slug` on xs)
+- [x] A value only passed to a helper (`formatPrice(o.total)`) is `unknown`, then fails arithmetic elsewhere
+- [x] A page that reads `user.name` unguarded gets `user?` because a partial tests `user`: unguarded use in the page should win
+- [x] A local lookup object indexed by data (`labels[o.status]`) needs `Record<string, string>`
+- [x] `x !== null` makes x optional (`undefined`), not `T | null`
+- [x] A value tested _and_ compared with a string (`category ? … : …`, `c.slug === category`) is typed boolean instead of string
+- [x] Whitespace after an included inline partial (`<span>` stars) was dropped (it showed up next to a comment on the product page; the comment was innocent)
+- [x] When the pages that include a partial fail, `convert` lists the partial as a page
+- [x] `switch` around HTML: a plain one becomes an if / else if chain (ADR-048)
+- [x] The space next to a `<select>` was dropped, and the proof missed it (the generator and normalizer shared a wrong "block" list); found by the pixel comparison
+- [ ] A block element made inline by CSS (`form { display: inline }`): the space next to it is dropped (ADR-020, known limits). Needs a decision: read the CSS, or keep more spaces
+- [ ] `--check` can't log in, so pages behind a login only compare the redirect

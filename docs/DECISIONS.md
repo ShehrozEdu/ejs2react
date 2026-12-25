@@ -175,7 +175,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
   - **Form fields** use `defaultValue`/`defaultChecked`; numeric props (`tabIndex`, `colSpan`…) get numbers.
 - **Alternatives:** keep every whitespace node as `{" "}` (faithful but unreadable); `&&` for ifs; a wrapper `<div>` for raw HTML (changes the DOM).
 - **Why:** readable output that still renders the same, with the verifier as the safety net. Every choice that can change output is either verified or flagged.
-- **Known limits:** `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order.
+- **Known limits:** `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order. "Block" means the browser's default: when CSS makes a block element inline (`form { display: inline }`), the space next to it shows in the old page but is dropped here, and the DOM proof can't see it (found 2026-12-25 in the marketplace's logged-in header; `--check`'s pixel comparison catches it on pages it can visit).
 
 ## ADR-021: Splice layout partials into the page
 
@@ -431,3 +431,24 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
     | `while` list, model writes data      | ✔ on try 3 (its own `true` caught, then a printed `"null"`) | ✔ on try 1                                                 |
     | boolean in ejs2react's code          | ✔ on try 1                                                  | ✔ on try 1                                                 |
     | orders table + partial + empty state | ✘ handed to a person                                        | ✔ on try 3 (its first two datasets were missing variables) |
+
+## ADR-047: Phase 5 inference rules, from a real app (the marketplace)
+
+- **Context:** the marketplace fixture (our own Express shop) compiled with 20 type errors after conversion, though the DOM matched. Each came from a pattern real templates use that inference didn't model.
+- **Decision:** a handful of small rules, each with a test, instead of a new type system:
+  - **Guards:** `if (x)`, `x && …`, `x ? … : …` and `x !== null` guard x in the branch they lead to. A value read outside any guard (`user.name`, or passed to `encodeURIComponent`) is **required**, even when a partial tests it. Why: EJS throws on `user.name` when user is undefined, so the template already assumes it's there; `user?` made the page's own unguarded reads fail tsc.
+  - **`x !== null` → `T | null`**, not optional (`x == null` and `x === undefined` still mean optional). The empty test data sets it to `null`, so the null branch is proven.
+  - **Computed keys:** `counts[c.slug]` makes `counts` a `Record<string, T>` (an `index` on the object type). The server runtime sends every key of such a table, because the page may read any of them.
+  - **Shared types:** `a === b`, `a ?? b`, `a || b` share their scalar hints (`c.slug === category` makes category a string).
+  - **Callbacks:** a function body returns its `return`; `map` returns a list of the callback's results; `reduce`'s second parameter is an element and a number start makes `+` add numbers; `Math.min/max(.apply)` make their list numbers.
+  - **Helper arguments** are `string | number` when nothing else says (a weak hint that doesn't turn a date into a string).
+  - **Generator:** `${x ?? ""}` in attribute text (EJS prints "" for undefined), `xs.find(…)!.prop` (EJS assumes it's found), `Record<string, string>` for a scriptlet's lookup object, and an inline partial keeps the space after it.
+- **Alternatives:** run TypeScript's own inference on the template's JS (its control-flow analysis would give guards for free, but the data has no types to start from); emit `any` where unsure (compiles, but the CLAUDE.md rule against `any` applies to generated code too, and it hides real mistakes).
+- **Why:** every rule matches what EJS itself does at runtime, so the types describe the template's real assumptions. The proof still decides correctness; the types only have to be honest enough to compile.
+
+## ADR-048: A plain `switch` around HTML becomes an if / else if chain
+
+- **Context:** JSX has no `switch`. The marketplace's orders page used one, and it was refused (`UNSUPPORTED_BLOCK`).
+- **Decision:** `switch (x) { case a: … break; case b: case c: … break; default: … }` becomes `if (x === a) … else if (x === b || x === c) … else …`, only when it's a plain chain: every case ends with `break` (or is the last), no other `break` inside, `default` last and alone, and `x` has no calls (it's evaluated once per case). Anything else stays refused.
+- **Alternatives:** an IIFE with the switch inside the JSX (valid, but unreadable generated code); a lookup object of JSX (only works when every case is a single expression).
+- **Why:** `===` per case is exactly switch's comparison, the if chain is what a person would write, and the IR already has `if`, so the generator and the proof need no change. Fall-through is rare and easy to get subtly wrong, so it isn't guessed.
