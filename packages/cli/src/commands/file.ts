@@ -235,8 +235,10 @@ export async function runFile(
     for (const w of warnings) io.print(`  ${formatIssue(w)}`);
   }
 
+  let typeErrorCount = 0;
   if (options.typecheck && !javascript) {
     const typeErrors = typecheckFiles(written);
+    typeErrorCount = typeErrors.length;
     io.print("");
     if (typeErrors.length === 0) io.print("✔ Type check passed (tsc, strict).");
     else {
@@ -254,11 +256,17 @@ export async function runFile(
   if (!report) {
     io.print("");
     io.print("– Verification skipped (--no-verify).");
-    return 0;
+    return typeErrorCount > 0 ? 1 : 0;
   }
 
-  printVerification(report, datasets ? "your data" : "generated test data", io);
-  if (report.verified) return 0;
+  printVerification(
+    report,
+    datasets ? "your data" : "generated test data",
+    io,
+    typeErrorCount,
+  );
+  // same DOM: done, unless the code doesn't type-check (exit 1 so scripts see it)
+  if (report.verified) return typeErrorCount > 0 ? 1 : 0;
 
   const [page] = written;
   const sources = collectTemplates(entry, load);
@@ -344,11 +352,15 @@ function handOff(fix: Fix, io: Io): void {
   io.print(`  ${verifyCommand(fix)}`);
 }
 
-/** The per-dataset results, React's warnings, and the verdict. */
+/**
+ * The per-dataset results, React's warnings, and the verdict. Type errors in
+ * the generated code (printed before) turn a same-DOM result into "not done".
+ */
 export function printVerification(
   report: VerifyReport,
   source: string,
   io: Io,
+  typeErrors = 0,
 ): void {
   io.print("");
   io.print(`Verification (${source}):`);
@@ -389,9 +401,11 @@ export function printVerification(
   }
   io.print("");
   io.print(
-    report.verified
-      ? "✔ Verified: the React output matches the original template's output for every dataset that rendered."
-      : "✘ Not verified. See the differences above.",
+    !report.verified
+      ? "✘ Not verified. See the differences above."
+      : typeErrors > 0
+        ? `✘ Not done: the DOM is the same, but the code has ${String(typeErrors)} type error(s) (above).`
+        : "✔ Verified: the React output matches the original template's output for every dataset that rendered.",
   );
 }
 

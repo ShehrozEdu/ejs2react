@@ -145,7 +145,12 @@ export async function runVerify(
     return 1;
   }
   const { report, inferred } = checked.value;
-  printVerification(report, inferred ? "generated test data" : "your data", io);
+  printVerification(
+    report,
+    inferred ? "generated test data" : "your data",
+    io,
+    typeErrors,
+  );
   if (!report.verified || typeErrors > 0) return 1;
   if (!options.app) return 0;
   return addToApp(
