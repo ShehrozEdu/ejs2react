@@ -98,6 +98,19 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-25: release prep, tested like a user would
+
+- **Tested without publishing:**
+  - `npm pack` → installed the tarball in an empty folder → `file` on an EJS and a Handlebars template (verified), `convert --check` on route-separation (7/7 pages the same in Chrome).
+  - The playground: built from a fresh clone with only `npm ci` + the playground build (what Vercel runs; core needs no build, Vite reads its source), served and opened in Chrome.
+- **Fixed:**
+  - The npm package had no README or LICENSE (npm only takes them from the package folder): a `prepack` script copies them from the root.
+  - The playground's missing favicon (a 404 on every visit): an inline SVG icon.
+  - Two tests that type-check an AI answer took ~6s on a busy machine, past Vitest's 5s default: given 30s.
+- **Lesson:** a test that only fails when the machine is busy will fail on CI one day. Fix it the first time you see it.
+- **Tests:** 365, `npm run check` green.
+- **Next task:** your steps: choose the version (0.1.0 suggested), `npm publish -w ejs2react` (0.7), import the repo in Vercel (2.4).
+
 ### 2026-11-30: pull request #1 (phase-4 → main), and CI made green
 
 - **Opened:** PR #1 with all of Phase 4.
