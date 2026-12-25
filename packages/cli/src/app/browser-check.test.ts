@@ -200,11 +200,12 @@ describe("checkPages (real browser)", () => {
       });
     });
 
+  // Starting Chrome on a cold CI runner can take over Vitest's 10s hook limit
   beforeAll(async () => {
     const launched = await launchBrowser();
     if (launched.ok) browser = launched.value.browser;
     else skipped = launched.error;
-  });
+  }, 60_000);
   afterAll(async () => {
     for (const s of servers) s.close();
     await browser?.close();

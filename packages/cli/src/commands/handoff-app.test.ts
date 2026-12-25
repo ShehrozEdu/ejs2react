@@ -109,7 +109,7 @@ beforeAll(async () => {
     { cwd: src, print: (l) => lines.push(l) },
   );
   convertOutput = lines.join("\n");
-});
+}, 60_000); // a whole app, converted and verified: past the 10s hook limit on a slow runner
 afterAll(() => {
   rmSync(src, { recursive: true, force: true });
   rmSync(dirname(out), { recursive: true, force: true });
