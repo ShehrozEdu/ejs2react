@@ -1,0 +1,6 @@
+<%# Five stars for a rating like 4.5: full, half and empty %>
+<span class="stars" title="<%= rating %> out of 5">
+<%_ for (let i = 1; i <= 5; i++) { _%>
+  <% if (rating >= i) { %>★<% } else if (rating >= i - 0.5) { %>⯪<% } else { %>☆<% } %>
+<%_ } _%>
+</span>

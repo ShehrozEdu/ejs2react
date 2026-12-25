@@ -1,0 +1,44 @@
+<%- include('../partials/head') %>
+<nav class="breadcrumbs"><a href="/">Home</a> / <a href="/products?category=<%= product.category %>"><%= categories.find(function (c) { return c.slug === product.category; }).name %></a> / <%= product.name %></nav>
+
+<div class="detail">
+  <div>
+    <h1><%= product.name %></h1>
+    <%- include('../partials/stars', { rating: product.rating }) %>
+    <small><%= product.reviews.length %> review<%= product.reviews.length === 1 ? '' : 's' %> · added <%= formatDate(product.created) %></small>
+    <%# The description is trusted HTML from the shop owner %>
+    <div class="description"><%- product.description %></div>
+  </div>
+  <aside class="buy-box">
+    <%- include('../partials/product-card', { product: product, showButton: true }) %>
+    <p class="<%= product.stock > 5 ? 'in-stock' : product.stock > 0 ? 'low-stock' : 'no-stock' %>">
+      <%= product.stock > 5 ? 'In stock' : product.stock > 0 ? 'Only ' + product.stock + ' left!' : 'Out of stock' %>
+    </p>
+  </aside>
+</div>
+
+<section class="reviews">
+  <h2>Reviews</h2>
+  <% if (product.reviews.length === 0) { %>
+    <p class="muted">No reviews yet. Be the first!</p>
+  <% } else { %>
+    <% for (const [i, review] of product.reviews.entries()) { %>
+      <blockquote class="review<%= i === 0 ? ' first' : '' %>">
+        <%- include('../partials/stars', { rating: review.stars }) %>
+        <p><%= review.text %></p>
+        <footer>— <%= review.author %>, <%= formatDate(review.date) %></footer>
+      </blockquote>
+    <% } %>
+  <% } %>
+</section>
+
+<% if (related.length > 0) { %>
+  <h2>You may also like</h2>
+  <%- include('../partials/product-grid', { products: related, emptyText: '' }) %>
+<% } %>
+
+<script>
+  // Analytics stub: reads the product from the page
+  window.productData = <%- JSON.stringify({ id: product.id, name: product.name, price: product.price }) %>;
+</script>
+<%- include('../partials/foot') %>

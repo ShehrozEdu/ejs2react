@@ -1,0 +1,9 @@
+<% if (products.length === 0) { %>
+  <p class="empty"><%= emptyText || 'Nothing here yet.' %></p>
+<% } else { %>
+  <div class="grid">
+    <% products.forEach(function (product) { %>
+      <%- include('product-card', { product: product, showButton: true }) %>
+    <% }) %>
+  </div>
+<% } %>

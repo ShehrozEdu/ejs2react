@@ -1,0 +1,21 @@
+<%- include('../partials/head') %>
+<%# Deliberately uses a switch around HTML: JSX has no form for it, so ejs2react should report it, not guess %>
+<h1>All orders</h1>
+<ul class="orders">
+  <% orders.forEach(function (o) { %>
+    <li>
+      <%= o.id %>:
+      <% switch (o.status) {
+        case 'shipped': %>
+          <span class="ok">On its way</span>
+      <%   break;
+        case 'processing': %>
+          <span class="wait">Being packed</span>
+      <%   break;
+        default: %>
+          <span class="bad"><%= o.status %></span>
+      <% } %>
+    </li>
+  <% }) %>
+</ul>
+<%- include('../partials/foot') %>
