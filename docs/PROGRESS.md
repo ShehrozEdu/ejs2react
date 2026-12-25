@@ -98,6 +98,17 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-25: 2.4 the playground is live on Vercel
+
+- **Live:** https://ejs2react.vercel.app. The Vercel project is connected to the GitHub repo, so every push to `main` redeploys; PRs get preview URLs.
+- **How:** Vercel CLI (`vercel login`, `deploy --prod`, `git connect`, `domains add`). The root `vercel.json` sets the install, build and output; the Root Directory stays `./`.
+- **Snags:**
+  - A CLI deploy from a git folder was refused: Vercel couldn't match the commits' GitHub no-reply email to the account. Building from GitHub (after `git connect`) matches by GitHub account and works.
+  - A `vercel alias set` address is private and doesn't follow production; `vercel domains add` makes it the project's public domain.
+- **Tested live in Chrome:** loads and verifies in ~1.5s; all four examples behave (three verified, the broken one reported); no console errors or failed requests.
+- **Also:** Claude co-author lines removed from all of `main`'s history (files unchanged in all 117 commits, checked); CI's slow hooks (Chrome launch, the shop app's setup) get 60s (PR #3).
+- **Next task:** npm (0.7): choose the version, `npm login`, `npm publish -w ejs2react`.
+
 ### 2026-12-25: release prep, tested like a user would
 
 - **Tested without publishing:**
