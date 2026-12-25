@@ -19,6 +19,49 @@ async function generate(
 const code = async (source: string): Promise<string> =>
   (await generate(source)).code;
 
+describe("generateComponent: undefined inside text", () => {
+  it('EJS prints "" for undefined/null in an attribute with text; so does the component', async () => {
+    const out = await code(
+      `<a href="/p/<%= p.slug %>" title="<%= a || b %> !">x</a>`,
+    );
+    expect(out).toContain('href={`/p/${p.slug ?? ""}`}');
+    // a lower-precedence expression keeps its parentheses (?? can't mix with ||)
+    expect(out).toContain('title={`${(a || b) ?? ""} !`}');
+  });
+
+  it("no ?? where the syntax can't be nullish (TypeScript rejects a dead ??)", async () => {
+    const out = await code(
+      `<p class="card<%= on ? ' on' : '' %> n<%= n + 1 %>">x</p>`,
+    );
+    expect(out).toContain('className={`card${on ? " on" : ""} n${n + 1}`}');
+  });
+});
+
+describe("generateComponent: a lookup object in a scriptlet", () => {
+  it("const labels = { a: 'A' } is a Record<string, string>, so labels[x] compiles", async () => {
+    const out = await code(
+      `<% const labels = { shipped: 'Shipped', cancelled: 'Cancelled' }; %><p><%= labels[status] || status %></p>`,
+    );
+    expect(out).toContain("const labels: Record<string, string> = {");
+    // mixed values: left alone
+    const mixed = await code(
+      `<% const m = { a: 1, b: 'x' }; %><p><%= m.a %></p>`,
+    );
+    expect(mixed).toContain("const m = {");
+  });
+});
+
+describe("generateComponent: xs.find(…).field", () => {
+  it("EJS assumes find found it; the TSX says so with ! (and throws the same way if not)", async () => {
+    const out = await code(
+      `<p><%= cats.find(function (c) { return c.slug === s; }).name %></p><i><%= cats.find(c => c.on)?.name %></i>`,
+    );
+    expect(out).toMatch(/\}\)!\.name/);
+    // already optional: left alone
+    expect(out).toContain("cats.find((c) => c.on)?.name");
+  });
+});
+
 describe("generateComponent", () => {
   it("writes a typed component with props", async () => {
     expect(await code('<h1 class="title">Hello <%= name %>!</h1>'))
@@ -100,7 +143,7 @@ describe("generateComponent", () => {
 
         return (
           <>
-            <label htmlFor="q" className={\`btn \${size}\`} tabIndex={1}>
+            <label htmlFor="q" className={\`btn \${size ?? ""}\`} tabIndex={1}>
               Q
             </label>
             <input
@@ -133,7 +176,7 @@ describe("generateComponent", () => {
       `<ul><% todos.forEach(function (t) { %><li><label ondblclick="edit('<%= t.title %>')" onKeyUp="esc(event)"><%= t.title %></label></li><% }) %></ul><input onchange="<%= code %>">`,
     );
     expect(r.code).toContain(
-      "<label\n              ref={inlineHandlers({\n                ondblclick: `edit('${t.title}')`,\n                onkeyup: \"esc(event)\",\n              })}\n            >",
+      '<label\n              ref={inlineHandlers({\n                ondblclick: `edit(\'${t.title ?? ""}\')`,\n                onkeyup: "esc(event)",\n              })}\n            >',
     );
     expect(r.code).toContain(
       "<input ref={inlineHandlers({ onchange: String(code) })} />",
@@ -257,7 +300,7 @@ describe("generateComponent", () => {
         export default function Page(props: PageProps) {
           const { w } = props;
 
-          return <div style={styleToObject(\`width: \${w}px\`)}>x</div>;
+          return <div style={styleToObject(\`width: \${w ?? ""}px\`)}>x</div>;
         }
         "
       `);

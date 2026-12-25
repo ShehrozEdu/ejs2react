@@ -10,6 +10,7 @@ import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
 import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
 import { componentName } from "./naming";
+import { assertFound } from "./non-null";
 
 export { componentName };
 import {
@@ -136,7 +137,7 @@ export async function generateComponent(
   });
 
   try {
-    const code = await prettier.format(source, {
+    const code = await prettier.format(assertFound(source), {
       parser: "typescript",
       plugins: [estree, typescript],
     });

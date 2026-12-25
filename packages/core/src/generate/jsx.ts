@@ -1,7 +1,7 @@
 // IR → JSX source (a string printer, ADR-006). Prettier formats it afterwards,
 // so this file only has to be *correct*, not pretty.
 
-import { parseExpressionAt } from "acorn";
+import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
 import { assertNever, type AttrPart, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
@@ -12,7 +12,27 @@ import { escapeTemplate, printAttribute, templateLiteral } from "./attributes";
 export type Helper = "styleToObject" | "escapeHtml" | "inlineHandlers";
 
 /** Where an included partial lives as a component. */
-export type IncludeTarget = { name: string; importPath: string };
+export type IncludeTarget = {
+  name: string;
+  importPath: string;
+  /**
+   * Whether the partial starts / ends with layout (a block element). An
+   * inline partial (`<span>…</span>`) keeps the space after it; unknown
+   * partials count as layout (they usually render whole lines).
+   */
+  edges?: Edges;
+};
+
+/** A template's own edges, for `IncludeTarget.edges`. */
+export function layoutEdges(nodes: readonly Node[]): Edges {
+  return {
+    start: edgeIsLayout(nodes, "start"),
+    end: edgeIsLayout(nodes, "end"),
+  };
+}
+
+/** The edges of an included partial, when known. */
+type IncludeEdges = (path: string) => Edges | undefined;
 
 type Ctx = { inSvg: boolean; preserve: boolean };
 const ROOT: Ctx = { inSvg: false, preserve: false };
@@ -67,9 +87,12 @@ export class JsxPrinter {
     private readonly rawHtml: RawHtml = "trust",
   ) {}
 
+  private readonly includeEdges: IncludeEdges = (path) =>
+    this.resolveInclude(path).edges;
+
   /** The component body: statements to hoist, plus the JSX to return. */
   body(nodes: readonly Node[]): { statements: string[]; jsx: string } {
-    const cleaned = clean(nodes, ROOT);
+    const cleaned = clean(nodes, ROOT, ELEMENT_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
     return {
       statements,
@@ -142,7 +165,7 @@ export class JsxPrinter {
     const out: string[] = [];
     for (const n of nodes) {
       if (n.kind === "code") {
-        out.push(n.code.trim().replace(/;?$/, ";"));
+        out.push(typedLookup(n.code.trim().replace(/;?$/, ";")));
         if (!/^(const|let|var)\s/.test(n.code.trim())) {
           this.warnings.push({
             code: "KEPT_CODE",
@@ -159,7 +182,7 @@ export class JsxPrinter {
 
   /** A branch or loop body as an expression, with hoisted code in an IIFE. */
   private branch(nodes: readonly Node[], ctx: Ctx, edges: Edges): string {
-    const cleaned = clean(nodes, ctx, edges);
+    const cleaned = clean(nodes, ctx, edges, this.includeEdges);
     const statements = this.hoisted(cleaned);
     const value = this.single(cleaned, ctx, edges) ?? "null";
     if (statements.length === 0) return value;
@@ -178,7 +201,7 @@ export class JsxPrinter {
   /** loop → `list.map((item, index) => …)` with a `key` on the root. */
   private loop(n: NodeOf<"loop">, ctx: Ctx): string {
     const index = n.index ?? freeName("index", n);
-    const cleaned = clean(n.body, ctx, LOOP_EDGES);
+    const cleaned = clean(n.body, ctx, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
     const visible = cleaned.filter((c) => c.kind !== "code");
     const [only] = visible;
@@ -269,7 +292,7 @@ export class JsxPrinter {
       }
     }
 
-    const cleaned = clean(children, ctx);
+    const cleaned = clean(children, ctx, ELEMENT_EDGES, this.includeEdges);
     const visible = cleaned.filter((c) => c.kind !== "code");
     // A lone raw output becomes this element's innerHTML.
     const [only] = visible;
@@ -413,32 +436,42 @@ type Side = "start" | "end";
  * shows a <span>: no, the space between is visible). Includes and scriptlets
  * count as layout (partials usually render whole lines).
  */
-function isLayout(n: Node, side: Side): boolean {
+function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   switch (n.kind) {
     case "element":
       return BLOCK_ELEMENTS.has(n.tag.toLowerCase());
     case "text":
     case "expr":
       return false;
-    case "include":
+    case "include": {
+      const edges = includes?.(n.path);
+      return edges ? edges[side] : true;
+    }
     case "code":
       return true;
     case "loop":
-      return edgeIsLayout(n.body, side);
+      return edgeIsLayout(n.body, side, includes);
     case "if":
-      return edgeIsLayout(n.then, side) && edgeIsLayout(n.else ?? [], side);
+      return (
+        edgeIsLayout(n.then, side, includes) &&
+        edgeIsLayout(n.else ?? [], side, includes)
+      );
     default:
       return assertNever(n);
   }
 }
 
 /** The first (or last) node that renders something decides; nothing is layout. */
-function edgeIsLayout(nodes: readonly Node[], side: Side): boolean {
+function edgeIsLayout(
+  nodes: readonly Node[],
+  side: Side,
+  includes?: IncludeEdges,
+): boolean {
   const ordered = side === "start" ? nodes : [...nodes].reverse();
   for (const m of ordered) {
     if (m.kind === "code" || (m.kind === "text" && /^\s*$/.test(m.value)))
       continue;
-    return isLayout(m, side);
+    return isLayout(m, side, includes);
   }
   return true;
 }
@@ -452,6 +485,7 @@ function clean(
   nodes: readonly Node[],
   ctx: Ctx,
   edges: Edges = ELEMENT_EDGES,
+  includes?: IncludeEdges,
 ): Node[] {
   if (ctx.preserve) return [...nodes];
   const out: Node[] = [];
@@ -463,8 +497,10 @@ function clean(
     const prev = nodes[i - 1];
     const next = nodes[i + 1];
     // the previous node touches this text with its end, the next with its start
-    const dropStart = prev === undefined ? edges.start : isLayout(prev, "end");
-    const dropEnd = next === undefined ? edges.end : isLayout(next, "start");
+    const dropStart =
+      prev === undefined ? edges.start : isLayout(prev, "end", includes);
+    const dropEnd =
+      next === undefined ? edges.end : isLayout(next, "start", includes);
     let value = n.value;
     if (/^\s*$/.test(value)) {
       if (!(value.includes("\n") && (dropStart || dropEnd)))
@@ -516,3 +552,39 @@ function escapeHtml(value: unknown): string {
   const map: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "'": "&#39;" };
   return String(value ?? "").replace(/[&<>"']/g, (c) => map[c] ?? c);
 }`;
+
+/**
+ * `const labels = { shipped: "Shipped", … };` → typed `Record<string, string>`,
+ * so the template's `labels[o.status]` (any string key) compiles. Only when
+ * every value is a string (or every one a number); anything else as written.
+ */
+function typedLookup(code: string): string {
+  let program;
+  try {
+    program = parse(code, { ecmaVersion: "latest", sourceType: "script" });
+  } catch {
+    return code;
+  }
+  const [decl] = program.body;
+  if (program.body.length !== 1 || decl?.type !== "VariableDeclaration")
+    return code;
+  const [d] = decl.declarations;
+  if (
+    decl.declarations.length !== 1 ||
+    d?.id.type !== "Identifier" ||
+    d.init?.type !== "ObjectExpression" ||
+    d.init.properties.length === 0
+  )
+    return code;
+  const kinds = new Set(
+    d.init.properties.map((p) =>
+      p.type === "Property" && !p.computed && p.value.type === "Literal"
+        ? typeof p.value.value
+        : "other",
+    ),
+  );
+  const [kind] = kinds;
+  if (kinds.size !== 1 || (kind !== "string" && kind !== "number")) return code;
+  const init = code.slice(d.init.start, d.init.end);
+  return `${decl.kind} ${d.id.name}: Record<string, ${kind}> = ${init};`;
+}

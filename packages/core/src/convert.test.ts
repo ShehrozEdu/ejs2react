@@ -197,6 +197,34 @@ const PATTERNS: Record<string, string> = {
 </ul>`,
 };
 
+describe("whitespace around an included partial", () => {
+  it("an inline partial (<span>) keeps the space before what follows it", async () => {
+    const r = await convertTemplate({
+      entry: "views/p.ejs",
+      load: loader({
+        "views/p.ejs": `<div><%- include('stars', { n: rating }) %>
+    <small>reviews</small></div>`,
+        "views/stars.ejs": `<span class="stars"><%= n %></span>\n`,
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
+  it("a block partial (a whole <nav>) needs no space", async () => {
+    const r = await convertTemplate({
+      entry: "views/p.ejs",
+      load: loader({
+        "views/p.ejs": `<div><%- include('nav') %>
+    <small>x</small></div>`,
+        "views/nav.ejs": `<nav><a href="/">Home</a></nav>\n`,
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+});
+
 describe("real-world patterns convert and verify", () => {
   for (const [name, source] of Object.entries(PATTERNS)) {
     it(name, async () => {
