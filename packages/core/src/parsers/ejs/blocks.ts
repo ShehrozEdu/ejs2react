@@ -163,6 +163,11 @@ class BlockWalker {
         }
         return ok([node]);
       }
+      case "SwitchStatement": {
+        const chain = this.switchChain(s);
+        if (chain) return chain;
+        break;
+      }
       case "ForOfStatement": {
         const target =
           s.left.type === "VariableDeclaration"
@@ -241,7 +246,7 @@ class BlockWalker {
     }
     return err({
       code: "UNSUPPORTED_BLOCK",
-      message: `This \`${describe(s)}\` contains HTML, which can't be converted yet. Supported: if/else, for…of, for…in, forEach/map, and counted for loops.`,
+      message: `This \`${describe(s)}\` contains HTML, which can't be converted yet. Supported: if/else, switch (each case ending in break), for…of, for…in, forEach/map, and counted for loops.`,
       loc: this.loc(s),
     });
   }
@@ -335,6 +340,62 @@ class BlockWalker {
     };
   }
 
+  /**
+   * `switch (x) { case 'a': … break; case 'b': case 'c': … break; default: … }`
+   * → if (x === 'a') … else if (x === 'b' || x === 'c') … else …
+   * Only a plain chain: every case ends with `break` (or is the last),
+   * no other break inside, default last, and x has no side effects
+   * (it's evaluated once per case). Anything else: undefined (refused).
+   */
+  private switchChain(
+    s: Extract<Statement, { type: "SwitchStatement" }>,
+  ): Result<Flow[], Issue> | undefined {
+    if (!isPlainValue(s.discriminant)) return undefined;
+    const x = this.slice(s.discriminant);
+    const arms: { tests: string[]; body: Statement[] }[] = [];
+    let elseBody: Statement[] | undefined;
+    // labels waiting for a body: `case 'b': case 'c': …` share one
+    let pending: string[] = [];
+    for (const [i, c] of s.cases.entries()) {
+      const last = i === s.cases.length - 1;
+      if (!c.test) {
+        // default: last, and on its own
+        if (!last || pending.length > 0) return undefined;
+        elseBody = withoutBreak(c.consequent, last);
+        if (!elseBody || containsBreak(elseBody)) return undefined;
+        continue;
+      }
+      pending.push(this.slice(c.test));
+      if (c.consequent.length === 0 && !last) continue;
+      const body = withoutBreak(c.consequent, last);
+      if (!body || containsBreak(body)) return undefined;
+      arms.push({ tests: pending, body });
+      pending = [];
+    }
+    if (arms.length === 0) return undefined;
+
+    // build it from the end: the last arm's else is the default
+    let tail: Flow[] | undefined;
+    if (elseBody) {
+      const r = this.statements(elseBody);
+      if (!r.ok) return r;
+      tail = r.value;
+    }
+    for (const arm of [...arms].reverse()) {
+      const then = this.statements(arm.body);
+      if (!then.ok) return then;
+      const node: Flow = {
+        kind: "if",
+        test: arm.tests.map((t) => `${x} === ${t}`).join(" || "),
+        then: then.value,
+        loc: this.loc(s),
+      };
+      if (tail) node.else = tail;
+      tail = [node];
+    }
+    return ok(tail ?? []);
+  }
+
   private hasMarker(n: AnyNode): boolean {
     return this.markers.some((m) => m >= n.start && m < n.end);
   }
@@ -388,6 +449,27 @@ function forEachCall(
     return undefined;
   }
   return { list: callee.object, fn };
+}
+
+/**
+ * A case body without its closing `break`. A body that doesn't end with
+ * one falls through into the next case: undefined (unless it's the last).
+ */
+function withoutBreak(
+  list: readonly Statement[],
+  last: boolean,
+): Statement[] | undefined {
+  const end = list.at(-1);
+  if (end?.type === "BreakStatement" && !end.label) return list.slice(0, -1);
+  return last ? [...list] : undefined;
+}
+
+/** A `break` anywhere inside (a nested loop's own break counts too: refused). */
+function containsBreak(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(containsBreak);
+  if (typeof node !== "object" || node === null) return false;
+  if ("type" in node && node.type === "BreakStatement") return true;
+  return Object.values(node).some(containsBreak);
 }
 
 /** `xs.entries()` → xs */

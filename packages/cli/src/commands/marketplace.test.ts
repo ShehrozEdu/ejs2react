@@ -19,6 +19,7 @@ const PAGES = [
   "views/categories.ejs",
   "views/account/login.ejs",
   "views/account/index.ejs",
+  "views/account/orders.ejs", // a switch: an if / else if chain
   "views/errors/404.ejs",
   "views/errors/500.ejs",
 ];
@@ -52,22 +53,11 @@ describe("marketplace, page by page", () => {
       },
     );
   }
-
-  it(
-    "account/orders.ejs: a switch around HTML is refused, never guessed",
-    { timeout: 60_000 },
-    async () => {
-      const { code, output } = await file("views/account/orders.ejs");
-      expect(output).toContain("UNSUPPORTED_BLOCK");
-      expect(output).toContain("switch");
-      expect(code).toBe(1);
-    },
-  );
 });
 
 describe("marketplace, the whole app", () => {
   it(
-    "lists the 11 pages, not the partials, and only orders isn't verified",
+    "lists the 11 pages, not the partials, and every one is verified",
     { timeout: 120_000 },
     async () => {
       const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
@@ -81,7 +71,8 @@ describe("marketplace, the whole app", () => {
       expect(text, text).toContain("Pages (11):");
       expect(text).not.toMatch(/✘ views\/partials\//);
       const failed = lines.filter((l) => /^\s+✘ views\//.test(l));
-      expect(failed, text).toEqual(["  ✘ views/account/orders.ejs"]);
+      expect(failed, text).toEqual([]);
+      expect(text).toContain("✔ Verified: every page renders the same DOM");
     },
   );
 });

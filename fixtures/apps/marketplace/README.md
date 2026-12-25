@@ -15,4 +15,4 @@ npm start            # http://localhost:3000   (demo login: ada@example.com / se
 - **Forms:** a contact form that re-renders with errors and the old values (`selected`, `checked`, `<textarea>`), login with `next`, POST + redirect, a flash message.
 - **An inline `<script>`** with JSON from the server (product detail).
 - **Login-protected pages:** `/account` and `/account/orders` redirect to the login page.
-- **Deliberately unsupported:** `views/account/orders.ejs` wraps HTML in a `switch`. JSX has no form for it, so ejs2react should report it instead of guessing.
+- **A `switch` around HTML:** `views/account/orders.ejs`. JSX has none; ejs2react turns a plain one (each case ends in `break`, `default` last) into an if / else if chain, and refuses anything else.

@@ -37,7 +37,7 @@ router.get("/", requireLogin, (req, res) => {
   res.render("account/index", { title: "Your account", orders: mine });
 });
 
-// Admin view of the same orders: written with a switch statement on purpose
+// Admin view of the same orders: written with a switch statement (see the view)
 router.get("/orders", requireLogin, (req, res) => {
   res.render("account/orders", { title: "Orders", orders });
 });
