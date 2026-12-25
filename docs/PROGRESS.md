@@ -98,6 +98,25 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-25: the test pack: 5 template sets + a marketplace app
+
+- **Tested:** the developer's `ejs_test_projects` pack (5 small sites, 15 pages + 5 partials each, templates only) and a 6th project we wrote: a marketplace Express app (routers, sessions, helpers, `res.locals`, nested partials, pagination, forms, a deliberate `switch`). The 5 sets got a small test `app.js` each for Level 2.
+- **Results:**
+  - Level 1: 75/75 pages verified and type-checked (after the fixes below).
+  - Level 2: all 5 sets convert, type-check, build, and **75/75 pages look the same in Chrome**.
+  - Marketplace: 7 of 11 pages verified (was 5); the `switch` page is refused as it should be; type errors remain. The rest is listed as Phase 5 in PLAN.md.
+- **Fixed (tests first):**
+  - `typeof item === 'string'` lists are typed `string | {…}` (new `orString` on object types), and the generated data puts a string in them, so that branch is proven too.
+  - `file` exited 0 and printed "✔ Verified" when the generated code failed tsc; it now ends with "✘ Not done" and exit 1 (`verify` printed Verified too).
+  - `for` loops over a number range (`i = 1; i <= 5`, `p <= totalPages`) convert; odd steps, counting down, or a body that moves `i` stay refused.
+  - The app runtimes' copy of the props type got `orString` (converted apps failed tsc).
+- **Lessons:**
+  - My first summary counted "✔ Verified" lines and called 75/75 a pass; 5 pages had type errors. Check every signal, not the last line.
+  - A test harness can be wrong too: `/about` differed in Chrome because my test route forgot a variable, and `check` showed exactly why.
+- **TS concepts:** optional properties on one member of a union (`orString?: boolean` on the object kind) keep every `switch` unchanged; a recursive walk over `unknown` with `in` narrowing (`changes()`).
+- **Tests:** 373, `npm run check` green.
+- **Next task:** Phase 5, starting with `.entries()` loops and `undefined` in attributes.
+
 ### 2026-12-25: 2.4 the playground is live on Vercel
 
 - **Live:** https://ejs2react.vercel.app. The Vercel project is connected to the GitHub repo, so every push to `main` redeploys; PRs get preview URLs.
