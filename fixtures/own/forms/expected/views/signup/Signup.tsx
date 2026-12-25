@@ -36,14 +36,14 @@ export default function Signup(props: SignupProps) {
         required
         autoFocus
       />{" "}
-      <label htmlFor="plan">Plan</label>
+      <label htmlFor="plan">Plan</label>{" "}
       <select id="plan" name="plan">
         {plans.map((p, index) => (
           <option key={index} value={p.id}>
             {p.name} ({p.price})
           </option>
         ))}
-      </select>
+      </select>{" "}
       <label>
         <input type="checkbox" name="terms" defaultChecked /> I accept the terms
       </label>{" "}

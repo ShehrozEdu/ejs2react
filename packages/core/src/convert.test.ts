@@ -1,7 +1,8 @@
 import { REACT_18 } from "@ejs2react/react18";
 import { describe, expect, it } from "vitest";
 import { convertTemplate, type LoadTemplate } from "./convert";
-import { formatDiff } from "./verify/diff";
+import { diffTrees, formatDiff } from "./verify/diff";
+import { normalizeHtml } from "./verify/normalize";
 import { renderReact } from "./verify/render-react";
 import type { VerifyReport } from "./verify/verify";
 
@@ -222,6 +223,35 @@ describe("whitespace around an included partial", () => {
     });
     if (!r.ok) throw new Error(r.error.message);
     expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+});
+
+describe("whitespace next to a <select>", () => {
+  // A select sits in the line of text, so the space before it shows. Found by
+  // the marketplace pixel comparison: generator and normalizer both ignored it.
+  const source = `<label>Sort
+    <select name="s">
+      <option value="a">A</option>
+    </select>
+    order</label>`;
+
+  it("the space between a label and its select is kept", async () => {
+    const r = await convertTemplate({
+      entry: "views/t.ejs",
+      load: loader({ "views/t.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+    expect(r.value.files[0]?.component.code).toMatch(/Sort\{" "\}/);
+  });
+
+  it("the proof sees a missing space there, but not the one inside the select", () => {
+    const old = normalizeHtml(source);
+    const same = `<label>Sort <select name="s"><option value="a">A</option></select> order</label>`;
+    expect(diffTrees(old, normalizeHtml(same))).toEqual([]);
+    expect(
+      diffTrees(old, normalizeHtml(same.replace("Sort ", "Sort"))),
+    ).not.toEqual([]);
   });
 });
 

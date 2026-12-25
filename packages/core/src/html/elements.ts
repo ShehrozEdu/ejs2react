@@ -48,7 +48,6 @@ export const BLOCK_ELEMENTS: ReadonlySet<string> = new Set([
   "pre",
   "script",
   "section",
-  "select",
   "style",
   "summary",
   "table",
