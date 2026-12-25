@@ -293,3 +293,23 @@ Each task ends with a passing test (or a green check) and a commit.
 - [x] Handlebars parser (a new parser producing the same IR): `file`/`verify` on `.hbs`, proven against the real engine (2026-11-28, ADR-040)
 - [x] Handlebars in app mode: layouts (`{{{body}}}`, hbs's layout.hbs, express-handlebars' layouts/main) spliced into each page (2026-11-28, ADR-044)
 - [x] Page-by-page migration: a page that isn't converted stays an EJS page in the new app (2026-11-28, ADR-039)
+
+### Phase 5: hardening on real apps (found by the test pack, 2026-12-25)
+
+The ejs_test_projects pack (5 template sets + a marketplace app we wrote) found these. Done items are fixed and tested; the rest are ordered by how many real templates they'd unblock.
+
+- [x] `typeof x === 'string'` lists: `string | {…}` types, and the string branch proven (`orString`)
+- [x] A type error fails `file` (exit 1) and never prints "✔ Verified"
+- [x] `for` over a range of numbers (`i = 1; i <= 5`, `p <= totalPages`)
+- [ ] `for (const [i, x] of xs.entries())`: the generator prints `xs.entries().map(…)`, which doesn't exist; print `xs.map((x, i) => …)`
+- [ ] An attribute with text + `<%= undefined %>`: EJS prints "", the template literal prints "undefined" (`href="/p/<%= p.slug %>"`)
+- [ ] `xs.find(…).name`: EJS assumes it's found; the TSX needs `!` to compile (same throw when it isn't)
+- [ ] A local `const` holding `xs.filter(…)` loses the element type (`inCategory.map(p => p.slug)` doesn't type `slug` on xs)
+- [ ] A value only passed to a helper (`formatPrice(o.total)`) is `unknown`, then fails arithmetic elsewhere
+- [ ] A page that reads `user.name` unguarded gets `user?` because a partial tests `user`: unguarded use in the page should win
+- [ ] A local lookup object indexed by data (`labels[o.status]`) needs `Record<string, string>`
+- [ ] `x !== null` makes x optional (`undefined`), not `T | null`
+- [ ] A value tested _and_ compared with a string (`category ? … : …`, `c.slug === category`) is typed boolean instead of string
+- [ ] Whitespace after an `<%# comment %>` line differs (product detail page)
+- [ ] When the pages that include a partial fail, `convert` lists the partial as a page
+- [ ] `switch` around HTML (refused today, honestly; could become a chain of ternaries)

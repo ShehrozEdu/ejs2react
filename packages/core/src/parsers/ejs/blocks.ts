@@ -197,7 +197,7 @@ class BlockWalker {
           return this.loop(
             s,
             counted.list,
-            UNNAMED_ITEM,
+            counted.item,
             counted.index,
             s.body,
           );
@@ -248,47 +248,73 @@ class BlockWalker {
     return ok([node]);
   }
 
-  /** `for (let i = 0; i < xs.length; i++)` → { list: "xs", index: "i" } */
+  /**
+   * A for loop that counts up by one, and whose body leaves the counter alone:
+   * - `for (let i = 0; i < xs.length; i++)` → loop over xs, index i
+   * - `for (let i = 1; i <= 5; i++)` → loop over [1, 2, 3, 4, 5], item i
+   * - `for (let p = 1; p <= total; p++)` → loop over Array.from(…), item p
+   */
   private countedLoop(
     s: Extract<Statement, { type: "ForStatement" }>,
-  ): { list: string; index: string } | undefined {
+  ): { list: string; item: string; index?: string } | undefined {
     const decl =
       s.init?.type === "VariableDeclaration" ? s.init.declarations : undefined;
     const id = decl?.length === 1 ? decl[0]?.id : undefined;
     const start = decl?.[0]?.init;
-    if (
-      id?.type !== "Identifier" ||
-      start?.type !== "Literal" ||
-      start.value !== 0
-    )
-      return undefined;
     const test = s.test;
     if (
+      id?.type !== "Identifier" ||
+      !start ||
       test?.type !== "BinaryExpression" ||
-      test.operator !== "<" ||
+      (test.operator !== "<" && test.operator !== "<=") ||
       test.left.type !== "Identifier" ||
       test.left.name !== id.name ||
-      test.right.type !== "MemberExpression" ||
-      test.right.computed ||
-      test.right.property.type !== "Identifier" ||
-      test.right.property.name !== "length"
-    ) {
+      !stepsByOne(s.update, id.name) ||
+      changes(s.body, id.name)
+    )
       return undefined;
+    const end = test.right;
+
+    // over an array's indexes
+    if (
+      test.operator === "<" &&
+      start.type === "Literal" &&
+      start.value === 0 &&
+      end.type === "MemberExpression" &&
+      !end.computed &&
+      end.property.type === "Identifier" &&
+      end.property.name === "length"
+    )
+      return {
+        list: this.slice(end.object),
+        item: UNNAMED_ITEM,
+        index: id.name,
+      };
+
+    // over a range of numbers
+    if (!isPlainValue(start) || !isPlainValue(end)) return undefined;
+    const inclusive = test.operator === "<=";
+    const from = numberLiteral(start);
+    const to = numberLiteral(end);
+    if (from !== undefined && to !== undefined && Number.isInteger(from)) {
+      const count = inclusive
+        ? Math.floor(to - from) + 1
+        : Math.ceil(to - from);
+      if (count <= MAX_LISTED)
+        return {
+          list: `[${Array.from({ length: Math.max(0, count) }, (_, n) => from + n).join(", ")}]`,
+          item: id.name,
+        };
     }
-    const u = s.update;
-    const steps =
-      (u?.type === "UpdateExpression" &&
-        u.operator === "++" &&
-        u.argument.type === "Identifier" &&
-        u.argument.name === id.name) ||
-      (u?.type === "AssignmentExpression" &&
-        u.operator === "+=" &&
-        u.left.type === "Identifier" &&
-        u.left.name === id.name &&
-        u.right.type === "Literal" &&
-        u.right.value === 1);
-    if (!steps) return undefined;
-    return { list: this.slice(test.right.object), index: id.name };
+    // i = a … i <= b runs floor(b - a) + 1 times: Array.from's length floors
+    // b - a + 1 itself. i < b runs ceil(b - a) times.
+    const a = this.slice(start);
+    const b = this.slice(end);
+    const length = inclusive ? `${b} - ${a} + 1` : `Math.ceil(${b} - ${a})`;
+    return {
+      list: `Array.from({ length: ${length} }, (_, n) => ${a} + n)`,
+      item: id.name,
+    };
   }
 
   private hasMarker(n: AnyNode): boolean {
@@ -344,6 +370,87 @@ function forEachCall(
     return undefined;
   }
   return { list: callee.object, fn };
+}
+
+/** Ranges up to this many numbers are written out: `[1, 2, 3, 4, 5]`. */
+const MAX_LISTED = 20;
+
+/** `i++`, `++i` or `i += 1` */
+function stepsByOne(u: Expression | null | undefined, name: string): boolean {
+  return (
+    (u?.type === "UpdateExpression" &&
+      u.operator === "++" &&
+      u.argument.type === "Identifier" &&
+      u.argument.name === name) ||
+    (u?.type === "AssignmentExpression" &&
+      u.operator === "+=" &&
+      u.left.type === "Identifier" &&
+      u.left.name === name &&
+      u.right.type === "Literal" &&
+      u.right.value === 1)
+  );
+}
+
+/** Does any assignment or ++/-- in this subtree change `name`? */
+function changes(node: unknown, name: string): boolean {
+  if (Array.isArray(node)) return node.some((n) => changes(n, name));
+  if (typeof node !== "object" || node === null) return false;
+  if ("type" in node) {
+    const n = node as AnyNode; // an acorn node: it has a `type`
+    if (
+      (n.type === "UpdateExpression" &&
+        n.argument.type === "Identifier" &&
+        n.argument.name === name) ||
+      (n.type === "AssignmentExpression" &&
+        n.left.type === "Identifier" &&
+        n.left.name === name)
+    )
+      return true;
+  }
+  return Object.values(node).some((v) => changes(v, name));
+}
+
+/** A value with no side effects: 5, -1, total, page.count, a - 1… (no calls). */
+function isPlainValue(e: Expression): boolean {
+  switch (e.type) {
+    case "Literal":
+      return typeof e.value === "number";
+    case "Identifier":
+      return true;
+    case "MemberExpression":
+      return (
+        e.object.type !== "Super" &&
+        isPlainValue(e.object) &&
+        (!e.computed ||
+          (e.property.type !== "PrivateIdentifier" && isPlainValue(e.property)))
+      );
+    case "UnaryExpression":
+      return (
+        (e.operator === "-" || e.operator === "+") && isPlainValue(e.argument)
+      );
+    case "BinaryExpression":
+      return (
+        ["+", "-", "*", "/"].includes(e.operator) &&
+        e.left.type !== "PrivateIdentifier" &&
+        isPlainValue(e.left) &&
+        isPlainValue(e.right)
+      );
+    default:
+      return false;
+  }
+}
+
+/** 5 → 5, -1 → -1, anything else → undefined */
+function numberLiteral(e: Expression): number | undefined {
+  if (e.type === "Literal" && typeof e.value === "number") return e.value;
+  if (
+    e.type === "UnaryExpression" &&
+    e.operator === "-" &&
+    e.argument.type === "Literal" &&
+    typeof e.argument.value === "number"
+  )
+    return -e.argument.value;
+  return undefined;
 }
 
 function describe(s: Statement): string {

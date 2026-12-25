@@ -31,7 +31,8 @@ export type Inferred =
   | { kind: "date" }
   | { kind: "function" }
   | { kind: "array"; of: Inferred }
-  | { kind: "object"; fields: Shape };
+  // orString: the value may also be a plain string (core's Inferred type)
+  | { kind: "object"; fields: Shape; orString?: boolean };
 
 export type Shape = Record<string, { type: Inferred; optional: boolean }>;
 

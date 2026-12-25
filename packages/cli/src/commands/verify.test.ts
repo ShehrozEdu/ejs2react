@@ -90,7 +90,8 @@ describe("ejs2react verify", () => {
       data: "data.json",
     });
     expect(output).toMatch(/✘ Type check: \d+ error\(s\)/);
-    expect(output).toContain("✔ Verified");
+    expect(output).toContain("✘ Not done: the DOM is the same");
+    expect(output).not.toContain("✔ Verified");
     expect(code).toBe(1);
   });
 

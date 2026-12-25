@@ -92,6 +92,55 @@ describe("buildBlocks: loops", () => {
     ).toEqual([{ loop: "rows", item: UNNAMED_ITEM, index: "i", body: [1] }]);
   });
 
+  it("a range with literal bounds becomes a list of its numbers", () => {
+    expect(shape("<% for (let i = 1; i <= 5; i++) { %>x<% } %>")).toEqual([
+      { loop: "[1, 2, 3, 4, 5]", item: "i", body: [1] },
+    ]);
+    expect(shape("<% for (let i = 0; i < 3; i += 1) { %>x<% } %>")).toEqual([
+      { loop: "[0, 1, 2]", item: "i", body: [1] },
+    ]);
+    expect(shape("<% for (let i = 3; i < 3; ++i) { %>x<% } %>")).toEqual([
+      { loop: "[]", item: "i", body: [1] },
+    ]);
+  });
+
+  it("a range up to a value: Array.from, counting like the for loop", () => {
+    // <= counts floor(end - start) + 1; Array.from's length floors for us
+    expect(
+      shape("<% for (let p = 1; p <= totalPages; p++) { %>x<% } %>"),
+    ).toEqual([
+      {
+        loop: "Array.from({ length: totalPages - 1 + 1 }, (_, n) => 1 + n)",
+        item: "p",
+        body: [1],
+      },
+    ]);
+    // < counts ceil(end - start)
+    expect(
+      shape("<% for (let i = start; i < data.count; i++) { %>x<% } %>"),
+    ).toEqual([
+      {
+        loop: "Array.from({ length: Math.ceil(data.count - start) }, (_, n) => start + n)",
+        item: "i",
+        body: [1],
+      },
+    ]);
+  });
+
+  it("ranges stay refused when the loop isn't a plain count", () => {
+    for (const source of [
+      "<% for (let i = 0; i <= next(); i++) { %>x<% } %>", // a call in the bound
+      "<% for (let i = 0; i < 9; i += 2) { %>x<% } %>", // step of 2
+      "<% for (let i = 9; i > 0; i--) { %>x<% } %>", // counting down
+      "<% for (let i = 0; i < 9; i++) { %><% i++ %>x<% } %>", // the body moves i
+    ]) {
+      const r = blocks(source);
+      expect(r.ok ? "converted" : r.error.code, source).toBe(
+        "UNSUPPORTED_BLOCK",
+      );
+    }
+  });
+
   it("loops inside ifs inside loops", () => {
     expect(
       shape(

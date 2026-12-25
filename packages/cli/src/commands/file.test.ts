@@ -54,6 +54,17 @@ describe("ejs2react file", () => {
     );
   });
 
+  it("same DOM but a type error in the generated code: not done, exit 1", async () => {
+    // the partial does arithmetic with n; the page passes text
+    write("views/page.ejs", "<%- include('partials/count', { n: 'many' }) %>");
+    write("views/partials/count.ejs", "<p><%= n * 2 %></p>");
+    const { code, output } = await run("views/page.ejs");
+    expect(output, output).toContain("✘ Type check");
+    expect(output).not.toContain("✔ Verified");
+    expect(output).toContain("✘ Not done: the DOM is the same");
+    expect(code).toBe(1);
+  });
+
   it('rawHtml: "sanitize" in the config: DOMPurify in the code, type-checked and verified', async () => {
     write("views/post.ejs", "<article><%- body %></article>");
     write("ejs2react.config.json", JSON.stringify({ rawHtml: "sanitize" }));
