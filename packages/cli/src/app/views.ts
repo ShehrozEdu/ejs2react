@@ -7,6 +7,7 @@ import {
   convertTemplate,
   isHandlebars,
   partialNames,
+  resolveIncludePath,
   resolvePartialPath,
   type ConvertResult,
   type Dataset,
@@ -84,16 +85,28 @@ function isLayout(template: string, root: string): boolean {
   );
 }
 
-/** Every Handlebars template that some template includes with `{{> name}}`. */
-function handlebarsPartials(
+/**
+ * Every template some template includes: `{{> name}}` (Handlebars) or
+ * `include('path')` (EJS). Read from the sources, so a partial is known as
+ * one even when the page that includes it doesn't convert.
+ */
+function includedTemplates(
   templates: ReadonlyMap<string, string>,
 ): Set<string> {
   const out = new Set<string>();
   for (const [path, source] of templates) {
-    if (!isHandlebars(path)) continue;
-    for (const name of partialNames(source)) {
-      const file = resolvePartialPath(path, name, (p) => templates.has(p));
-      if (file) out.add(file);
+    if (isHandlebars(path)) {
+      for (const name of partialNames(source)) {
+        const file = resolvePartialPath(path, name, (p) => templates.has(p));
+        if (file) out.add(file);
+      }
+      continue;
+    }
+    for (const m of source.matchAll(/\binclude\(\s*(['"`])([^'"`]+)\1/g)) {
+      const name = m[2];
+      if (name === undefined) continue;
+      const file = resolveIncludePath(path, name);
+      if (templates.has(file)) out.add(file);
     }
   }
   return out;
@@ -126,7 +139,7 @@ export async function convertViews(
   // Handlebars partials: the layout wraps pages, not the partials it (or a
   // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
   // component that renders itself forever.
-  const included = handlebarsPartials(templates);
+  const included = includedTemplates(templates);
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
     // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
@@ -164,6 +177,8 @@ export async function convertViews(
       if (file) rendered.add(file);
     }
   }
+  // what the sources include counts too: a partial of a page that failed
+  for (const t of included) partials.add(t);
   return {
     pages: results.filter(
       (r) => rendered.has(r.template) || !partials.has(r.template),

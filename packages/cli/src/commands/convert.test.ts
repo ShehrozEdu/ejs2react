@@ -223,6 +223,36 @@ app.listen(3000);
     expect(page).toContain('import Nav from "./partials/Nav"');
   });
 
+  it("a partial whose page fails is still a partial, not a page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ejs2react-partial-"));
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "shop", main: "app.js" }),
+      "app.js": `var express = require("express");
+var app = express();
+app.set("view engine", "ejs");
+app.get("/", function (req, res) { res.render("index", { status: "a" }); });
+app.listen(3000);
+`,
+      // a switch around HTML: refused, so this page doesn't convert
+      "views/index.ejs": `<%- include('partials/nav') %><% switch (status) { case 'a': %><p>A</p><% break; default: %><p>?</p><% } %>`,
+      "views/partials/nav.ejs": `<nav><a href="/">Home</a></nav>`,
+    };
+    for (const [p, s] of Object.entries(files)) {
+      mkdirSync(join(dir, p, ".."), { recursive: true });
+      writeFileSync(join(dir, p), s);
+    }
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    const lines: string[] = [];
+    await runConvert(
+      dir,
+      { out, verify: true, force: false },
+      { cwd: dir, print: (l) => lines.push(l) },
+    );
+    const output = lines.join("\n");
+    expect(output, output).toContain("Pages (1):");
+    expect(output).not.toContain("views/partials/nav.ejs");
+  });
+
   it('output: "nextjs": a Next.js front end, pages in src/views, Express kept for /api and forms', async () => {
     const dir = copyOf("route-separation");
     writeFileSync(
