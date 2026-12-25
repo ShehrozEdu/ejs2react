@@ -92,6 +92,16 @@ describe("buildBlocks: loops", () => {
     ).toEqual([{ loop: "rows", item: UNNAMED_ITEM, index: "i", body: [1] }]);
   });
 
+  it("for…of over xs.entries(): a loop over xs with an index", () => {
+    expect(
+      shape("<% for (const [i, r] of post.reviews.entries()) { %>x<% } %>"),
+    ).toEqual([{ loop: "post.reviews", item: "r", index: "i", body: [1] }]);
+    // no index name: just the item
+    expect(shape("<% for (const [, r] of rs.entries()) { %>x<% } %>")).toEqual([
+      { loop: "rs", item: "r", body: [1] },
+    ]);
+  });
+
   it("a range with literal bounds becomes a list of its numbers", () => {
     expect(shape("<% for (let i = 1; i <= 5; i++) { %>x<% } %>")).toEqual([
       { loop: "[1, 2, 3, 4, 5]", item: "i", body: [1] },

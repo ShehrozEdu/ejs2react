@@ -169,6 +169,24 @@ class BlockWalker {
             ? s.left.declarations[0]?.id
             : s.left;
         if (!target) break;
+        // for (const [i, x] of xs.entries()) → loop over xs, item x, index i
+        // (an iterator has no .map, so it can't stay as written)
+        const list = entriesOf(s.right);
+        if (
+          list &&
+          target.type === "ArrayPattern" &&
+          target.elements.length === 2
+        ) {
+          const [index, item] = target.elements;
+          if (item && (!index || index.type === "Identifier"))
+            return this.loop(
+              s,
+              this.slice(list),
+              this.slice(item),
+              index?.name,
+              s.body,
+            );
+        }
         return this.loop(
           s,
           this.slice(s.right),
@@ -370,6 +388,19 @@ function forEachCall(
     return undefined;
   }
   return { list: callee.object, fn };
+}
+
+/** `xs.entries()` → xs */
+function entriesOf(e: Expression): Expression | undefined {
+  return e.type === "CallExpression" &&
+    e.arguments.length === 0 &&
+    e.callee.type === "MemberExpression" &&
+    !e.callee.computed &&
+    e.callee.property.type === "Identifier" &&
+    e.callee.property.name === "entries" &&
+    e.callee.object.type !== "Super"
+    ? e.callee.object
+    : undefined;
 }
 
 /** Ranges up to this many numbers are written out: `[1, 2, 3, 4, 5]`. */
