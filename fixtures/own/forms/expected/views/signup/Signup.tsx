@@ -47,7 +47,7 @@ export default function Signup(props: SignupProps) {
       <label>
         <input type="checkbox" name="terms" defaultChecked /> I accept the terms
       </label>{" "}
-      <textarea name="about" rows={3} defaultValue={`${form.about}`} />{" "}
+      <textarea name="about" rows={3} defaultValue={`${form.about ?? ""}`} />{" "}
       <button type="submit" className="btn btn-primary" tabIndex={1}>
         Create account
       </button>

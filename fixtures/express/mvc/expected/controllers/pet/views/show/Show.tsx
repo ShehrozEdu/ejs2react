@@ -18,7 +18,7 @@ export default function Show(props: ShowProps) {
       </head>
       <body>
         <h1>
-          {pet.name} <a href={`/pet/${pet.id}/edit`}>edit</a>
+          {pet.name} <a href={`/pet/${pet.id ?? ""}/edit`}>edit</a>
         </h1>
         <p>You are viewing {pet.name}</p>
       </body>

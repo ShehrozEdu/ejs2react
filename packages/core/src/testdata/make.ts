@@ -42,6 +42,11 @@ export function makeDatasets(shape: Shape): Dataset[] {
 function makeShape(shape: Shape, mode: Mode): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(shape)) {
+    // compared with null (`x !== null`): "empty" takes the null branch
+    if (field.nullable && mode === "empty") {
+      out[key] = null;
+      continue;
+    }
     // Optional values are `undefined` in "empty"/"single": tests the missing
     // path. The key stays present, because EJS evaluates templates inside
     // `with (locals)`, where an absent key is a ReferenceError (Express apps

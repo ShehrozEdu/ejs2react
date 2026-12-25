@@ -32,9 +32,99 @@ describe("inferProps", () => {
     expect(props(list)).toBe(
       lines("items: (string | {", "  name: string | number;", "})[];"),
     );
-    // reversed operands and !== mean the same (and typeof makes it optional)
+    // reversed operands and !== mean the same; user.name runs when user is
+    // undefined too (typeof undefined !== "string"), so user is required
     expect(props(`<%= 'string' !== typeof user ? user.name : user %>`)).toBe(
-      lines("user?: string | {", "  name: string | number;", "};"),
+      lines("user: string | {", "  name: string | number;", "};"),
+    );
+  });
+
+  it("a local from filter/slice is the same list: its fields type the data", () => {
+    const source = `<% const inCat = products.filter(function (p) { return p.on; }); %>
+<% inCat.slice(0, 3).forEach(function (p) { %><a href="<%= p.slug %>"><%= p.name %></a><% }) %>`;
+    expect(props(source)).toBe(
+      lines(
+        "products: {",
+        "  name: string | number;",
+        "  on: boolean;", // only tested, by the filter callback
+        "  slug: string;",
+        "}[];",
+      ),
+    );
+  });
+
+  it("values read with a computed key: Record<string, T>", () => {
+    expect(
+      props(
+        "<% cats.forEach(function (c) { %><b><%= counts[c.slug] || 0 %></b><% }) %>",
+      ),
+    ).toBe(
+      lines(
+        "cats: {",
+        "  slug: string | number;",
+        "}[];",
+        "counts: Record<string, string | number>;",
+      ),
+    );
+  });
+
+  it("x !== null: T | null (not optional), so the check narrows it", () => {
+    expect(
+      props("<% if (p.sale !== null) { %><b><%= p.sale * 2 %></b><% } %>"),
+    ).toBe(lines("p: {", "  sale: number | null;", "};"));
+  });
+
+  it("a === b between two data values: they share a type", () => {
+    // cat is tested (so optional), and compared with a string: a string
+    expect(
+      props(
+        `<a href="<%= c.slug %>">x</a><% if (c.slug === cat) { %>!<% } %><%= cat ? 'yes' : 'no' %>`,
+      ),
+    ).toBe(lines("c: {", "  slug: string;", "};", "cat?: string;"));
+    // a ?? b too
+    expect(props("<%= x.n * 2 %><%= x.m ?? x.n %>")).toBe(
+      lines("x: {", "  m?: number;", "  n: number;", "};"),
+    );
+  });
+
+  it("helper arguments are printable; reduce's second parameter is an element", () => {
+    expect(props("<%= fmt(o.total) %>")).toBe(
+      lines(
+        "fmt: (...args: any[]) => any;",
+        "o: {",
+        "  total: string | number;",
+        "};",
+      ),
+    );
+    expect(
+      props("<%= xs.reduce(function (s, x) { return s + x.n; }, 0) %>"),
+    ).toBe(lines("xs: {", "  n: number;", "}[];"));
+  });
+
+  it("read unguarded somewhere: required, even if tested elsewhere", () => {
+    expect(props("<% if (user) { %>hi<% } %><p><%= user.name %></p>")).toBe(
+      lines("user: {", "  name: string | number;", "};"),
+    );
+    // only read inside the guard: optional
+    expect(props("<% if (user) { %><p><%= user.name %></p><% } %>")).toBe(
+      lines("user?: {", "  name: string | number;", "};"),
+    );
+    expect(props("<%= user && user.name ? user.name : 'Guest' %>")).toBe(
+      lines("user?: {", "  name?: string | number;", "};"),
+    );
+  });
+
+  it("Math.min.apply(null, xs.map(…)): the mapped values are numbers", () => {
+    expect(
+      props(
+        "<%= Math.min.apply(null, ps.map(function (p) { return p.a ?? p.b; })) %>",
+      ),
+    ).toBe(lines("ps: {", "  a?: number;", "  b: number;", "}[];"));
+  });
+
+  it("const x = user.name: x is user.name", () => {
+    expect(props("<% const n = user.name; %><p><%= n %></p>")).toBe(
+      lines("user: {", "  name: string | number;", "};"),
     );
   });
 
@@ -131,7 +221,7 @@ describe("inferProps", () => {
       lines(
         "formatDate: (...args: any[]) => any;",
         "post: {",
-        "  date: unknown;",
+        "  date: string | number;", // a helper's argument: printed by it
         "};",
       ),
     );

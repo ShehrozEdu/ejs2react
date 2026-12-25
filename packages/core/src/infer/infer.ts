@@ -12,6 +12,7 @@ import {
   type AnyNode,
   type Expression,
   type Pattern,
+  type VariableDeclarator,
 } from "acorn";
 import { assertNever, type Node } from "../ir/types";
 import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
@@ -28,14 +29,28 @@ type Hint =
   | "date"
   | "lengthy"
   /** `typeof x === "string"`: x may be a string (and an object, if it has fields). */
-  | "orString";
+  | "orString"
+  /** `x !== null`: x may be null. */
+  | "null"
+  /** Passed to a helper (`formatPrice(x)`): string | number, if nothing else says. */
+  | "argument";
 
 /** Mutable evidence about one data path. */
 class Facts {
   readonly hints = new Set<Hint>();
   readonly fields = new Map<string, Facts>();
   element: Facts | undefined;
+  /** The values read with a computed key: `counts[c.slug]`. */
+  index: Facts | undefined;
   tested = false;
+  /** Read from (`x.name`) outside any check of x: it must be there. */
+  unguarded = false;
+
+  anyKey(): Facts {
+    this.hints.add("object");
+    this.index ??= new Facts();
+    return this.index;
+  }
 
   field(name: string): Facts {
     let f = this.fields.get(name);
@@ -127,6 +142,20 @@ const ARRAY_METHODS = new Set([
   "unshift",
   "splice",
   "entries",
+  "slice",
+  "concat",
+  "toSorted",
+  "toReversed",
+]);
+/** Array methods that return (a part of) the same list: same element type. */
+const SAME_LIST_METHODS = new Set([
+  "filter",
+  "slice",
+  "sort",
+  "reverse",
+  "concat",
+  "toSorted",
+  "toReversed",
 ]);
 /** Array methods whose callback's first parameter is one element. */
 const CALLBACK_METHODS = new Set([
@@ -174,7 +203,23 @@ export type InferOptions = {
 /** A local variable either aliases a data path (loop item) or is opaque. */
 class Scope {
   private readonly vars = new Map<string, Facts | null>();
-  constructor(private readonly parent?: Scope) {}
+  /** Values checked on the way here (`if (user) { … }`): reading them is safe. */
+  private readonly guards: ReadonlySet<Facts>;
+  constructor(
+    private readonly parent?: Scope,
+    guards: readonly Facts[] = [],
+  ) {
+    this.guards = new Set(guards);
+  }
+
+  guarded(f: Facts): boolean {
+    return this.guards.has(f) || (this.parent?.guarded(f) ?? false);
+  }
+
+  /** A child scope where `checked` are known to be there. */
+  guardedBy(checked: readonly Facts[]): Scope {
+    return new Scope(this, checked);
+  }
 
   declare(name: string, facts: Facts | null): void {
     this.vars.set(name, facts);
@@ -206,6 +251,12 @@ export class PropsInference {
    * `item` like an element of `list`.
    */
   private readonly pairs = new WeakMap<Facts, Facts>();
+  /**
+   * Values that hold the same kind of thing: `a === b`, `a ?? b`, `a || b`.
+   * Before resolving, each side gets the other's scalar hints, so
+   * `c.slug === category` makes category a string like c.slug.
+   */
+  private readonly same: [Facts, Facts][] = [];
 
   constructor(private readonly options: InferOptions = {}) {}
 
@@ -216,7 +267,26 @@ export class PropsInference {
 
   /** The props of the component, as data. */
   shape(): Shape {
+    this.shareHints();
     return resolveFields(this.roots);
+  }
+
+  private shareHints(): void {
+    for (let changed = true, rounds = 0; changed && rounds < 10; rounds++) {
+      changed = false;
+      for (const [a, b] of this.same) {
+        for (const h of SCALAR_HINTS) {
+          if (a.hints.has(h) && !b.hints.has(h)) {
+            b.hints.add(h);
+            changed = true;
+          }
+          if (b.hints.has(h) && !a.hints.has(h)) {
+            a.hints.add(h);
+            changed = true;
+          }
+        }
+      }
+    }
   }
 
   private node(n: Node, scope: Scope): void {
@@ -234,11 +304,12 @@ export class PropsInference {
       case "expr":
         this.expression(n.code, scope, "printed");
         return;
-      case "if":
-        this.expression(n.test, scope, "tested");
-        this.addNodes(n.then, scope.child());
+      case "if": {
+        const checked = this.condition(n.test, scope);
+        this.addNodes(n.then, scope.guardedBy(checked));
         if (n.else) this.addNodes(n.else, scope.child());
         return;
+      }
       case "loop": {
         const list = this.expression(n.list, scope, "looped");
         const inner = scope.child();
@@ -320,6 +391,58 @@ export class PropsInference {
     return sources[0];
   }
 
+  /** An `if` test: marks what it checks as tested, and returns it. */
+  private condition(code: string, scope: Scope): Facts[] {
+    let ast: Expression;
+    try {
+      ast = parseExpressionAt(code, 0, OPTIONS);
+    } catch {
+      return [];
+    }
+    return this.testedIn(ast, scope);
+  }
+
+  /**
+   * The values a condition checks, so the branch it guards can read them:
+   * `user` in `if (user)`, both in `user && user.name`, x in `x !== null`.
+   */
+  private testedIn(n: AnyNode, scope: Scope): Facts[] {
+    switch (n.type) {
+      case "LogicalExpression":
+        if (n.operator === "&&") {
+          const left = this.testedIn(n.left, scope);
+          return [...left, ...this.testedIn(n.right, scope.guardedBy(left))];
+        }
+        for (const f of this.values(n, scope)) f.tested = true;
+        return [];
+      case "Identifier":
+      case "MemberExpression":
+      case "ChainExpression": {
+        const f = this.use(n, scope);
+        if (!f) return [];
+        f.tested = true;
+        return [f];
+      }
+      case "BinaryExpression": {
+        this.use(n, scope);
+        if (n.operator !== "!==" && n.operator !== "!=") return [];
+        const other = isNullish(n.right)
+          ? n.left
+          : isNullish(n.left)
+            ? n.right
+            : undefined;
+        const f =
+          other && other.type !== "PrivateIdentifier"
+            ? this.use(other, scope)
+            : undefined;
+        return f ? [f] : [];
+      }
+      default:
+        for (const f of this.values(n, scope)) f.tested = true;
+        return [];
+    }
+  }
+
   /**
    * Analyze `n` and return every data path its value can come from:
    * `a || b` and `a ?? b` are a or b, `a && b` is b (a is only tested),
@@ -328,16 +451,22 @@ export class PropsInference {
   private values(n: AnyNode, scope: Scope): Facts[] {
     switch (n.type) {
       case "LogicalExpression": {
+        if (n.operator === "&&") {
+          // `a && b`: a is checked, then b is read where a is known to be there
+          const left = this.testedIn(n.left, scope);
+          return this.values(n.right, scope.guardedBy(left));
+        }
         const left = this.values(n.left, scope);
         for (const f of left) f.tested = true;
         const right = this.values(n.right, scope);
-        return n.operator === "&&" ? right : [...left, ...right];
+        // `a ?? b`, `a || b`: either one is the value, so the same kind
+        for (const l of left) for (const r of right) this.same.push([l, r]);
+        return [...left, ...right];
       }
       case "ConditionalExpression": {
-        const test = this.use(n.test, scope);
-        if (test) test.tested = true;
+        const checked = this.testedIn(n.test, scope);
         return [
-          ...this.values(n.consequent, scope),
+          ...this.values(n.consequent, scope.guardedBy(checked)),
           ...this.values(n.alternate, scope),
         ];
       }
@@ -350,6 +479,17 @@ export class PropsInference {
     }
   }
 
+  /**
+   * `const x = <data>`: x stands for that data (`const n = user.name`,
+   * `const shown = posts.filter(…)`), so what the template does with x types
+   * the data. Anything else (destructuring, computed values) is opaque.
+   */
+  private declare(d: VariableDeclarator, scope: Scope): void {
+    const facts = d.init ? this.use(d.init, scope) : undefined;
+    if (d.id.type === "Identifier") scope.declare(d.id.name, facts ?? null);
+    else for (const name of patternNames(d.id)) scope.declare(name, null);
+  }
+
   /** Plain scriptlet code: declares locals for the rest of this block. */
   private code(code: string, scope: Scope): void {
     let program;
@@ -360,10 +500,7 @@ export class PropsInference {
     }
     for (const s of program.body) {
       if (s.type === "VariableDeclaration") {
-        for (const d of s.declarations) {
-          if (d.init) this.use(d.init, scope);
-          for (const name of patternNames(d.id)) scope.declare(name, null);
-        }
+        for (const d of s.declarations) this.declare(d, scope);
       } else if (s.type === "FunctionDeclaration") {
         scope.declare(s.id.name, null);
         this.fn(s, scope);
@@ -423,15 +560,17 @@ export class PropsInference {
     }
   }
 
-  /** Analyze a function; returns the facts of an arrow's expression body. */
+  /** A callback: binds its parameters (data where known); returns what it returns. */
   private fn(
     f: Extract<AnyNode, { params: Pattern[] }>,
     scope: Scope,
     param0?: Facts | null,
+    param1?: Facts | null,
   ): Facts | undefined {
     const inner = scope.child();
+    const known = [param0, param1];
     f.params.forEach((p, i) => {
-      this.bind(p, i === 0 && param0 !== undefined ? param0 : null, inner);
+      this.bind(p, known[i] ?? null, inner);
     });
     return this.use(f.body, inner);
   }
@@ -463,6 +602,8 @@ export class PropsInference {
         }
         const obj =
           n.object.type === "Super" ? undefined : this.use(n.object, scope);
+        // `user.name` outside any check of user: user must be there
+        if (obj && !n.optional && !scope.guarded(obj)) obj.unguarded = true;
         if (!n.computed && n.property.type === "Identifier") {
           if (!obj) return undefined;
           if (n.property.name === "length") {
@@ -476,12 +617,16 @@ export class PropsInference {
         if (key.type === "Literal" && typeof key.value === "string")
           return obj?.field(key.value);
         // obj[key]: the key expression is analyzed too (it may read data)
-        if (key.type !== "PrivateIdentifier") this.use(key, scope);
+        const keyFacts =
+          key.type !== "PrivateIdentifier" ? this.use(key, scope) : undefined;
         if (key.type === "Literal" && typeof key.value === "number")
           return obj?.items();
         if (key.type === "Identifier" && scope.lookup(key.name).found)
           return obj?.items();
-        return undefined;
+        if (!obj || obj.hints.has("array")) return undefined;
+        // counts[c.slug]: a lookup table, keyed by data
+        keyFacts?.hints.add("printable");
+        return obj.anyKey();
       }
       case "ChainExpression":
         return this.use(n.expression, scope);
@@ -493,6 +638,14 @@ export class PropsInference {
           callee.property.type === "Identifier"
         ) {
           const method = callee.property.name;
+          // Math.min.apply(null, xs) / Math.max.apply(null, xs): numbers
+          if (method === "apply" && isMathCall(callee.object, scope)) {
+            const [, list] = n.arguments;
+            for (const a of n.arguments) this.use(a, scope);
+            if (list && list.type !== "SpreadElement")
+              this.use(list, scope)?.items().hints.add("number");
+            return undefined;
+          }
           const obj =
             callee.object.type === "Super"
               ? undefined
@@ -503,8 +656,27 @@ export class PropsInference {
             callee.object.name === "Math" &&
             !scope.lookup("Math").found
           ) {
-            for (const a of n.arguments)
-              this.use(a, scope)?.hints.add("number");
+            for (const a of n.arguments) {
+              // Math.min(...xs): xs holds numbers
+              if (a.type === "SpreadElement")
+                this.use(a.argument, scope)?.items().hints.add("number");
+              else this.use(a, scope)?.hints.add("number");
+            }
+            return undefined;
+          }
+          // xs.reduce((sum, x) => …, 0): x is an element; a number start
+          // makes the running value a number
+          if (
+            method === "reduce" &&
+            (first?.type === "ArrowFunctionExpression" ||
+              first?.type === "FunctionExpression")
+          ) {
+            const acc = new Facts();
+            const start = rest[0];
+            if (start?.type === "Literal" && typeof start.value === "number")
+              acc.hints.add("number");
+            for (const a of rest) this.use(a, scope);
+            this.fn(first, scope, acc, obj ? obj.items() : null);
             return undefined;
           }
           if (obj && STRING_METHODS.has(method)) obj.hints.add("string");
@@ -525,15 +697,36 @@ export class PropsInference {
             // filter/find/some/every use the callback's result as a test
             if (result && PREDICATE_METHODS.has(method)) result.tested = true;
             for (const a of rest) this.use(a, scope);
+            // xs.map(x => x.price): a list of what the callback returns
+            if (method === "map") {
+              const mapped = new Facts();
+              mapped.hints.add("array");
+              if (result) mapped.element = result;
+              return mapped;
+            }
           } else {
             for (const a of n.arguments) this.use(a, scope);
           }
-          return method === "find" ? obj?.items() : undefined;
+          if (method === "find") return obj?.items();
+          // xs.filter(…), xs.slice(…): the same list, so fields read from the
+          // result type xs's elements
+          return SAME_LIST_METHODS.has(method) ? obj : undefined;
         }
         const fn =
           callee.type === "Super" ? undefined : this.use(callee, scope);
         fn?.hints.add("function");
-        for (const a of n.arguments) this.use(a, scope);
+        // encodeURIComponent(x) needs x (TypeScript won't take undefined)
+        const global =
+          callee.type === "Identifier" &&
+          GLOBALS.has(callee.name) &&
+          !scope.lookup(callee.name).found;
+        for (const a of n.arguments) {
+          const arg = this.use(a, scope);
+          if (!arg) continue;
+          // a helper's argument: printed by it, most likely (the weakest guess)
+          if (fn) arg.hints.add("argument");
+          if (global && !scope.guarded(arg)) arg.unguarded = true;
+        }
         return undefined;
       }
       case "BinaryExpression": {
@@ -548,9 +741,16 @@ export class PropsInference {
           left?.hints.add("number");
           right?.hints.add("number");
         }
+        // sum + x.price: + next to a number adds numbers
+        if (n.operator === "+") {
+          if (isNumber(left, n.left)) right?.hints.add("number");
+          if (isNumber(right, n.right)) left?.hints.add("number");
+        }
         if (["===", "!==", "==", "!="].includes(n.operator)) {
-          compareWith(left, n.right);
-          compareWith(right, n.left);
+          const loose = n.operator === "==" || n.operator === "!=";
+          compareWith(left, n.right, loose);
+          compareWith(right, n.left, loose);
+          if (left && right) this.same.push([left, right]);
           // typeof x === "string", either way round
           const checked =
             typeofString(n.left, n.right) ?? typeofString(n.right, n.left);
@@ -595,10 +795,7 @@ export class PropsInference {
         this.fn(n, scope);
         return undefined;
       case "VariableDeclaration":
-        for (const d of n.declarations) {
-          if (d.init) this.use(d.init, scope);
-          for (const name of patternNames(d.id)) scope.declare(name, null);
-        }
+        for (const d of n.declarations) this.declare(d, scope);
         return undefined;
       case "ForOfStatement":
       case "ForInStatement": {
@@ -618,10 +815,17 @@ export class PropsInference {
         return undefined;
       }
       case "BlockStatement": {
+        // a function body: its value is what its (last top-level) return gives
         const inner = scope.child();
-        for (const s of n.body) this.use(s, inner);
-        return undefined;
+        let returned: Facts | undefined;
+        for (const s of n.body) {
+          const f = this.use(s, inner);
+          if (s.type === "ReturnStatement") returned = f;
+        }
+        return returned;
       }
+      case "ReturnStatement":
+        return n.argument ? this.use(n.argument, scope) : undefined;
       case "Property":
         if (n.computed) this.use(n.key, scope);
         this.use(n.value, scope);
@@ -687,13 +891,53 @@ function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
     case "object":
       f.hints.add("object");
       if (t.orString) f.hints.add("orString");
+      if (t.index) applyInferred(f.anyKey(), t.index, false);
       for (const [key, field] of Object.entries(t.fields)) {
         applyInferred(f.field(key), field.type, field.optional);
+        if (field.nullable) f.field(key).hints.add("null");
       }
       return;
     default:
       assertNever(t);
   }
+}
+
+/** Hints that pass between values of the same kind (`a === b`, `a ?? b`). */
+const SCALAR_HINTS: readonly Hint[] = [
+  "string",
+  "number",
+  "boolean",
+  "printable",
+  "date",
+];
+
+/** `null` or `undefined` */
+function isNullish(n: AnyNode): boolean {
+  return (
+    (n.type === "Literal" && n.value === null) ||
+    (n.type === "Identifier" && n.name === "undefined")
+  );
+}
+
+/** A number literal, or a value already known to be a number. */
+function isNumber(f: Facts | undefined, n: AnyNode): boolean {
+  return (
+    (n.type === "Literal" && typeof n.value === "number") ||
+    (f?.hints.has("number") ?? false)
+  );
+}
+
+/** `Math.min` / `Math.max` (not a local called Math). */
+function isMathCall(n: AnyNode, scope: Scope): boolean {
+  return (
+    n.type === "MemberExpression" &&
+    !n.computed &&
+    n.object.type === "Identifier" &&
+    n.object.name === "Math" &&
+    !scope.lookup("Math").found &&
+    n.property.type === "Identifier" &&
+    (n.property.name === "min" || n.property.name === "max")
+  );
 }
 
 /** `typeof x` compared with `"string"`: returns x. */
@@ -706,11 +950,25 @@ function typeofString(side: AnyNode, other: AnyNode): AnyNode | undefined {
     : undefined;
 }
 
-/** `x === "a"` → x is a string. */
-function compareWith(f: Facts | undefined, other: AnyNode): void {
-  if (!f || other.type !== "Literal") return;
-  if (other.value === null) f.tested = true;
-  else if (typeof other.value === "string") f.hints.add("string");
+/**
+ * `x === "a"` → x is a string. `x !== null` → x may be null (`T | null`);
+ * `x == null` and `x === undefined` → x may also be missing (optional).
+ */
+function compareWith(
+  f: Facts | undefined,
+  other: AnyNode,
+  loose = false,
+): void {
+  if (!f) return;
+  if (other.type === "Identifier" && other.name === "undefined") {
+    f.tested = true;
+    return;
+  }
+  if (other.type !== "Literal") return;
+  if (other.value === null) {
+    f.hints.add("null");
+    if (loose) f.tested = true;
+  } else if (typeof other.value === "string") f.hints.add("string");
   else if (typeof other.value === "number") f.hints.add("number");
   else if (typeof other.value === "boolean") f.hints.add("boolean");
 }
@@ -718,10 +976,13 @@ function compareWith(f: Facts | undefined, other: AnyNode): void {
 function resolve(f: Facts): Inferred {
   const h = f.hints;
   if (h.has("function")) return { kind: "function" };
-  if (f.fields.size > 0)
-    return h.has("orString")
-      ? { kind: "object", fields: resolveFields(f.fields), orString: true }
-      : { kind: "object", fields: resolveFields(f.fields) };
+  const index = f.index && !h.has("array") && !h.has("lengthy");
+  if (f.fields.size > 0 || index) {
+    const out: Inferred = { kind: "object", fields: resolveFields(f.fields) };
+    if (h.has("orString")) out.orString = true;
+    if (index && f.index) out.index = resolve(f.index);
+    return out;
+  }
   if (
     h.has("lengthy") &&
     !h.has("array") &&
@@ -743,7 +1004,7 @@ function resolve(f: Facts): Inferred {
   if (h.has("number")) return { kind: "number" };
   if (h.has("string")) return { kind: "string" };
   if (h.has("boolean")) return { kind: "boolean" };
-  if (h.has("printable")) return { kind: "printable" };
+  if (h.has("printable") || h.has("argument")) return { kind: "printable" };
   if (f.tested) return { kind: "boolean" };
   return { kind: "unknown" };
 }
@@ -754,8 +1015,10 @@ function resolveFields(map: ReadonlyMap<string, Facts>): Shape {
     const type = resolve(f);
     const field: Field = {
       type,
-      optional: f.tested && type.kind !== "boolean",
+      // tested somewhere, but read unguarded elsewhere: it must be there
+      optional: f.tested && !f.unguarded && type.kind !== "boolean",
     };
+    if (f.hints.has("null")) field.nullable = true;
     shape[name] = field;
   }
   return shape;

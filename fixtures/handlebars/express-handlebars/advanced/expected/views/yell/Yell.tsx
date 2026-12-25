@@ -2,7 +2,7 @@ import Title from "./partials/page/Title";
 import Nav from "./partials/page/Nav";
 
 export type YellProps = {
-  message: unknown;
+  message: string | number;
   title: string | number;
   yell: (...args: any[]) => any;
 };

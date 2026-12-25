@@ -186,7 +186,19 @@ function pick(value, type) {
   if (value === null || value === undefined) return value;
   switch (type.kind) {
     case "object":
-      return typeof value === "object" ? pickFields(value, type.fields) : value;
+      if (typeof value !== "object") return value; // string | object: a string
+      // a lookup table read with a computed key (counts[c.slug]): the page
+      // may read any key, so every key goes
+      if (type.index) {
+        const out = {};
+        for (const [key, v] of Object.entries(value))
+          out[key] = pick(
+            v,
+            type.fields[key] ? type.fields[key].type : type.index,
+          );
+        return out;
+      }
+      return pickFields(value, type.fields);
     case "array":
       return Array.isArray(value) ? value.map((v) => pick(v, type.of)) : value;
     case "date":
