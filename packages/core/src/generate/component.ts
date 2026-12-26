@@ -3,6 +3,7 @@
 import * as estree from "prettier/plugins/estree";
 import * as typescript from "prettier/plugins/typescript";
 import * as prettier from "prettier/standalone";
+import ts from "typescript";
 import type { Node } from "../ir/types";
 import { inferProps } from "../infer/infer";
 import { printShape, type Shape } from "../infer/types";
@@ -10,7 +11,7 @@ import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
 import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
 import { componentName } from "./naming";
-import { assertFound } from "./non-null";
+import { satisfyStrict } from "./non-null";
 
 export { componentName };
 import {
@@ -129,7 +130,10 @@ export async function generateComponent(
     name: options.name,
     propsTypeName: `${options.name}Props`,
     propsType: printShape(props),
-    propNames: Object.keys(props).sort(),
+    // `const title = locals.title || "x"`: the page's own name wins
+    propNames: Object.keys(props)
+      .filter((name) => !declaredIn(statements).has(name))
+      .sort(),
     imports,
     helpers: [...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
     statements,
@@ -138,7 +142,7 @@ export async function generateComponent(
   });
 
   try {
-    const code = await prettier.format(assertFound(source), {
+    const code = await prettier.format(satisfyStrict(source), {
       parser: "typescript",
       plugins: [estree, typescript],
     });
@@ -155,6 +159,26 @@ export async function generateComponent(
       message: `The generated component isn't valid TSX (${e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e)}). This is a bug in ejs2react, or an expression it can't handle.\n\n${source}`,
     });
   }
+}
+
+/** The names the component's own statements declare. */
+function declaredIn(statements: readonly string[]): Set<string> {
+  const names = new Set<string>();
+  const add = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else for (const e of name.elements) if (ts.isBindingElement(e)) add(e.name);
+  };
+  const file = ts.createSourceFile(
+    "statements.ts",
+    statements.join("\n"),
+    ts.ScriptTarget.Latest,
+  );
+  for (const s of file.statements) {
+    if (ts.isVariableStatement(s))
+      for (const d of s.declarationList.declarations) add(d.name);
+    if (ts.isFunctionDeclaration(s) && s.name) names.add(s.name.text);
+  }
+  return names;
 }
 
 /** "partials/header" → `import Header from "./partials/Header"` */

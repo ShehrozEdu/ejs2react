@@ -204,6 +204,96 @@ const PATTERNS: Record<string, string> = {
 </ul>`,
 };
 
+async function converted(
+  files: Record<string, string>,
+  entry: string,
+): Promise<{ code: (module: string) => string }> {
+  const r = await convertTemplate({ entry, load: loader(files) });
+  if (!r.ok) throw new Error(r.error.message);
+  expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  return {
+    code: (module) =>
+      r.value.files.find((x) => x.module === module)?.component.code ?? "",
+  };
+}
+
+describe("locals.x", () => {
+  it("is x, so TypeScript knows it's there after the check", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs":
+          "<% if (locals.crumbs) { %><ol><% crumbs.forEach(c => { %><li><%= c %></li><% }) %></ol><% } %>",
+      },
+      "a.ejs",
+    );
+    expect(code("A")).not.toContain("locals");
+  });
+
+  it("stays when a local has the same name", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs":
+          "<% const title = locals.title || 'none'; %><h1><%= title %></h1>",
+      },
+      "a.ejs",
+    );
+    expect(code("A")).toContain("locals.title");
+  });
+
+  it("in a layout partial: the include's own argument", async () => {
+    await converted(
+      {
+        "a.ejs":
+          "<%- include('top', { crumbs: ['a', 'b'], kind: 'x' }) %><p>x</p></main></body></html>",
+        "top.ejs":
+          "<html><body><% if (locals.crumbs) { %><ol><% crumbs.forEach(c => { %><li><%= c %></li><% }) %></ol><% } %><%- include('k', { kind }) %><% ms.forEach(({ kind, text }) => { %><i class=\"<%= kind %>\"><%= text %></i><% }) %><main>",
+        "k.ejs": "<b><%= kind %></b>",
+      },
+      "a.ejs",
+    );
+  });
+});
+
+describe("a partial that ends with a line break", () => {
+  it("keeps a visible space when both sides are inline", async () => {
+    await converted(
+      {
+        "a.ejs":
+          "<form><%- include('csrf') %><button>Sign out</button></form><p>by <%- include('who') %>, <%- include('who') %></p>",
+        "csrf.ejs": `<input type="hidden" name="_csrf" value="<%= token %>">\n`,
+        "who.ejs": "<b><%= name %></b>\n",
+      },
+      "a.ejs",
+    );
+  });
+});
+
+describe("types the page's own code needs", () => {
+  it("parameters get a type, and an index read is asserted like the template assumes", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs":
+          "<% const cap = s => s[0].toUpperCase() + s.slice(1); function two(a, { b }, c = {}) { return a + b; } %><p><%= cap('ab') %> <%= two(1, { b: 2 }) %></p>",
+      },
+      "a.ejs",
+    );
+    expect(code("A")).toContain("(s: any) => s[0]!.toUpperCase()");
+    expect(code("A")).toContain("two(a: any, { b }: any, c: any = {})");
+  });
+});
+
+describe("an XML template (an RSS feed)", () => {
+  it("isn't a page: refused, so the server keeps rendering it", async () => {
+    const r = await convertTemplate({
+      entry: "feed.ejs",
+      load: loader({
+        "feed.ejs": `<?xml version="1.0"?>\n<rss><% items.forEach(i => { %><title><%= i %></title><% }) %></rss>`,
+      }),
+    });
+    expect(r.ok ? "" : r.error.message).toMatch(/XML/);
+  });
+});
+
 describe("a partial that includes itself", () => {
   const files = {
     "team.ejs": `<ul><% tree.forEach(node => { %><%- include('node', { node }) %><% }) %></ul>`,

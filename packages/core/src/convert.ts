@@ -8,7 +8,12 @@ import {
   type GeneratedComponent,
   type ReactVersion,
 } from "./generate/component";
-import { layoutEdges, type IncludeTarget, type RawHtml } from "./generate/jsx";
+import {
+  edgeSpaces,
+  layoutEdges,
+  type IncludeTarget,
+  type RawHtml,
+} from "./generate/jsx";
 import { inferProps } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
 import { unwrapDocument } from "./ir/document";
@@ -221,7 +226,12 @@ export async function convertTemplate(
         name,
         importPath: rel.startsWith(".") ? rel : `./${rel}`,
         // an inline partial keeps the space after it (ADR-020)
-        ...(partial ? { edges: layoutEdges(partial.nodes) } : {}),
+        ...(partial
+          ? {
+              edges: layoutEdges(partial.nodes),
+              spaces: edgeSpaces(partial.nodes),
+            }
+          : {}),
       });
     }
     let nodes = file.nodes;

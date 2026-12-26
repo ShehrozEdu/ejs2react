@@ -3,12 +3,12 @@
 
 import type { Node } from "../ir/types";
 import type { Issue } from "../issue";
-import { ok, type Result } from "../result";
+import { err, ok, type Result } from "../result";
 import { buildBlocks } from "./ejs/blocks";
 import { tokenizeEjs, type EjsToken } from "./ejs/tokenize";
 import { isHandlebars, parseHandlebars } from "./hbs/parse";
 import { buildTree } from "./html/build";
-import { inlinePartials, type InlineSource } from "./include";
+import { inlinePartials, plainLocals, type InlineSource } from "./include";
 import { createLocator } from "./locate";
 
 export type ParseOptions = {
@@ -24,6 +24,13 @@ export function parseTemplate(
 ): Result<Node[], Issue> {
   // .hbs / .handlebars: the Handlebars front end, the same IR (ADR-040)
   if (isHandlebars(options.file)) return parseHandlebars(source);
+  if (/^\s*<\?xml\b/.test(source))
+    return err({
+      code: "UNSUPPORTED_EJS_POSITION",
+      message:
+        "This template writes XML (a feed or a sitemap), not an HTML page. It should stay EJS: the server renders it as before.",
+      loc: createLocator(source)(0, 0),
+    });
   const tokens = tokenizeEjs(source);
   if (!tokens.ok) return tokens;
   let normalized = tokens.value.map(legacyInclude);
@@ -36,6 +43,7 @@ export function parseTemplate(
     if (!inlined.ok) return inlined;
     normalized = inlined.value.map(legacyInclude);
   }
+  normalized = plainLocals(normalized);
   const flows = buildBlocks(source, normalized);
   if (!flows.ok) return flows;
   const tree = buildTree(flows.value, normalized, createLocator(source));

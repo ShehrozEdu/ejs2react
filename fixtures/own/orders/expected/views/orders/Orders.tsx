@@ -22,19 +22,19 @@ export default function Orders(props: OrdersProps) {
       </thead>
       <tbody>
         {orders.map((__item, i) => (
-          <tr key={i} className={orders[i].amount > 100 ? "big" : ""}>
+          <tr key={i} className={orders[i]!.amount > 100 ? "big" : ""}>
             <td>{i + 1}</td>
-            <td>{orders[i].customer}</td>
+            <td>{orders[i]!.customer}</td>
             <td>
-              {orders[i].status === "paid" ? (
+              {orders[i]!.status === "paid" ? (
                 <span className="badge ok">Paid</span>
-              ) : orders[i].status === "pending" ? (
+              ) : orders[i]!.status === "pending" ? (
                 <span className="badge wait">Pending</span>
               ) : (
                 <span className="badge">Unknown</span>
               )}
             </td>
-            <td className="num">{orders[i].amount.toFixed(2)}</td>
+            <td className="num">{orders[i]!.amount.toFixed(2)}</td>
           </tr>
         ))}
       </tbody>

@@ -21,7 +21,16 @@ export type IncludeTarget = {
    * partials count as layout (they usually render whole lines).
    */
   edges?: Edges;
+  /** The partial's source starts / ends with whitespace (a last line break). */
+  spaces?: Edges;
 };
+
+/** Does a template start / end with whitespace? For `IncludeTarget.spaces`. */
+export function edgeSpaces(nodes: readonly Node[]): Edges {
+  const blank = (n: Node | undefined, at: RegExp): boolean =>
+    n?.kind === "text" && at.test(n.value);
+  return { start: blank(nodes[0], /^\s/), end: blank(nodes.at(-1), /\s$/) };
+}
 
 /** A template's own edges, for `IncludeTarget.edges`. */
 export function layoutEdges(nodes: readonly Node[]): Edges {
@@ -32,7 +41,9 @@ export function layoutEdges(nodes: readonly Node[]): Edges {
 }
 
 /** The edges of an included partial, when known. */
-type IncludeEdges = (path: string) => Edges | undefined;
+type IncludeEdges = (
+  path: string,
+) => { edges?: Edges; spaces?: Edges } | undefined;
 
 type Ctx = { inSvg: boolean; preserve: boolean };
 const ROOT: Ctx = { inSvg: false, preserve: false };
@@ -88,7 +99,7 @@ export class JsxPrinter {
   ) {}
 
   private readonly includeEdges: IncludeEdges = (path) =>
-    this.resolveInclude(path).edges;
+    this.resolveInclude(path);
 
   /** The component body: statements to hoist, plus the JSX to return. */
   body(nodes: readonly Node[]): { statements: string[]; jsx: string } {
@@ -109,8 +120,14 @@ export class JsxPrinter {
         const prev = nodes[i - 1];
         const next = nodes[i + 1];
         return this.child(n, ctx, {
-          start: prev === undefined ? edges.start : isLayout(prev, "end"),
-          end: next === undefined ? edges.end : isLayout(next, "start"),
+          start:
+            prev === undefined
+              ? edges.start
+              : isLayout(prev, "end", this.includeEdges),
+          end:
+            next === undefined
+              ? edges.end
+              : isLayout(next, "start", this.includeEdges),
         });
       })
       .join("");
@@ -444,7 +461,7 @@ function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
     case "expr":
       return false;
     case "include": {
-      const edges = includes?.(n.path);
+      const edges = includes?.(n.path)?.edges;
       return edges ? edges[side] : true;
     }
     case "code":
@@ -489,6 +506,7 @@ function clean(
 ): Node[] {
   if (ctx.preserve) return [...nodes];
   const out: Node[] = [];
+  nodes = withPartialSpaces(nodes, includes);
   nodes.forEach((n, i) => {
     if (n.kind !== "text") {
       out.push(n);
@@ -515,6 +533,40 @@ function clean(
     );
     out.push({ ...n, value: value.replace(/\s+/g, " ") });
   });
+  return out;
+}
+
+/**
+ * A partial's component drops the whitespace at its own edges, but in the
+ * page it may be visible (`<input>⏎<button>`): put it next to the include,
+ * where `clean` can see both neighbors.
+ */
+function withPartialSpaces(
+  nodes: readonly Node[],
+  includes: IncludeEdges | undefined,
+): Node[] {
+  const out: Node[] = [];
+  let pending = ""; // the space after the last include
+  for (const n of nodes) {
+    const spaces =
+      n.kind === "include" ? includes?.(n.path)?.spaces : undefined;
+    const before = pending + (spaces?.start ? "\n" : "");
+    pending = spaces?.end ? "\n" : "";
+    const last = out.at(-1);
+    if (before !== "" && n.kind === "text") {
+      out.push({ ...n, value: before + n.value });
+      continue;
+    }
+    if (before !== "") {
+      if (last?.kind === "text")
+        out[out.length - 1] = { ...last, value: last.value + before };
+      else out.push({ kind: "text", value: before, loc: n.loc });
+    }
+    out.push(n);
+  }
+  const end = nodes.at(-1);
+  if (pending !== "" && end)
+    out.push({ kind: "text", value: pending, loc: end.loc });
   return out;
 }
 
