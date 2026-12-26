@@ -452,3 +452,28 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision:** `switch (x) { case a: … break; case b: case c: … break; default: … }` becomes `if (x === a) … else if (x === b || x === c) … else …`, only when it's a plain chain: every case ends with `break` (or is the last), no other `break` inside, `default` last and alone, and `x` has no calls (it's evaluated once per case). Anything else stays refused.
 - **Alternatives:** an IIFE with the switch inside the JSX (valid, but unreadable generated code); a lookup object of JSX (only works when every case is a single expression).
 - **Why:** `===` per case is exactly switch's comparison, the if chain is what a person would write, and the IR already has `if`, so the generator and the proof need no change. Fall-through is rare and easy to get subtly wrong, so it isn't guessed.
+
+## ADR-049: Only proven, type-checked pages go into the React app
+
+- **Context:** TeamHub (our hard test app) converted 2 of 17 pages. One page with a type error stopped `npm run build` for the whole app, and a page that differed from its template was still used. The runtime also sent an object of unknown shape whole: `/api/team` answered with every user's password field.
+- **Decision:** a page goes into the React app only when it's proven (compared with data in it, not just the empty dataset), type-checks, and calls no helper that only exists on the server. Any other page stays EJS (ADR-039), the reason is printed, and ejs2react's version of it is written to `ejs2react-drafts/`, outside the app. The server never sends an object whose fields it doesn't know: it serves that page as EJS and warns once.
+- **Decision (helpers):** a page needs the fields its helpers read. `isOverdue(task)` reads `task.due`, which the template never mentions, so the server dropped it and "late" vanished without an error. Inference now reads the helper's source with the call's arguments (through other functions of its file, and functions declared in the template). An object given to a function it can't read (an npm package) keeps the page EJS.
+- **Alternatives:** put every page in and list the problems in the report (one bad page breaks the build, and a wrong page looks right); send unknown objects whole with a warning (leaks); send every field to be safe with helpers (leaks too).
+- **Why:** the tool's promise is that what's in the app is proven. EJS is always a correct fallback.
+- **Limit:** the proof uses generated data and stand-in helpers, so it couldn't see the missing `due`. Only the browser check (`--check`), which runs the real app, found it.
+
+## ADR-050: A partial chosen by name becomes an if chain over the folder's partials
+
+- **Context:** `include('widgets/' + widget.type)` picks a partial at run time; a React import can't.
+- **Decision:** when the path is a fixed folder plus one expression, the template becomes `type === "chart" ? <Chart/> : type === "stats" ? … : null`, over every template in that folder. Test data uses those names (`oneOf`), so each branch can be compared.
+- **Alternatives:** a lookup table of components (needs one props type for all of them); refusing (what it did before).
+- **Limit:** a name with no template throws in EJS and shows nothing in React. `verify --app` doesn't collect these partials yet.
+
+## ADR-051: A page sets its own `<html>` and `<body>` attributes
+
+- **Context:** in app mode the document has its own `<body>`, so `<body class="app">` was dropped with a warning. TeamHub's layout is a grid on `body.app`: every page looked broken. The browser check compared the body's content, not its attributes, so only the screenshots showed it.
+- **Decision:** the page component calls a small `useDocumentAttributes(html, body)` (a layout effect, written in the file), which sets the attributes while the page is shown and puts back what was there. `#root` is `display: contents`, so the page's elements are laid out as children of `<body>`. The browser check compares `<html>`/`<body>` attributes. `onload` and attributes inside an `if` still get a warning.
+- **Alternatives:** write them in index.html (wrong when they depend on the page or the user); a wrapper `<div>` with the class (`body.app` rules don't match it).
+- **Limit:** a CSS rule like `body > main` still doesn't match (`#root` is in between). With Next.js the attributes appear once the page's JavaScript runs. The render proof doesn't cover effects: the browser check does.
+- **Also in the check:** the old page is loaded by a second visitor (own cookies) to learn what differs per visitor, such as a session's CSRF token; both sides' `style` is written by the browser before comparing; a path that answers with a file to save is compared as a file.
+- **Next.js:** `proxy.ts` used to put an EJS page's body inside the app's document, without its styles and `<body>` attributes. It now sends anything that isn't a converted page (EJS, a feed, a download) out as the server sent it.

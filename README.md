@@ -97,6 +97,8 @@ cd converted && npm install && npm run dev
 
 Add `--check` (or run `ejs2react check` in the new folder) to install, type-check and build it, then run the old and the new app side by side and compare every page in Chrome or Edge: content, title, stylesheets, redirects, browser errors and a pixel-exact screenshot (ADR-027). Six apps pass (five Express examples and our own express-generator blog), 29 pages in all.
 
+Only pages that are proven and type-check go into the React app; the others stay EJS, with the reason and a draft in `ejs2react-drafts/` (ADR-049).
+
 Helper functions in `app.locals` (like `formatDate`) are copied to the browser when they only use what a browser has (ADR-028).
 
 Front-end libraries are recognized from the templates' script and link tags: jQuery, Bootstrap's bundle and others that work on the whole page load once in the new app's `index.html` (React doesn't run a `<script src>` it renders), and plugins a page has to start itself (Chart.js, Select2, DataTables…) are listed in the report with their React alternatives (ADR-041).
@@ -151,6 +153,8 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - Templates ejs2react can't convert (a `while` around HTML, say) aren't guessed: `--handoff` writes the task for your AI tool, and `verify` proves its answer. When the AI's test data comes from the AI too, read it: the proof only covers the branches that data runs. In app mode that data also decides which fields the server sends the page; `verify --app` warns about a field that never has a value (it's sent whole).
 - A template without `<!DOCTYPE html>` is drawn in quirks mode, and the React app can't be: margins and sizes can differ. `check` says when that's the reason; adding the doctype to the template fixes it.
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
+- The page's own scripts (`<script src="/js/app.js">`, inline `<script>`) don't run when React renders them. The report lists each one; move the code into a `useEffect`. Known libraries (jQuery, Bootstrap) are loaded in `index.html` (ADR-041).
+- A CSS rule like `body > main` doesn't match in the React app: `<div id="root">` is in between (ADR-051).
 - App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) aren't moved, and the report lists them.
 
 ## Docs
