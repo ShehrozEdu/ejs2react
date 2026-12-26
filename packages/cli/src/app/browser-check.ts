@@ -34,6 +34,8 @@ export type PageSnapshot = {
   title: string;
   /** Applied stylesheets in order: paths, or "<style> …" for inline ones. */
   stylesheets: string[];
+  /** Attributes of <html> and <body>: "body class" → "app". */
+  shell?: Record<string, string>;
   /** The page content: <body> of the old page, #root of the new one. */
   html: string;
 };
@@ -41,6 +43,12 @@ export type PageSnapshot = {
 export type CheckProblem =
   | { kind: "url"; expected: string; actual: string }
   | { kind: "title"; expected: string; actual: string }
+  | {
+      kind: "shell";
+      name: string;
+      expected: string | undefined;
+      actual: string | undefined;
+    }
   | { kind: "stylesheets"; expected: string[]; actual: string[] }
   | { kind: "dom"; diffs: DomDiff[] }
   | {
@@ -107,8 +115,8 @@ function diffKey(d: DomDiff): string | undefined {
 }
 
 /**
- * What changes between two loads of the same old page: a CSRF token, a
- * nonce, the time. Those parts can't match the new app either, so they're
+ * What changes between two visitors' loads of the same old page: a CSRF
+ * token, a nonce, the time. Those parts can't match the new app either, so they're
  * not compared. ("title" stands for the title.)
  */
 export function volatileParts(
@@ -117,6 +125,7 @@ export function volatileParts(
 ): Set<string> {
   const parts = new Set<string>();
   if (first.title !== second.title) parts.add("title");
+  for (const { name } of shellDiffs(first, second)) parts.add(name);
   for (const d of diffTrees(
     contentTree(first.html),
     contentTree(second.html),
@@ -125,6 +134,27 @@ export function volatileParts(
     if (key !== undefined) parts.add(key);
   }
   return parts;
+}
+
+/**
+ * <html> and <body> attributes that differ. One only the new page has counts
+ * on <body>; on <html> it doesn't (index.html has a `lang` for every page).
+ */
+function shellDiffs(
+  original: PageSnapshot,
+  react: PageSnapshot,
+): Extract<CheckProblem, { kind: "shell" }>[] {
+  const a = original.shell ?? {};
+  const b = react.shell ?? {};
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+    .filter((name) => name in a || name.startsWith("body "))
+    .filter((name) => a[name] !== b[name])
+    .map((name) => ({
+      kind: "shell",
+      name,
+      expected: a[name],
+      actual: b[name],
+    }));
 }
 
 /** Everything that differs between the old page and the new one. */
@@ -148,6 +178,9 @@ export function compareSnapshots(
       expected: original.stylesheets,
       actual: react.stylesheets,
     });
+  problems.push(
+    ...shellDiffs(original, react).filter((p) => !volatile.has(p.name)),
+  );
   const diffs = diffTrees(
     contentTree(original.html),
     contentTree(react.html),
@@ -200,6 +233,10 @@ export function formatProblem(p: CheckProblem): string[] {
       return [`ends at ${p.actual}, the old page at ${p.expected}`];
     case "title":
       return [`title "${p.actual}", was "${p.expected}"`];
+    case "shell":
+      return [
+        `<${p.name.split(" ")[0] ?? ""}> attribute ${p.name.split(" ")[1] ?? ""}: ${p.actual === undefined ? "missing" : JSON.stringify(p.actual)}, was ${p.expected === undefined ? "not there" : JSON.stringify(p.expected)}`,
+      ];
     case "stylesheets":
       return [
         `stylesheets [${p.actual.join(", ")}], were [${p.expected.join(", ")}]`,
@@ -435,7 +472,9 @@ export async function checkPages(
   };
   try {
     // navPage: the new app again, but going from page to page in-app
-    const [oldPage, newPage, navPage, diffPage] = await Promise.all([
+    // otherPage: the old app for another visitor (its own cookies)
+    const [oldPage, otherPage, newPage, navPage, diffPage] = await Promise.all([
+      open(),
       open(),
       open(),
       open(),
@@ -449,7 +488,9 @@ export async function checkPages(
     const listen = (page: Page, into: string[]) => {
       page.on("pageerror", (e) => into.push(e.message));
       page.on("console", (m) => {
-        if (m.type() === "error") into.push(m.text());
+        // a browser asks for the icon when it likes: not the page's error
+        if (m.type() === "error" && !/\/favicon\.ico$/.test(m.location().url))
+          into.push(m.text());
       });
     };
     listen(oldPage, oldErrors);
@@ -474,8 +515,9 @@ export async function checkPages(
             queue.push(next);
           }
         }
-        // the old page once more: what changes by itself isn't compared
-        const again = await snapshot(oldPage, o.original + path, "body");
+        // the old page for another visitor, who saw the same pages: what
+        // differs between those two (a session's CSRF token) isn't compared
+        const again = await snapshot(otherPage, o.original + path, "body");
         const volatile = volatileParts(before.page, again.page);
         // the new app from the previous page, through its own link handling
         let viaLink: PageSnapshot | undefined;
@@ -525,14 +567,20 @@ export async function checkPages(
             : {}),
         };
       } catch (e: unknown) {
+        const same = isDownload(e)
+          ? await sameFile(oldPage, newPage, o, path)
+          : undefined;
         check = {
           path,
-          problems: [
-            {
-              kind: "error",
-              message: e instanceof Error ? e.message : String(e),
-            },
-          ],
+          ...(same ? { ejs: true } : {}),
+          problems: same
+            ? []
+            : [
+                {
+                  kind: "error",
+                  message: e instanceof Error ? e.message : String(e),
+                },
+              ],
         };
       }
       checks.push(check);
@@ -542,6 +590,29 @@ export async function checkPages(
   } finally {
     await Promise.all(contexts.map((c) => c.close()));
   }
+}
+
+/** The path answers with a file to save, not a page (a CSV export). */
+function isDownload(e: unknown): boolean {
+  return e instanceof Error && e.message.includes("Download is starting");
+}
+
+/** Do both apps send the same file? (Asked with each side's cookies.) */
+async function sameFile(
+  oldPage: Page,
+  newPage: Page,
+  o: CheckPagesOptions,
+  path: string,
+): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    oldPage.request.get(o.original + path),
+    newPage.request.get(o.react + path),
+  ]);
+  return (
+    a.status() === b.status() &&
+    a.headers()["content-type"] === b.headers()["content-type"] &&
+    (await a.body()).equals(await b.body())
+  );
 }
 
 function firstLines(text: string, lines: number, chars: number): string {
@@ -576,6 +647,12 @@ const SNAPSHOT_JS = `(selector) => {
     for (const o of root.querySelectorAll("option")) o.toggleAttribute("selected", o.selected);
     for (const i of root.querySelectorAll("input[type=checkbox], input[type=radio]"))
       i.toggleAttribute("checked", i.checked);
+    // React sets each style property, so the browser writes the attribute its
+    // way (#fff as rgb(255, 255, 255)): have it write both sides'
+    for (const e of root.querySelectorAll("[style]")) {
+      const css = e.style.cssText;
+      if (css) e.setAttribute("style", css); else e.removeAttribute("style");
+    }
     for (const e of root.querySelectorAll("[autofocus]")) e.removeAttribute("autofocus");
     const focused = document.activeElement;
     if (focused && focused !== document.body && root.contains(focused))
@@ -586,7 +663,15 @@ const SNAPSHOT_JS = `(selector) => {
     const text = (s.ownerNode && s.ownerNode.textContent) || "";
     return "<style> " + text.replace(/\\s+/g, " ").trim().slice(0, 60);
   });
+  const shell = {};
+  for (const e of [document.documentElement, document.body])
+    for (const a of e.attributes)
+      shell[e.localName + " " + a.name] =
+        a.name === "class" ? a.value.trim().split(/\\s+/).join(" ")
+        : a.name === "style" ? e.style.cssText
+        : a.value;
   return {
+    shell,
     url: location.pathname + location.search,
     title: document.title,
     stylesheets,
@@ -716,8 +801,8 @@ async function followLink(page: Page, path: string): Promise<PageSnapshot> {
   await page.evaluate(
     "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))",
   );
-  const { url, title, stylesheets, html } = await read(page, "#root");
-  return { url, title, stylesheets, html };
+  const { url, title, stylesheets, shell, html } = await read(page, "#root");
+  return { url, title, stylesheets, html, ...(shell ? { shell } : {}) };
 }
 
 function isSnapshot(v: unknown): v is PageSnapshot & { links: string[] } {

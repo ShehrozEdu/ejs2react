@@ -115,7 +115,11 @@ export function renderReact(
       throw new Error(`${entry} has no default export component`);
     // React reports problems (missing keys, bad nesting) through console.error.
     console.error = (...args: unknown[]) => {
-      warnings.push(args.map(String).join(" "));
+      const text = args.map(String).join(" ");
+      // React 18 says a layout effect does nothing on a server. That's right,
+      // and fine: the page's <body> attributes are set in the browser.
+      if (text.includes("useLayoutEffect does nothing on the server")) return;
+      warnings.push(text);
     };
     const html = runtime.renderToStaticMarkup(
       runtime.createElement(component, props) as never,

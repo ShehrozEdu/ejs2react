@@ -1,0 +1,16 @@
+<%- include('../partials/top') %>
+<% function bar(hours, limit) { %>
+  <span class="bar <%= hours > limit * 2 ? 'over' : '' %>"><% for (let i = 0; i < Math.min(hours, 12); i++) { %>▮<% } %></span>
+<% } %>
+<h1>Workload</h1>
+<table>
+  <% rows.forEach(row => { %>
+    <tr>
+      <th scope="row"><%= row.user.name %></th>
+      <td><% bar(row.hours, row.user.capacity) %></td>
+      <td><%= row.hours %>h in <%= plural(row.open.length, 'task') %></td>
+    </tr>
+  <% }) %>
+</table>
+<p><a href="/reports/budget">Budget</a> · <a href="/reports/timesheet">Timesheet</a></p>
+<%- include('../partials/bottom') %>

@@ -28,6 +28,14 @@ export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
 
 type Mode = "full" | "empty" | "single";
 
+/** The trees around a value: the type each name stands for, and how deep we are. */
+type Trees = ReadonlyMap<string, { type: Inferred; depth: number }>;
+/** What's around a value: its trees, and which item of a list it's in. */
+type Around = { trees: Trees; nth: number };
+const NOTHING: Around = { trees: new Map(), nth: 0 };
+/** A tree in the test data: the root, its children and theirs. */
+const TREE_DEPTH = 3;
+
 /** A string that breaks naive escaping: `&`, `<`, `>`, `'` and `"`. */
 export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
 
@@ -39,7 +47,11 @@ export function makeDatasets(shape: Shape): Dataset[] {
   }));
 }
 
-function makeShape(shape: Shape, mode: Mode): Record<string, unknown> {
+function makeShape(
+  shape: Shape,
+  mode: Mode,
+  around: Around = NOTHING,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(shape)) {
     // compared with null (`x !== null`): "empty" takes the null branch
@@ -55,17 +67,47 @@ function makeShape(shape: Shape, mode: Mode): Record<string, unknown> {
       out[key] = undefined;
       continue;
     }
-    out[key] = makeValue(field.type, mode, key);
+    out[key] = makeValue(field.type, mode, key, around);
   }
   return out;
 }
 
-function makeValue(t: Inferred, mode: Mode, key: string): unknown {
+function makeText(mode: Mode, key: string): string {
+  return mode === "empty" ? "" : mode === "full" ? TRICKY_STRING : key;
+}
+
+/** How many partials an item of this list can name (at least one item each). */
+function choices(item: Inferred): number {
+  if (item.kind === "string") return item.oneOf?.length ?? 0;
+  if (item.kind !== "object") return 0;
+  return Math.max(
+    0,
+    ...Object.values(item.fields).map((f) =>
+      f.type.kind === "string" ? (f.type.oneOf?.length ?? 0) : 0,
+    ),
+  );
+}
+
+function makeValue(
+  t: Inferred,
+  mode: Mode,
+  key: string,
+  around: Around = NOTHING,
+): unknown {
   switch (t.kind) {
+    case "self": {
+      const tree = around.trees.get(t.id);
+      return tree && tree.depth < TREE_DEPTH
+        ? makeValue(tree.type, mode, key, around)
+        : undefined;
+    }
     case "string":
+      // each list item names the next partial, so all of them are rendered
+      if (t.oneOf) return t.oneOf[around.nth % t.oneOf.length];
+      return makeText(mode, key);
     case "printable":
     case "unknown":
-      return mode === "empty" ? "" : mode === "full" ? TRICKY_STRING : key;
+      return makeText(mode, key);
     case "number":
       return mode === "empty" ? 0 : mode === "full" ? 42 : 1;
     case "boolean":
@@ -91,9 +133,13 @@ function makeValue(t: Inferred, mode: Mode, key: string): unknown {
           )
           .join(" ");
     case "array": {
-      const count = mode === "empty" ? 0 : mode === "full" ? 2 : 1;
+      // a tree ends somewhere: its leaves have no children
+      const tree = t.of.kind === "self" ? around.trees.get(t.of.id) : undefined;
+      if (tree && tree.depth >= TREE_DEPTH) return [];
+      const count =
+        mode === "empty" ? 0 : mode === "full" ? Math.max(2, choices(t.of)) : 1;
       const items = Array.from({ length: count }, (_, i) =>
-        makeValue(t.of, mode, `${key}${i + 1}`),
+        makeValue(t.of, mode, `${key}${i + 1}`, { ...around, nth: i }),
       );
       // string | object items: the full list has both, so both branches run
       if (mode === "full" && t.of.kind === "object" && t.of.orString)
@@ -103,7 +149,19 @@ function makeValue(t: Inferred, mode: Mode, key: string): unknown {
     case "object":
       // string | object: "single" takes the string branch
       if (t.orString && mode === "single") return key;
-      return makeShape(t.fields, mode === "empty" ? "single" : mode);
+      return makeShape(
+        t.fields,
+        mode === "empty" ? "single" : mode,
+        t.id === undefined
+          ? around
+          : {
+              ...around,
+              trees: new Map(around.trees).set(t.id, {
+                type: t,
+                depth: (around.trees.get(t.id)?.depth ?? 0) + 1,
+              }),
+            },
+      );
     default:
       return assertNever(t);
   }

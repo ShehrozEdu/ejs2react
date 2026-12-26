@@ -1,0 +1,21 @@
+<%- include('../partials/top') %>
+<h1><%- include('../partials/avatar', { person, size: 48 }) %> <%= person.name %></h1>
+<p><a href="mailto:<%= person.email %>"><%= person.email %></a></p>
+<form>
+  <% fields.forEach(field => { const id = 'f-' + field.name; %>
+    <div class="field">
+      <% if (field.type !== 'checkbox') { %><label for="<%= id %>"><%= field.label %></label><% } %>
+      <% if (field.type === 'select') { %>
+        <select id="<%= id %>" name="<%= field.name %>"><% field.options.forEach(o => { %><option<%= o === field.value ? ' selected' : '' %>><%= o %></option><% }) %></select>
+      <% } else if (field.type === 'textarea') { %>
+        <textarea id="<%= id %>" name="<%= field.name %>"><%= field.value %></textarea>
+      <% } else if (field.type === 'checkbox') { %>
+        <label><input type="checkbox" name="<%= field.name %>" <%= field.value ? 'checked' : '' %>> <%= field.label %></label>
+      <% } else { %>
+        <input id="<%= id %>" type="<%= field.type %>" name="<%= field.name %>" value="<%= field.value %>">
+      <% } %>
+      <% if (field.hint) { %><small class="hint"><%= field.hint %></small><% } %>
+    </div>
+  <% }) %>
+</form>
+<%- include('../partials/bottom') %>

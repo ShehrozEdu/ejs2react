@@ -316,3 +316,20 @@ The ejs_test_projects pack (5 template sets + a marketplace app we wrote) found 
 - [x] The space next to a `<select>` was dropped, and the proof missed it (the generator and normalizer shared a wrong "block" list); found by the pixel comparison
 - [ ] A block element made inline by CSS (`form { display: inline }`): the space next to it is dropped (ADR-020, known limits). Needs a decision: read the CSS, or keep more spaces
 - [ ] `--check` can't log in, so pages behind a login only compare the redirect
+
+### Phase 6: a hard app (TeamHub, 2026-12-26)
+
+TeamHub (`fixtures/apps/teamhub`) went from 2 of 17 pages in React to 12, all proven; the other 5 stay EJS.
+
+- [x] The server never sends an object whose fields it doesn't know (passwords in `/api/team`)
+- [x] Only proven, type-checked pages go into the app; one bad page can't break the build (ADR-049)
+- [x] The fields a helper reads count as the page's data (`isOverdue(task)` needs `task.due`) (ADR-049)
+- [x] `<html>`/`<body>` attributes, and `#root` with no box of its own (ADR-051)
+- [x] Partials chosen by name (ADR-050), partials that include themselves, `continue` in loops
+- [x] `Object.assign(app.locals, helpers)`, `URLSearchParams`, lost spaces, type errors
+- [x] The browser check: per-visitor tokens, colors written differently, file downloads, `<body>` attributes
+- [x] No icon in the app: index.html says so, or the browser's `/favicon.ico` requests use up one-time messages
+- [x] Next.js: a page that stays EJS, a feed or a download goes out as the server sent it
+- [ ] Run a page's own `<script src>` (now: a warning in the report). Needs a decision: when to run it again after an in-app link
+- [ ] `while` around HTML; a function that writes HTML; `</tr><tr>` inside an `if`; `<%= x && 'checked' %>` between attributes
+- [ ] `verify --app` for a page with partials chosen by name

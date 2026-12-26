@@ -1,5 +1,6 @@
 import {
   convertTemplate,
+  dirname,
   formatDiff,
   type ConvertResult,
   type Dataset,
@@ -46,6 +47,7 @@ export function App() {
       void convertTemplate({
         entry: example.entry,
         load: (path) => files[path],
+        list: (dir) => Object.keys(files).filter((f) => dirname(f) === dir),
         ...(data.kind === "datasets" ? { datasets: data.datasets } : {}),
       })
         .then(

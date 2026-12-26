@@ -288,3 +288,22 @@ describe("verify: end to end", () => {
     expect(report.verified).toBe(false); // nothing was compared
   });
 });
+
+describe("what counts as verified", () => {
+  const run = (names: string[], source: string) =>
+    convertAndVerify(
+      { "index.ejs": source },
+      "index.ejs",
+      names.map((name) => ({
+        name,
+        data: { xs: name === "empty" ? [] : [1] },
+      })),
+    );
+  const throws = "<% xs.forEach(x => { %><b><%= x.a.b %></b><% }) %><p>x</p>";
+  it("not a page where only the empty dataset could be compared", async () => {
+    expect((await run(["full", "empty"], throws)).verified).toBe(false);
+    expect(
+      (await run(["full", "empty"], "<p><%= xs.length %></p>")).verified,
+    ).toBe(true);
+  });
+});

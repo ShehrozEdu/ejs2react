@@ -1,0 +1,8 @@
+<%- include('../partials/top') %>
+<h1>Team</h1>
+<ul class="org"><% tree.forEach(node => { %><%- include('node', { node }) %><% }) %></ul>
+<% Object.entries(byRole).sort(([a], [b]) => a.localeCompare(b)).forEach(([role, people]) => { %>
+  <h2><%= role[0].toUpperCase() + role.slice(1) %>s (<%= people.length %>)</h2>
+  <p><%= people.map(p => p.name).join(', ') %></p>
+<% }) %>
+<%- include('../partials/bottom') %>

@@ -63,6 +63,7 @@ export function typecheckFiles(paths: readonly string[]): Issue[] {
   }
   const options: ts.CompilerOptions = {
     strict: true,
+    noUncheckedIndexedAccess: true, // like the generated app's tsconfig
     noEmit: true,
     skipLibCheck: true,
     target: ts.ScriptTarget.ES2022,

@@ -84,6 +84,8 @@ _(running list for interview prep: add each new concept with the file where it f
 - **`find` as a safe narrowing**: `AI_FIXERS.find((f) => f === opts.ai)` gives `"off" | "handoff" | … | undefined` from a plain `string`, with no cast (`cli/src/program.ts`)
 - **`Pick<T, K>`**: `Pick<ResolvedConfig, "ai" | "aiModel" | "aiBaseUrl">`, some fields of a type (`cli/src/commands/init.ts`)
 - **Three states in a return type**: `AiProvider | undefined | null`: not asked for, usage error (already printed), or the client (`cli/src/program.ts`)
+- **Rest parameters**: `fn(f, scope, ...known: (Facts | null)[])` takes any number of argument facts (`core/src/infer/infer.ts`)
+- **`Extract` in a return type**: `Extract<CheckProblem, { kind: "shell" }>[]`, one member of a union (`cli/src/app/browser-check.ts`)
 
 ---
 
@@ -97,6 +99,20 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-12-26: Phase 6: TeamHub, a hard app
+
+- **Done:** TeamHub (`fixtures/apps/teamhub`) went from 2 of 17 pages in React to 12, all proven and type-checked; the other 5 stay EJS, each with its reason. ADR-049 (which pages go in, helpers' data), ADR-050 (partials chosen by name), ADR-051 (`<body>` attributes).
+- **Results in Chrome:** TeamHub 30/30 URLs the same, as a Vite app and as a Next.js app (5 of the 30 are served as EJS or a file). Marketplace 20/20, the five pack apps 75/75.
+- **Logged-in flows** (a script, the same 13 steps in both apps: wrong password, login, move a task, comment, search, a form with errors, create, delete, 404, logout): the same. No password in any of the 24 answers it searched.
+- **Lessons:**
+  - "Proven" pages were still wrong in the real app. The proof uses generated data and stand-in helpers, so it couldn't know that `isOverdue(task)` needs `task.due`. The browser check, on the real app, found it.
+  - `check` said a one-time message was missing. The cause was the browser asking for `/favicon.ico` after every in-app link, which ran the login middleware and used the message up.
+  - A check that cries wolf hides real problems: 29 of 30 pages "differed" because of tokens and color spelling, with two real bugs among them.
+- **TS concepts:** rest parameters after typed ones (`...known: (Facts | null)[]`), `Extract` on a union return type (`Extract<CheckProblem, { kind: "shell" }>[]`), a class used as a scope chain with an optional parent, `Object.hasOwn` before reading a `Record`.
+- **Tests:** 470, `npm run check` green.
+- **Open questions:** when should a page's own `<script src>` run again after an in-app link? CSS-inline block elements (from Phase 5).
+- **Next task:** npm (0.7), then the scripts question.
 
 ### 2026-12-25: Phase 5: the marketplace converts completely
 

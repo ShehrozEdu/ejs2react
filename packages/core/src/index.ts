@@ -14,6 +14,8 @@ export { debugPrint } from "./ir/debug";
 export { visit, walk, childLists } from "./ir/walk";
 export type { NodeKind, NodeOf, Visitor } from "./ir/walk";
 export { inferProps, PropsInference } from "./infer/infer";
+export type { HelperSource } from "./infer/infer";
+export { opaqueFields } from "./infer/types";
 export {
   mergeInferred,
   mergeShapes,

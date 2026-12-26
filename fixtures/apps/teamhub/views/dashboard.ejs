@@ -1,0 +1,11 @@
+<%- include('partials/top') %>
+<h1><%= t('greeting', { name: user.name.split(' ')[0] }) %></h1>
+<div class="widgets">
+  <% for (const widget of widgets) { %>
+    <section class="widget widget-<%= widget.type %>">
+      <h2><%= widget.title %></h2>
+      <%- include('widgets/' + widget.type, { widget }) %>
+    </section>
+  <% } %>
+</div>
+<%- include('partials/bottom') %>

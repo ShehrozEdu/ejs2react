@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %> – <%= appName %></title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body class="app <%= isAdmin ? 'is-admin' : '' %>" data-page="<%= path %>">
+<%_ const isActive = (href) => href === '/' ? path === '/' : path.startsWith(href); _%>
+<aside class="sidebar" id="sidebar">
+  <a class="logo" href="/"><%= appName %></a>
+  <nav>
+    <ul>
+    <%_ for (const item of nav) { _%>
+      <%_ if (item.adminOnly && !isAdmin) continue; _%>
+      <li class="<%= isActive(item.href) ? 'active' : '' %>">
+        <a href="<%= item.href %>" <% if (isActive(item.href)) { %>aria-current="page"<% } %>>
+          <%= item.label %><% if (item.count) { %> <sup><%= item.count %></sup><% } %>
+        </a>
+      </li>
+    <%_ } _%>
+    </ul>
+  </nav>
+</aside>
+<div class="content">
+  <header class="bar">
+    <button type="button" id="menu" aria-controls="sidebar">☰</button>
+    <% if (locals.crumbs) { %>
+      <ol class="crumbs">
+        <% crumbs.forEach((c, i) => { %><li><% if (i < crumbs.length - 1) { %><a href="<%= c[1] %>"><%= c[0] %></a><% } else { %><%= c[0] %><% } %></li><% }) %>
+      </ol>
+    <% } %>
+    <% if (user) { %>
+    <div class="me">
+      <%- include('avatar', { person: user, size: 28 }) %>
+      <span><%= user.name %></span>
+      <form action="/auth/logout" method="post"><%- include('csrf') %><button class="link">Sign out</button></form>
+    </div>
+    <% } %>
+  </header>
+  <% messages.forEach(({ kind, text }) => { %>
+    <div class="message <%= kind %>" role="<%= kind === 'warning' ? 'alert' : 'status' %>"><%= text %></div>
+  <% }) %>
+  <main>

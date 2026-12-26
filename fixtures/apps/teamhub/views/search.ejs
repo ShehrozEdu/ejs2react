@@ -1,0 +1,25 @@
+<%- include('partials/top') %>
+<h1>Search</h1>
+<form action="/search">
+  <input type="search" name="q" value="<%= q %>" placeholder="Task title" aria-label="Task title">
+  <fieldset>
+    <legend>Status</legend>
+    <% columns.forEach(({ key, name }) => { %>
+      <label><input type="checkbox" name="status" value="<%= key %>" <%= status.includes(key) ? 'checked' : '' %>> <%= name %></label>
+    <% }) %>
+  </fieldset>
+  <button>Search</button>
+</form>
+<% if (results === null) { %>
+  <p class="muted">Type something to search all projects.</p>
+<% } else if (!results.length) { %>
+  <p>Nothing matches <q><%= q %></q>.</p>
+<% } else { %>
+  <p><%= plural(results.length, 'result') %></p>
+  <ul class="results">
+    <% results.forEach(r => { %>
+      <li><a href="/projects/<%= r.project.slug %>/tasks/<%= r.id %>"><%- highlight(r.title, q) %></a> <small>in <%= r.project.name %></small> <%- badge(r.status) %></li>
+    <% }) %>
+  </ul>
+<% } %>
+<%- include('partials/bottom') %>

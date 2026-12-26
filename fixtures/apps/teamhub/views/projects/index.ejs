@@ -1,0 +1,38 @@
+<%- include('../partials/top') %>
+<% const link = (extra) => '/projects?' + new URLSearchParams({ show, sort, view: layout, ...extra }).toString(); %>
+<h1>Projects <a class="button" href="/projects/new">New project</a></h1>
+<div class="toolbar">
+  <% ['active', 'archived', 'all'].forEach(s => { %><a class="tab <%= s === show ? 'on' : '' %>" href="<%= link({ show: s }) %>"><%= s[0].toUpperCase() + s.slice(1) %></a><% }) %>
+  <span>Sort: <% sorts.forEach((s, i) => { %><% if (i) { %> | <% } %><% if (s === sort) { %><b><%= s %></b><% } else { %><a href="<%= link({ sort: s }) %>"><%= s %></a><% } %><% }) %></span>
+  <a href="<%= link({ view: layout === 'grid' ? 'table' : 'grid' }) %>"><%= layout === 'grid' ? 'Table' : 'Grid' %> view</a>
+</div>
+<% if (!projects.length) { %>
+  <p class="muted"><%= t('empty.projects') %></p>
+<% } else if (layout === 'table') { %>
+  <table>
+    <thead><tr><th>Name</th><th>Owner</th><th>Tasks</th><th>Start</th></tr></thead>
+    <tbody>
+    <% projects.forEach(p => { %>
+      <tr class="<%= p.archived ? 'archived' : '' %>">
+        <td><a href="/projects/<%= p.slug %>"><%= p.name %></a></td>
+        <td><%= p.owner?.name ?? '—' %></td>
+        <td><%= p.tasks.length %></td>
+        <td><%= fmtDate(p.start) %></td>
+      </tr>
+    <% }) %>
+    </tbody>
+  </table>
+<% } else { %>
+  <div class="cards">
+    <% for (const p of projects) {
+         const open = p.tasks.filter(x => x.status !== 'done'); %>
+      <a class="card" href="/projects/<%= p.slug %>" style="border-top: 4px solid <%= p.color %>">
+        <h3><%= p.name %></h3>
+        <p><%= p.summary || 'No description.' %></p>
+        <p><%= t('tasks.count', { n: open.length, total: p.tasks.length }) %></p>
+        <span class="stack"><% p.members.slice(0, 3).forEach(m => { %><%- include('../partials/avatar', { person: m, size: 24 }) %><% }) %></span>
+      </a>
+    <% } %>
+  </div>
+<% } %>
+<%- include('../partials/bottom') %>

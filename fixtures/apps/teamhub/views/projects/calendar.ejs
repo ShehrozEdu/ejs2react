@@ -1,0 +1,15 @@
+<%- include('../partials/top', { crumbs: [['Projects', '/projects'], [project.name, '/projects/' + project.slug], ['Calendar', '']] }) %>
+<h1>June 2026</h1>
+<table class="calendar">
+  <thead><tr><% ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].forEach(d => { %><th><%= d %></th><% }) %></tr></thead>
+  <tbody>
+    <tr>
+    <% for (let i = 0; i < first; i++) { %><td class="blank"></td><% } %>
+    <% days.forEach((day, i) => { %>
+      <% if (i > 0 && (i + first) % 7 === 0) { %></tr><tr><% } %>
+      <td><b><%= day.n %></b><% day.tasks.forEach(x => { %><a href="/projects/<%= project.slug %>/tasks/<%= x.id %>"><%= x.title %></a><% }) %></td>
+    <% }) %>
+    </tr>
+  </tbody>
+</table>
+<%- include('../partials/bottom') %>

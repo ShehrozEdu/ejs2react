@@ -1,0 +1,20 @@
+<%- include('../partials/top') %>
+<h1>Timesheet</h1>
+<% let grand = 0; %>
+<table class="timesheet">
+  <thead><tr><th>Project</th><th>Task</th><th>Who</th><th>Hours</th></tr></thead>
+  <tbody>
+  <% groups.forEach(({ project, tasks }) => { %>
+    <% tasks.forEach((x, i) => { grand += x.estimate || 0; %>
+      <tr>
+        <% if (i === 0) { %><th rowspan="<%= tasks.length %>"><%= project.name %></th><% } %>
+        <td><%= x.title %></td>
+        <td><%= x.assignee?.name ?? 'Nobody' %></td>
+        <td><%= x.estimate ?? '–' %></td>
+      </tr>
+    <% }) %>
+  <% }) %>
+  </tbody>
+  <tfoot><tr><td colspan="3">Total</td><td><%= grand %></td></tr></tfoot>
+</table>
+<%- include('../partials/bottom') %>

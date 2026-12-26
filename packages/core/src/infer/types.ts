@@ -1,18 +1,27 @@
 // Inferred types as plain data. `printType` turns them into TypeScript source.
 
-/** What we know about one value in the template's data. */
+/**
+ * What we know about one value in the template's data.
+ *
+ * `whole`: the page prints all of it (`<%- JSON.stringify(x) %>`), so the
+ * server may send all of it. Without it, the server only sends known fields.
+ *
+ * `opaque`: given to a function ejs2react can't read (its name). If it's an
+ * object, that function may need fields nothing else mentions.
+ */
 export type Inferred =
-  | { kind: "unknown" }
-  | { kind: "string" }
+  | { kind: "unknown"; whole?: boolean }
+  /** `oneOf`: it names a partial, so test data must use one of these. */
+  | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
   /** Only ever printed (`<%= x %>`): string or number, we can't tell which. */
-  | { kind: "printable" }
+  | { kind: "printable"; opaque?: string }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
   /** Called like a helper: `formatDate(d)`. */
   | { kind: "function" }
-  | { kind: "array"; of: Inferred }
+  | { kind: "array"; of: Inferred; whole?: boolean }
   /**
    * `orString`: the value may also be a plain string, e.g. a list of
    * `'Name'` or `{ name, url }` that the template tells apart with
@@ -21,13 +30,22 @@ export type Inferred =
   | {
       kind: "object";
       fields: Shape;
+      /** Set when something inside it is the same type again (a tree). */
+      id?: string;
+      whole?: boolean;
+      opaque?: string;
       orString?: boolean;
       /**
        * Read with a computed key (`counts[c.slug]`): the values of any key.
        * Printed as `Record<string, T>` (with the known fields, if any).
        */
       index?: Inferred;
-    };
+    }
+  /**
+   * The object around it with this `id`: a comment's replies are comments.
+   * Comes from a partial that includes itself. Printed as a named type.
+   */
+  | { kind: "self"; id: string };
 
 /** `nullable`: compared with null (`x !== null`), so `T | null`. */
 export type Field = { type: Inferred; optional: boolean; nullable?: boolean };
@@ -43,14 +61,72 @@ const UNKNOWN: Inferred = { kind: "unknown" };
  * field missing on one side becomes optional.
  */
 export function mergeInferred(a: Inferred, b: Inferred): Inferred {
+  const merged = mergeKinds(a, b);
+  const by = opaqueBy(a) ?? opaqueBy(b);
+  const out = by === undefined ? merged : asOpaque(merged, by);
+  return isWhole(a) || isWhole(b) ? asWhole(out) : out;
+}
+
+const opaqueBy = (t: Inferred): string | undefined =>
+  t.kind === "object" || t.kind === "printable" ? t.opaque : undefined;
+
+/** Mark a value as given to a function that can't be read. */
+export function asOpaque(t: Inferred, by: string): Inferred {
+  switch (t.kind) {
+    case "object":
+    case "printable":
+      return { ...t, opaque: t.opaque ?? by };
+    case "array":
+      return { ...t, of: asOpaque(t.of, by) };
+    default:
+      return t;
+  }
+}
+
+/**
+ * Objects whose fields aren't all known, because a function that can't be
+ * read gets them whole: `describe(user)`. Sending only the known fields
+ * could make the page wrong without an error.
+ */
+export function opaqueFields(
+  shape: Shape,
+  prefix = "",
+): { path: string; by: string }[] {
+  const out: { path: string; by: string }[] = [];
+  const visit = (t: Inferred, path: string): void => {
+    if (t.kind === "array") visit(t.of, `${path}[]`);
+    if (t.kind !== "object" || t.whole) return;
+    if (t.opaque !== undefined) out.push({ path, by: t.opaque });
+    if (t.index) visit(t.index, `${path}[key]`);
+    out.push(...opaqueFields(t.fields, `${path}.`));
+  };
+  for (const [key, field] of Object.entries(shape))
+    visit(field.type, prefix + key);
+  return out;
+}
+
+const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;
+
+/** Mark a value as printed whole; text and numbers always are. */
+export function asWhole(t: Inferred): Inferred {
+  return t.kind === "unknown" || t.kind === "array" || t.kind === "object"
+    ? { ...t, whole: true }
+    : t;
+}
+
+function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
+  if (a.kind === "self") return a;
+  if (b.kind === "self") return b;
   if (a.kind === "object" && b.kind === "object") {
     const out: Inferred = {
       kind: "object",
       fields: mergeShapes(a.fields, b.fields),
     };
     if (a.orString || b.orString) out.orString = true;
+    const id = a.id ?? b.id;
+    if (id !== undefined) out.id = id;
     const index =
       a.index && b.index
         ? mergeInferred(a.index, b.index)
@@ -70,6 +146,7 @@ export function mergeInferred(a: Inferred, b: Inferred): Inferred {
     return a;
   // `new Date(created)` and `<%= created %>`: an ISO string, most likely
   if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
+  if (a.kind === "string" && b.kind === "string") return a.oneOf ? a : b;
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
 }
@@ -132,8 +209,27 @@ export function combineShapes(a: Shape, b: Shape): Shape {
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
-/** Inferred → TypeScript type source, e.g. `{ name: string }[]`. */
-export function printType(t: Inferred, indent = ""): string {
+/** Named types a printed type refers to: name → source (for trees). */
+export type NamedTypes = Map<string, string>;
+
+/**
+ * Inferred → TypeScript type source, e.g. `{ name: string }[]`. A tree needs
+ * a name to refer to itself: it goes into `named`.
+ */
+export function printType(
+  t: Inferred,
+  indent = "",
+  named: NamedTypes = new Map(),
+): string {
+  if (t.kind === "object" && t.id !== undefined) {
+    if (!named.has(t.id)) {
+      named.set(t.id, ""); // reserved while its own fields are printed
+      const { id, orString, ...rest } = t;
+      named.set(id, printType(rest, "", named));
+      if (orString) return `string | ${id}`;
+    }
+    return t.orString ? `string | ${t.id}` : t.id;
+  }
   switch (t.kind) {
     case "unknown":
       return "unknown";
@@ -149,16 +245,18 @@ export function printType(t: Inferred, indent = ""): string {
       // Helpers from app.locals: we only know they're called. `any` keeps the
       // generated code compiling until someone writes the real signature.
       return "(...args: any[]) => any";
+    case "self":
+      return t.id;
     case "array": {
-      const inner = printType(t.of, indent);
+      const inner = printType(t.of, indent, named);
       return /^[\w.]+$/.test(inner) || inner.startsWith("{")
         ? `${inner}[]`
         : `(${inner})[]`;
     }
     case "object": {
-      let shape = printShape(t.fields, indent);
+      let shape = printShape(t.fields, indent, named);
       if (t.index) {
-        const record = `Record<string, ${printType(t.index, indent)}>`;
+        const record = `Record<string, ${printType(t.index, indent, named)}>`;
         shape =
           Object.keys(t.fields).length === 0 ? record : `${shape} & ${record}`;
       }
@@ -171,7 +269,11 @@ export function printType(t: Inferred, indent = ""): string {
   }
 }
 
-export function printShape(shape: Shape, indent = ""): string {
+export function printShape(
+  shape: Shape,
+  indent = "",
+  named: NamedTypes = new Map(),
+): string {
   const keys = Object.keys(shape).sort();
   // No known fields: still accept extra keys, because includes spread the
   // parent's props into the partial (`<Nav {...props} />`).
@@ -180,7 +282,7 @@ export function printShape(shape: Shape, indent = ""): string {
   const lines = keys.map((key) => {
     const f = shape[key] ?? { type: UNKNOWN, optional: false };
     const name = IDENTIFIER.test(key) ? key : JSON.stringify(key);
-    const type = printType(f.type, inner);
+    const type = printType(f.type, inner, named);
     // `(() => any) | null`: a function type needs parentheses before `| null`
     const nullable = f.nullable
       ? `${type.includes("=>") ? `(${type})` : type} | null`

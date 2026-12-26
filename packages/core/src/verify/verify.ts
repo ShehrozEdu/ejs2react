@@ -104,8 +104,11 @@ export function verify(input: VerifyInput): VerifyReport {
   });
   const compared = results.filter((r) => r.status !== "skipped");
   return {
+    // A skipped dataset (the original template failed on it) proves nothing,
+    // and the empty one alone proves little: no list had an item.
     verified:
-      compared.length > 0 && compared.every((r) => r.status === "equal"),
+      compared.some((r) => r.name !== "empty") &&
+      compared.every((r) => r.status === "equal"),
     results,
   };
 }

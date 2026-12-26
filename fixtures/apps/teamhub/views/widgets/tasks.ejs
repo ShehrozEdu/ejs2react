@@ -1,0 +1,13 @@
+<% if (!widget.tasks.length) { %>
+  <p class="muted"><%= t('empty.tasks') %></p>
+<% } else { %>
+  <ol class="up-next">
+    <% widget.tasks.forEach(task => { %>
+      <li>
+        <a href="/projects/<%= task.project.slug %>/tasks/<%= task.id %>"><%= task.title %></a>
+        <%- badge(task.status) %>
+        <% if (isOverdue(task)) { %><em class="late">late</em><% } %>
+      </li>
+    <% }) %>
+  </ol>
+<% } %>

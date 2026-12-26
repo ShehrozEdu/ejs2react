@@ -156,8 +156,10 @@ function buildSequence(
       }
       case "if": {
         // `<input <% if (on) { %>checked<% } %>>` or `class="<% if… %>"`
+        const branches = b.inData() ? undefined : ifBranches(f, tokens);
+        b.endTagName(branches?.map((x) => x.text));
         if (b.inTag() || b.inAttrValue()) {
-          b.conditional(f, ifBranches(f, tokens));
+          b.conditional(f, branches);
           break;
         }
         const placed = b.beforeBlock(f.loc);
@@ -237,6 +239,19 @@ class SequenceBuilder {
   /** Between the attributes of an open tag, where a whole attribute can go. */
   inTag(): boolean {
     return this.state === "beforeAttrName" || this.state === "afterAttrName";
+  }
+
+  inData(): boolean {
+    return this.state === "data";
+  }
+
+  /**
+   * `<dd<% if (late) { %> class="late"<% } %>>`: the tag name is complete when
+   * everything that can follow it starts with a space (or is empty).
+   */
+  endTagName(texts: readonly string[] | undefined): void {
+    if (this.state === "tagName" && texts?.every((t) => /^(\s|$)/.test(t)))
+      this.state = "beforeAttrName";
   }
 
   inAttrValue(): boolean {
@@ -449,6 +464,7 @@ class SequenceBuilder {
   }
 
   output(t: OutputToken): void {
+    if (this.state === "tagName") this.endTagName(ternaryTexts(t));
     const expr: AttrPart = {
       kind: "expr",
       code: t.code.trim(),
@@ -810,6 +826,20 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
     for (const a of attrs) out.push({ ...a, when, loc: t.loc });
   }
   return out;
+}
+
+/** `c ? " selected" : ""` → the two texts it can print. */
+function ternaryTexts(t: OutputToken): string[] | undefined {
+  try {
+    const e = parseExpressionAt(t.code.trim(), 0, { ecmaVersion: "latest" });
+    if (e.type !== "ConditionalExpression") return undefined;
+    const texts = [e.consequent, e.alternate].flatMap((b) =>
+      b.type === "Literal" && typeof b.value === "string" ? [b.value] : [],
+    );
+    return texts.length === 2 ? texts : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** One attribute with an optional double-, single- or unquoted value. */

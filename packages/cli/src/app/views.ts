@@ -5,7 +5,9 @@
 import { posix } from "node:path";
 import {
   convertTemplate,
+  dirname,
   isHandlebars,
+  joinPath,
   partialNames,
   resolveIncludePath,
   resolvePartialPath,
@@ -17,6 +19,7 @@ import {
   type Shape,
   type VerifyReport,
 } from "@ejs2react/core";
+import { detectLibraries, globalScripts } from "./libraries";
 import { resolveView, type AppScan } from "./scan";
 
 export type PageResult =
@@ -25,10 +28,19 @@ export type PageResult =
       root: string;
       status: "converted";
       result: ConvertResult;
+      /** Set when it stays an EJS page anyway (see gate.ts). */
+      keep?: Kept;
     }
   | { template: string; root: string; status: "failed"; issue: Issue }
   /** ejs2react couldn't, the AI fixer could: written by a model, then proven. */
   | { template: string; root: string; status: "ai"; ai: AiPage };
+
+/** Why a page that converted still isn't used in the React app. */
+export type Kept = {
+  why: "different" | "helpers" | "types" | "opaque";
+  /** For people: "it calls money(), which only exists on the server". */
+  detail: string;
+};
 
 export type AiPage = {
   /** The page component (one file, TSX or JSX as configured). */
@@ -102,6 +114,13 @@ function includedTemplates(
       }
       continue;
     }
+    // include('widgets/' + type): any template in that folder
+    for (const m of source.matchAll(
+      /\binclude\(\s*(?:(['"])([^'"]*\/)[^'"]*\1\s*\+|`([^`$]*\/)[^`$/]*\$\{)/g,
+    )) {
+      const folder = joinPath(dirname(path), m[2] ?? m[3] ?? "");
+      for (const t of templates.keys()) if (dirname(t) === folder) out.add(t);
+    }
     for (const m of source.matchAll(/\binclude\(\s*(['"`])([^'"`]+)\1/g)) {
       const name = m[2];
       if (name === undefined) continue;
@@ -140,6 +159,13 @@ export async function convertViews(
   // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
   // component that renders itself forever.
   const included = includedTemplates(templates);
+  // what the helpers read from the data they're given is data the page needs
+  const helpers = Object.fromEntries(
+    scan.helpers
+      .filter((h) => h.package === undefined)
+      .map((h) => [h.name, { source: h.source, uses: h.uses ?? [] }]),
+  );
+  const loaded = new Set(globalScripts(detectLibraries(templates, [])));
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
     // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
@@ -151,7 +177,10 @@ export async function convertViews(
       entry: template,
       root,
       load: (p) => templates.get(p),
+      list: (dir) => [...templates.keys()].filter((p) => dirname(p) === dir),
       shell: "fragment",
+      helpers,
+      scriptLoaded: (src) => loaded.has(src),
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),
       ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),

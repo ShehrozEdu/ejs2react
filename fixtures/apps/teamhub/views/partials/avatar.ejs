@@ -1,0 +1,1 @@
+<% if (person) { %><span class="avatar" title="<%= person.name %>" style="background: <%= person.color %>; width: <%= size || 24 %>px; height: <%= size || 24 %>px"><%= initials(person.name) %></span><% } else { %><span class="avatar empty" title="Nobody">?</span><% } %>

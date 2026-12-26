@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title><%= project.name %> (print)</title>
+  <style>
+    body { font: 12pt Georgia, serif; }
+    h1 { border-bottom: 2px solid <%= project.color %>; }
+  </style>
+</head>
+<body onload="window.focus()">
+  <h1><%= project.name %></h1>
+  <% if (!project.tasks.length) { %><p>No tasks.</p><% } %>
+  <ol><% project.tasks.forEach(x => { %>
+    <li><%= x.title %> (<%= x.status %><%= x.assignee ? ', ' + x.assignee.name : '' %>)</li><% }) %>
+  </ol>
+</body>
+</html>

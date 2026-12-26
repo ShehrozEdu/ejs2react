@@ -155,12 +155,76 @@ function rebase(t: EjsToken, partial: string, page: string): EjsToken {
 
 function rename(t: EjsToken, renames: ReadonlyMap<string, string>): EjsToken {
   if (renames.size === 0 || t.kind === "text") return t;
-  return { ...t, code: renameIdentifiers(t.code, renames) };
+  const code = replaceLocals(t.code, (name) => renames.get(name));
+  return { ...t, code: renameIdentifiers(code, renames) };
+}
+
+/**
+ * `locals.user` → `user`: the same value, and after `if (locals.user)`
+ * TypeScript knows `user` is there. Left alone when the template has a
+ * variable or parameter of that name somewhere.
+ */
+export function plainLocals(tokens: readonly EjsToken[]): EjsToken[] {
+  const code = tokens.map((t) => (t.kind === "text" ? "" : t.code)).join("\n");
+  const declared = (name: string): boolean => {
+    const n = name.replaceAll("$", "\\$");
+    return new RegExp(
+      `\\b(?:const|let|var|function)\\b(?:(?!\\b(?:of|in)\\b)[^;=])*\\b${n}\\b|(?<!\\b(?:if|for|while|switch)\\s*)\\([^()]*\\b${n}\\b[^()]*\\)\\s*(?:=>|\\{)|\\b${n}\\s*=>`,
+    ).test(code);
+  };
+  return tokens.map((t) =>
+    t.kind === "text" || !t.code.includes("locals")
+      ? t
+      : {
+          ...t,
+          code: replaceLocals(t.code, (name) =>
+            name === "hasOwnProperty" || declared(name) ? undefined : name,
+          ),
+        },
+  );
+}
+
+/** Replace `locals.name` by what `to(name)` gives (undefined: leave it). */
+function replaceLocals(
+  code: string,
+  to: (name: string) => string | undefined,
+): string {
+  let out = "";
+  let last = 0;
+  const seen: Token[] = [];
+  try {
+    for (const tok of tokenizer(code, { ecmaVersion: "latest" })) {
+      const [before, locals, dot] =
+        seen.slice(-3).length === 3
+          ? seen.slice(-3)
+          : [undefined, ...seen.slice(-2)];
+      const isDot = (t: Token | undefined) =>
+        t?.type === tokTypes.dot || t?.type === tokTypes.questionDot;
+      if (
+        tok.type === tokTypes.name &&
+        isDot(dot) &&
+        locals &&
+        code.slice(locals.start, locals.end) === "locals" &&
+        !isDot(before)
+      ) {
+        const name = to(code.slice(tok.start, tok.end));
+        if (name !== undefined) {
+          out += code.slice(last, locals.start) + name;
+          last = tok.end;
+        }
+      }
+      seen.push(tok);
+    }
+  } catch {
+    return code;
+  }
+  return out + code.slice(last);
 }
 
 /**
  * Rename identifier tokens (not `.property` names). Works on code fragments
  * like `if (user) {`, because acorn's tokenizer doesn't need whole programs.
+ * An object's key keeps its name: `{ title }` → `{ title: headTitle }`.
  */
 export function renameIdentifiers(
   code: string,
@@ -169,8 +233,14 @@ export function renameIdentifiers(
   let out = "";
   let last = 0;
   let prev: Token | undefined;
+  /** The brackets we're in; "{" is an object (or a block). */
+  const open: string[] = [];
   try {
-    for (const tok of tokenizer(code, { ecmaVersion: "latest" })) {
+    const tokens = [...tokenizer(code, { ecmaVersion: "latest" })];
+    for (const [i, tok] of tokens.entries()) {
+      const mark = code.slice(tok.start, tok.end);
+      if (["{", "${", "(", "["].includes(mark)) open.push(mark);
+      else if (["}", ")", "]"].includes(mark)) open.pop();
       // (acorn's Token type has no `value`; the source slice is the name)
       const name =
         tok.type === tokTypes.name
@@ -178,8 +248,17 @@ export function renameIdentifiers(
           : undefined;
       const isProperty =
         prev?.type === tokTypes.dot || prev?.type === tokTypes.questionDot;
-      if (name !== undefined && !isProperty) {
-        out += code.slice(last, tok.start) + name;
+      const next = tokens[i + 1]?.type;
+      const startsEntry =
+        open.at(-1) === "{" &&
+        (prev?.type === tokTypes.braceL || prev?.type === tokTypes.comma);
+      const isKey = startsEntry && next === tokTypes.colon;
+      const isShorthand =
+        startsEntry && (next === tokTypes.comma || next === tokTypes.braceR);
+      if (name !== undefined && !isProperty && !isKey) {
+        out +=
+          code.slice(last, tok.start) +
+          (isShorthand ? `${code.slice(tok.start, tok.end)}: ${name}` : name);
         last = tok.end;
       }
       prev = tok;

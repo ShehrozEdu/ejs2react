@@ -8,15 +8,24 @@ import {
   type GeneratedComponent,
   type ReactVersion,
 } from "./generate/component";
-import { layoutEdges, type IncludeTarget, type RawHtml } from "./generate/jsx";
-import { inferProps } from "./infer/infer";
+import {
+  edgeSpaces,
+  layoutEdges,
+  type IncludeTarget,
+  type RawHtml,
+} from "./generate/jsx";
+import { inferProps, type HelperSource } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
-import { unwrapDocument } from "./ir/document";
+import { unwrapDocument, type ShellAttribute } from "./ir/document";
 import { assertNever, type Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
+import {
+  expandDynamicIncludes,
+  type ListTemplates,
+} from "./parsers/dynamic-include";
 import { opensDocument, parseIncludeCall } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
 import { legacyInclude, parseTemplate } from "./parsers/parse";
@@ -39,6 +48,11 @@ export type ConvertInput = {
   /** Path of the page template, e.g. "views/index.ejs". */
   entry: string;
   load: LoadTemplate;
+  /**
+   * The templates in a folder. Needed for partials chosen by name
+   * (`include('widgets/' + type)`); without it such a page is refused.
+   */
+  list?: ListTemplates;
   /** Data to verify with. Default: generated from the inferred props. */
   datasets?: readonly Dataset[];
   /** Set to false to skip rendering and diffing. */
@@ -60,6 +74,13 @@ export type ConvertInput = {
   react?: ReactRuntime;
   /** Raw HTML output: trust (default), sanitize or todo (ADR-042). */
   rawHtml?: RawHtml;
+  /** "fragment": is this <script src> loaded by the app (index.html)? */
+  scriptLoaded?: (src: string) => boolean;
+  /**
+   * The app's helper functions, by name: a page needs the fields its helpers
+   * read (`isOverdue(task)` reads `task.due`).
+   */
+  helpers?: Readonly<Record<string, HelperSource>>;
   /**
    * A Handlebars layout that wraps the page (`{{{body}}}`), e.g.
    * "views/layout.hbs" (ADR-044).
@@ -108,7 +129,12 @@ export async function convertTemplate(
   //    header that opens <body>, a footer that closes it) can't stand alone
   //    as components, so they're spliced into their parents (ADR-021).
   const layouts = findLayoutPartials(entry, input.load);
-  const attempt = parseGraph(entry, input.load, new Set(layouts.keys()));
+  const attempt = parseGraph(
+    entry,
+    input.load,
+    new Set(layouts.keys()),
+    input.list,
+  );
   if (!attempt.ok) {
     // If splicing didn't balance the page, a partial's own error explains it best.
     const own = [...layouts.values()].find((e) => e !== undefined);
@@ -128,7 +154,7 @@ export async function convertTemplate(
   //     layout partial.
   if (input.layout !== undefined) {
     const layoutPath = normalizePath(input.layout);
-    const wrapped = parseGraph(layoutPath, input.load, new Set());
+    const wrapped = parseGraph(layoutPath, input.load, new Set(), undefined);
     if (!wrapped.ok) return wrapped;
     const page = parsed.get(entry);
     const frame = wrapped.value.parsed.get(layoutPath);
@@ -173,6 +199,11 @@ export async function convertTemplate(
     if (!file || visiting.has(path)) return {}; // recursive partials: already counted
     visiting.add(path);
     let shape = inferProps(file.nodes, {
+      ...(input.helpers ? { helpers: input.helpers } : {}),
+      selfInclude: (includePath) =>
+        file.includes.get(includePath) === path
+          ? componentName(path)
+          : undefined,
       includeShape: (includePath) => {
         const target = file.includes.get(includePath);
         return target ? propsOf(target, visiting) : undefined;
@@ -221,13 +252,22 @@ export async function convertTemplate(
         name,
         importPath: rel.startsWith(".") ? rel : `./${rel}`,
         // an inline partial keeps the space after it (ADR-020)
-        ...(partial ? { edges: layoutEdges(partial.nodes) } : {}),
+        ...(partial
+          ? {
+              edges: layoutEdges(partial.nodes),
+              spaces: edgeSpaces(partial.nodes),
+            }
+          : {}),
       });
     }
     let nodes = file.nodes;
+    let shell: ShellAttribute[] = [];
     if (input.shell === "fragment") {
-      const unwrapped = unwrapDocument(nodes);
+      const unwrapped = unwrapDocument(nodes, {
+        ...(input.scriptLoaded ? { scriptLoaded: input.scriptLoaded } : {}),
+      });
       nodes = unwrapped.nodes;
+      shell = unwrapped.attributes;
       warnings.push(
         ...unwrapped.warnings.map((w) => ({ ...w, file: file.path })),
       );
@@ -236,6 +276,7 @@ export async function convertTemplate(
       name: componentName(file.path),
       reactVersion,
       props: propsOf(file.path, new Set()),
+      shell,
       ...(input.rawHtml ? { rawHtml: input.rawHtml } : {}),
       resolveInclude: (p) =>
         targets.get(p) ?? {
@@ -355,6 +396,7 @@ function parseGraph(
   entry: string,
   load: LoadTemplate,
   layouts: ReadonlySet<string>,
+  list: ListTemplates | undefined,
 ): Result<Graph, Issue> {
   const parsed = new Map<string, Parsed>();
   const sources: Record<string, string> = {};
@@ -377,7 +419,8 @@ function parseGraph(
       });
     }
     sources[path] = source;
-    const nodes = parseTemplate(source, { file: path, inline });
+    const own = parseTemplate(source, { file: path, inline });
+    const nodes = own.ok ? expandDynamicIncludes(own.value, path, list) : own;
     if (!nodes.ok)
       return err({ ...nodes.error, file: nodes.error.file ?? path });
 

@@ -1,0 +1,13 @@
+<%
+  const done = task.subtasks.filter(s => s.done).length;
+%>
+<article class="task p<%= task.priority %><%= isOverdue(task) ? ' overdue' : '' %>" id="task-<%= task.id %>" data-task='<%= JSON.stringify({ id: task.id, status: task.status }) %>'>
+  <h4><a href="/projects/<%= slug %>/tasks/<%= task.id %>"><%= task.title %></a></h4>
+  <% if (task.labels.length) { %><p class="labels"><% for (const l of task.labels) { %><span class="label label-<%= l %>">#<%= l %></span> <% } %></p><% } %>
+  <footer>
+    <%- include('avatar', { person: task.assignee, size: 24 }) %>
+    <% if (task.due) { %><time datetime="<%= task.due.toISOString() %>"><%= fmtDate(task.due, 'short') %></time><% } %>
+    <% if (task.subtasks.length) { %><span class="subs"><%= done %>/<%= task.subtasks.length %></span><% } %>
+    <%= '!'.repeat(task.priority) %>
+  </footer>
+</article>

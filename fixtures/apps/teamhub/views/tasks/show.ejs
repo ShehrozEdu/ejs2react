@@ -1,0 +1,55 @@
+<%- include('../partials/top', { crumbs: [['Projects', '/projects'], [project.name, '/projects/' + project.slug], ['#' + task.id, '']] }) %>
+<%
+  const url = `/projects/${project.slug}/tasks/${task.id}`;
+  const total = task.subtasks.length;
+  const done = task.subtasks.filter(({ done }) => done).length;
+%>
+<h1><%= task.title %> <%- badge(task.status) %></h1>
+<dl class="facts">
+  <dt>Assignee</dt>
+  <dd><%- include('../partials/avatar', { person: task.assignee, size: 24 }) %> <%= task.assignee ? task.assignee.name : 'Unassigned' %></dd>
+  <dt>Due</dt>
+  <dd<% if (isOverdue(task)) { %> class="late"<% } %>><%= fmtDate(task.due) %></dd>
+  <dt>Estimate</dt>
+  <dd><%= task.estimate == null ? 'Not estimated' : task.estimate + 'h' %></dd>
+</dl>
+<section class="body"><%- task.html || '<p class="muted">No description.</p>' %></section>
+<% if (total > 0) { %>
+  <h2>Subtasks</h2>
+  <%- include('../partials/progress', { value: done, max: total }) %>
+  <ul class="checks">
+    <% task.subtasks.forEach(function (s, i) { %>
+      <li><input type="checkbox" id="s<%= i %>" disabled <%= s.done ? 'checked' : '' %>> <label for="s<%= i %>"><%= s.text %></label></li>
+    <% }) %>
+  </ul>
+<% } %>
+<form method="post" action="<%= url %>?_method=PATCH" class="move">
+  <%- include('../partials/csrf') %>
+  <label>Move to
+    <select name="status">
+      <% columns.forEach(c => { %><option value="<%= c.key %>" <%= c.key === task.status ? 'selected' : '' %>><%= c.name %></option><% }) %>
+    </select>
+  </label>
+  <button>Move</button>
+</form>
+<h2 id="comments">Comments</h2>
+<% if (comments.length) { %>
+  <ul class="thread">
+    <% comments.forEach(c => { %><%- include('../partials/comment', { comment: c, depth: 1 }) %><% }) %>
+  </ul>
+<% } else { %>
+  <p class="muted">No comments yet.</p>
+<% } %>
+<form method="post" action="<%= url %>/comments">
+  <%- include('../partials/csrf') %>
+  <textarea name="text" rows="2" placeholder="Write a comment" required></textarea>
+  <button>Comment</button>
+</form>
+<h2>History</h2>
+<ul class="activity"><% history.forEach(event => { %><li><%- include('../partials/event', { event }) %></li><% }) %></ul>
+<% if (isAdmin) { %>
+  <form method="post" action="<%= url %>?_method=DELETE" onsubmit="return confirm('Delete this task?')">
+    <%- include('../partials/csrf') %><button class="danger">Delete</button>
+  </form>
+<% } %>
+<%- include('../partials/bottom') %>

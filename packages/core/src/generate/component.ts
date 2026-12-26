@@ -3,14 +3,21 @@
 import * as estree from "prettier/plugins/estree";
 import * as typescript from "prettier/plugins/typescript";
 import * as prettier from "prettier/standalone";
+import ts from "typescript";
+import type { ShellAttribute } from "../ir/document";
 import type { Node } from "../ir/types";
 import { inferProps } from "../infer/infer";
-import { printShape, type Shape } from "../infer/types";
+import { printShape, type NamedTypes, type Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
-import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
+import {
+  DOCUMENT_ATTRIBUTES_SOURCE,
+  INLINE_HANDLERS_SOURCE,
+  printShellAttributes,
+  STYLE_TO_OBJECT_SOURCE,
+} from "./attributes";
 import { componentName } from "./naming";
-import { assertFound } from "./non-null";
+import { satisfyStrict } from "./non-null";
 
 export { componentName };
 import {
@@ -29,6 +36,8 @@ export type ComponentParts = {
   name: string;
   propsTypeName: string;
   propsType: string;
+  /** Types the props refer to by name (trees): `type CommentItem = …`. */
+  types: readonly string[];
   propNames: readonly string[];
   imports: readonly string[];
   helpers: readonly string[];
@@ -50,6 +59,7 @@ const react19: Emitter = (p) => {
     "",
     ...p.helpers,
     "",
+    ...p.types,
     `export type ${p.propsTypeName} = ${p.propsType};`,
     "",
     `export default function ${p.name}(props: ${p.propsTypeName}) {`,
@@ -85,6 +95,8 @@ export type GenerateOptions = {
   props?: Shape;
   /** Raw HTML output: trust, sanitize or todo (default trust, ADR-042). */
   rawHtml?: RawHtml;
+  /** What the page sets on the document's <html> and <body> (ADR-051). */
+  shell?: readonly ShellAttribute[];
 };
 
 export type GeneratedComponent = {
@@ -114,30 +126,47 @@ export async function generateComponent(
     options.rawHtml,
   );
   const { statements, jsx } = printer.body(nodes);
+  const shell = printShellAttributes(options.shell ?? []);
+  if (shell) statements.push(shell);
 
   const imports: string[] = [];
-  if (printer.usesFragment) imports.push('import { Fragment } from "react";');
+  const fromReact = [
+    ...(printer.usesFragment ? ["Fragment"] : []),
+    ...(shell ? ["useLayoutEffect"] : []),
+  ];
+  if (fromReact.length > 0)
+    imports.push(`import { ${fromReact.join(", ")} } from "react";`);
   if (printer.usesSanitizer) imports.push('import DOMPurify from "dompurify";');
   for (const target of printer.includes.values()) {
+    if (target.name === options.name) continue; // a partial that includes itself
     imports.push(
       `import ${target.name} from ${JSON.stringify(target.importPath)};`,
     );
   }
 
+  const named: NamedTypes = new Map();
+  const propsType = printShape(props, "", named);
   const source = EMITTERS[options.reactVersion ?? "19"]({
     name: options.name,
     propsTypeName: `${options.name}Props`,
-    propsType: printShape(props),
-    propNames: Object.keys(props).sort(),
+    propsType,
+    types: [...named].map(([name, type]) => `export type ${name} = ${type};\n`),
+    // `const title = locals.title || "x"`: the page's own name wins
+    propNames: Object.keys(props)
+      .filter((name) => !declaredIn(statements).has(name))
+      .sort(),
     imports,
-    helpers: [...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+    helpers: [
+      ...[...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+      ...(shell ? [DOCUMENT_ATTRIBUTES_SOURCE] : []),
+    ],
     statements,
     jsx,
-    usesLocals: usesLocals(nodes),
+    usesLocals: usesLocals(nodes) || /\blocals\b/.test(shell),
   });
 
   try {
-    const code = await prettier.format(assertFound(source), {
+    const code = await prettier.format(satisfyStrict(source), {
       parser: "typescript",
       plugins: [estree, typescript],
     });
@@ -154,6 +183,26 @@ export async function generateComponent(
       message: `The generated component isn't valid TSX (${e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e)}). This is a bug in ejs2react, or an expression it can't handle.\n\n${source}`,
     });
   }
+}
+
+/** The names the component's own statements declare. */
+function declaredIn(statements: readonly string[]): Set<string> {
+  const names = new Set<string>();
+  const add = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else for (const e of name.elements) if (ts.isBindingElement(e)) add(e.name);
+  };
+  const file = ts.createSourceFile(
+    "statements.ts",
+    statements.join("\n"),
+    ts.ScriptTarget.Latest,
+  );
+  for (const s of file.statements) {
+    if (ts.isVariableStatement(s))
+      for (const d of s.declarationList.declarations) add(d.name);
+    if (ts.isFunctionDeclaration(s) && s.name) names.add(s.name.text);
+  }
+  return names;
 }
 
 /** "partials/header" → `import Header from "./partials/Header"` */

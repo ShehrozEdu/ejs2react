@@ -23,17 +23,27 @@ import {
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
-  | { kind: "unknown" }
-  | { kind: "string" }
+  | { kind: "unknown"; whole?: boolean }
+  | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
-  | { kind: "printable" }
+  | { kind: "printable"; opaque?: string }
   | { kind: "date" }
   | { kind: "function" }
-  | { kind: "array"; of: Inferred }
+  | { kind: "array"; of: Inferred; whole?: boolean }
   // A copy of core's Inferred type. orString: may also be a plain string;
-  // index: the values of any key (a lookup table, counts[c.slug])
-  | { kind: "object"; fields: Shape; orString?: boolean; index?: Inferred };
+  // index: the values of any key (a lookup table, counts[c.slug]);
+  // whole: the page prints all of it; id: what a "self" inside refers to
+  | {
+      kind: "object";
+      fields: Shape;
+      orString?: boolean;
+      index?: Inferred;
+      whole?: boolean;
+      opaque?: string;
+      id?: string;
+    }
+  | { kind: "self"; id: string };
 
 export type Shape = Record<
   string,
@@ -330,7 +340,23 @@ function OtherAnswer({ page }: { page: Extract<Page, { kind: "other" }> }) {
         {page.body}
       </pre>
     );
-  const doc = new DOMParser().parseFromString(page.body, "text/html");
+  return <HtmlAnswer html={page.body} />;
+}
+
+function HtmlAnswer({ html }: { html: string }) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // its <body class="…"> goes on the document's own <body> while it's shown
+  useLayoutEffect(() => {
+    const { attributes } = new DOMParser().parseFromString(
+      html,
+      "text/html",
+    ).body;
+    const set = [...attributes].filter((a) => !a.name.startsWith("on"));
+    for (const a of set) document.body.setAttribute(a.name, a.value);
+    return () => {
+      for (const a of set) document.body.removeAttribute(a.name);
+    };
+  }, [html]);
   const styles = [
     ...doc.head.querySelectorAll('style, link[rel="stylesheet"]'),
   ].map((e) => e.outerHTML);
@@ -372,25 +398,43 @@ function isFile(pathname: string): boolean {
 function reviveFields(
   data: Record<string, unknown>,
   shape: Shape,
+  trees: Record<string, Inferred> = {},
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...data };
   for (const [key, field] of Object.entries(shape)) {
-    if (key in out) out[key] = revive(out[key], field.type);
+    if (key in out) out[key] = revive(out[key], field.type, trees);
   }
   return out;
 }
 
-function revive(value: unknown, type: Inferred): unknown {
+function revive(
+  value: unknown,
+  type: Inferred,
+  trees: Record<string, Inferred>,
+): unknown {
   if (value === null || value === undefined) return value;
   switch (type.kind) {
     case "date":
       return typeof value === "string" ? new Date(value) : value;
     case "array":
       return Array.isArray(value)
-        ? value.map((v: unknown) => revive(v, type.of))
+        ? value.map((v: unknown) => revive(v, type.of, trees))
         : value;
-    case "object":
-      return isRecord(value) ? reviveFields(value, type.fields) : value;
+    case "self": {
+      const tree = trees[type.id]; // the object around it with this id
+      return tree ? revive(value, tree, trees) : value;
+    }
+    case "object": {
+      if (!isRecord(value)) return value;
+      const { fields, index } = type;
+      const inner = type.id ? { ...trees, [type.id]: type } : trees;
+      const out = reviveFields(value, fields, inner);
+      // a lookup table: every other key has the index's type
+      if (index)
+        for (const key of Object.keys(out))
+          if (!(key in fields)) out[key] = revive(out[key], index, inner);
+      return out;
+    }
     default:
       return value;
   }

@@ -123,13 +123,17 @@ describe("convertTemplate", () => {
     });
     if (!r.ok) throw new Error(r.error.message);
     const code = r.value.files[0]?.component.code ?? "";
-    expect(code).not.toMatch(/<(html|head|body)\b/);
+    expect(code.slice(code.indexOf("return ("))).not.toMatch(
+      /<(html|head|body)\b/,
+    );
+    // the page sets them on the document's own <html> and <body> (ADR-051)
+    expect(code).toContain(
+      'useDocumentAttributes({ lang: "en" }, { class: "page" });',
+    );
     expect(code).toContain("<title>{title}</title>");
     // no whitespace left over from between </head> and <body>
     expect(code).not.toContain('{" "}');
     expect(r.value.warnings.map((w) => w.code).sort()).toEqual([
-      "DOCUMENT_ATTRIBUTES", // <html lang>
-      "DOCUMENT_ATTRIBUTES", // <body class>
       "LEGACY_SCRIPT",
     ]);
     expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
@@ -178,6 +182,12 @@ const PATTERNS: Record<string, string> = {
   "date methods": `<time><%= post.date.toLocaleDateString('en-US') %> (<%= post.date.getFullYear() %>)</time>`,
   "new Date(string)": `<time datetime="<%= created %>"><%= new Date(created).getUTCFullYear() %></time>`,
   images: `<div><img src="/logo.png" alt="logo"><img src="<%= avatar %>" alt=""></div>`,
+  "continue in a loop": `<ul><% for (const n of nav) { if (n.adminOnly && !isAdmin) continue; %><li><%= n.label %></li><% } %></ul>`,
+  "return in a forEach": `<ul><% nav.forEach(n => { const l = n.label; if (n.hidden) return; %><li><%= l %></li><% }) %></ul>`,
+  "an attribute from an if, right after the tag name": `<dl><dt>Due</dt><dd<% if (late) { %> class="late"<% } %>><%= due %></dd></dl>`,
+  "an attribute from a ternary, right after the tag name": `<select><% opts.forEach(o => { %><option<%= o === cur ? ' selected' : '' %>><%= o %></option><% }) %></select>`,
+  "Object.entries()": `<% Object.entries(byRole).forEach(([role, people]) => { %><h2><%= role %> (<%= people.length %>)</h2><p><%= people.map(p => p.name).join(', ') %></p><% }) %>`,
+  "for…in with a lookup": `<dl><% for (const k in stats) { %><dt><%= k %></dt><dd><%= stats[k] %></dd><% } %></dl>`,
   "entries()": `<ol><% for (const [i, t] of todos.entries()) { %><li><%= i + 1 %>. <%= t.text %></li><% } %></ol>`,
   // whitespace next to an if/loop that renders inline content is visible
   "inline loop after text": `<p>Tags:
@@ -197,6 +207,207 @@ const PATTERNS: Record<string, string> = {
   <% }) %>
 </ul>`,
 };
+
+/** Proven with every dataset: none was skipped because EJS itself failed. */
+function expectProven(report: VerifyReport | undefined): void {
+  expect(
+    report?.results.map((r) => r.status),
+    explain(report),
+  ).toEqual(["equal", "equal", "equal"]);
+}
+
+async function converted(
+  files: Record<string, string>,
+  entry: string,
+): Promise<{ code: (module: string) => string }> {
+  const r = await convertTemplate({ entry, load: loader(files) });
+  if (!r.ok) throw new Error(r.error.message);
+  expectProven(r.value.report);
+  return {
+    code: (module) =>
+      r.value.files.find((x) => x.module === module)?.component.code ?? "",
+  };
+}
+
+describe("locals.x", () => {
+  it("is x, so TypeScript knows it's there after the check", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs":
+          "<% if (locals.crumbs) { %><ol><% crumbs.forEach(c => { %><li><%= c %></li><% }) %></ol><% } %>",
+      },
+      "a.ejs",
+    );
+    expect(code("A")).not.toContain("locals");
+  });
+
+  it("stays when a local has the same name", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs":
+          "<% const title = locals.title || 'none'; %><h1><%= title %></h1>",
+      },
+      "a.ejs",
+    );
+    expect(code("A")).toContain("locals.title");
+  });
+
+  it("in a layout partial: the include's own argument", async () => {
+    await converted(
+      {
+        "a.ejs":
+          "<%- include('top', { crumbs: ['a', 'b'], kind: 'x' }) %><p>x</p></main></body></html>",
+        "top.ejs":
+          "<html><body><% if (locals.crumbs) { %><ol><% crumbs.forEach(c => { %><li><%= c %></li><% }) %></ol><% } %><%- include('k', { kind }) %><% ms.forEach(({ kind, text }) => { %><i class=\"<%= kind %>\"><%= text %></i><% }) %><main>",
+        "k.ejs": "<b><%= kind %></b>",
+      },
+      "a.ejs",
+    );
+  });
+});
+
+describe("a partial that ends with a line break", () => {
+  it("keeps a visible space when both sides are inline", async () => {
+    await converted(
+      {
+        "a.ejs":
+          "<form><%- include('csrf') %><button>Sign out</button></form><p>by <%- include('who') %>, <%- include('who') %></p>",
+        "csrf.ejs": `<input type="hidden" name="_csrf" value="<%= token %>">\n`,
+        "who.ejs": "<b><%= name %></b>\n",
+      },
+      "a.ejs",
+    );
+  });
+});
+
+describe("types the page's own code needs", () => {
+  it("a progress bar, breadcrumbs in an array, and a limit that may be null", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs": `<% const crumbs = [['Home', '/'], [project.name, '/p']]; %>
+<nav><% crumbs.forEach(c => { %><a href="<%= c[1] %>"><%= c[0] %></a><% }) %></nav>
+<div role="progressbar" aria-valuenow="<%= pct %>" aria-valuemin="0" aria-valuemax="100"></div>
+<% cols.forEach(col => { %><p class="<%= col.limit !== null && col.n >= col.limit ? 'full' : '' %>"><%= col.limit ? '/' + col.limit : '' %></p><% }) %>`,
+      },
+      "a.ejs",
+    );
+    expect(code("A")).toContain("aria-valuemax={100}");
+    expect(code("A")).toContain("limit: number | null;");
+    expect(code("A")).toContain("name: string | number;");
+  });
+
+  it("parameters get a type, and an index read is asserted like the template assumes", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs":
+          "<% const cap = s => s[0].toUpperCase() + s.slice(1); function two(a, { b }, c = {}) { return a + b; } %><p><%= cap('ab') %> <%= two(1, { b: 2 }) %></p>",
+      },
+      "a.ejs",
+    );
+    expect(code("A")).toContain("(s: any) => s[0]!.toUpperCase()");
+    expect(code("A")).toContain("two(a: any, { b }: any, c: any = {})");
+  });
+});
+
+describe("an XML template (an RSS feed)", () => {
+  it("isn't a page: refused, so the server keeps rendering it", async () => {
+    const r = await convertTemplate({
+      entry: "feed.ejs",
+      load: loader({
+        "feed.ejs": `<?xml version="1.0"?>\n<rss><% items.forEach(i => { %><title><%= i %></title><% }) %></rss>`,
+      }),
+    });
+    expect(r.ok ? "" : r.error.message).toMatch(/XML/);
+  });
+});
+
+describe("a partial chosen by name", () => {
+  const files = {
+    "views/home.ejs": `<% for (const widget of widgets) { %><section><h2><%= widget.title %></h2><%- include('widgets/' + widget.type, { widget }) %></section><% } %>`,
+    "views/widgets/chart.ejs": `<p><%= widget.points.map(p => p * 2).join(' ') %></p>`,
+    "views/widgets/list.ejs": `<ul><% widget.items.forEach(i => { %><li><%= i.name %></li><% }) %></ul>`,
+    "views/widgets/note.ejs": `<p><%= widget.text %></p>`,
+  };
+  const list = (dir: string) =>
+    Object.keys(files).filter((f) => f.replace(/\/[^/]*$/, "") === dir);
+
+  it("becomes a choice between that folder's templates, each one tested", async () => {
+    const r = await convertTemplate({
+      entry: "views/home.ejs",
+      load: loader(files),
+      list,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expectProven(r.value.report);
+    expect(r.value.files.map((f) => f.module)).toEqual([
+      "Home",
+      "widgets/Chart",
+      "widgets/List",
+      "widgets/Note",
+    ]);
+    expect(r.value.files[0]?.component.code).toContain(
+      'widget.type === "chart" ?',
+    );
+    const [full] = r.value.datasets;
+    expect(JSON.stringify(full?.data)).toMatch(/"chart".*"list".*"note"/);
+  });
+
+  it("template literals and a suffix work too", async () => {
+    const r = await convertTemplate({
+      entry: "views/home.ejs",
+      load: loader({
+        ...files,
+        "views/home.ejs": "<%- include(`widgets/${kind}.ejs`, { widget }) %>",
+      }),
+      list,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expectProven(r.value.report);
+  });
+
+  it("is refused when nothing says which templates it can be", async () => {
+    for (const code of [
+      "include(name)",
+      "include('none/' + x)",
+      "include('widgets/' + pick())",
+    ]) {
+      const r = await convertTemplate({
+        entry: "views/a.ejs",
+        load: loader({ ...files, "views/a.ejs": `<%- ${code} %>` }),
+        list,
+      });
+      expect(r.ok ? "" : r.error.message).toMatch(/chosen while the page/);
+    }
+  });
+});
+
+describe("a partial that includes itself", () => {
+  const files = {
+    "team.ejs": `<ul><% tree.forEach(node => { %><%- include('node', { node }) %><% }) %></ul>`,
+    "node.ejs": `<li><%= node.name %><% if (node.reports.length > 0) { %><ul><% node.reports.forEach(child => { %><%- include('node', { node: child }) %><% }) %></ul><% } %></li>`,
+  };
+  it("calls itself, without importing itself, and is verified", async () => {
+    const r = await convertTemplate({ entry: "team.ejs", load: loader(files) });
+    if (!r.ok) throw new Error(r.error.message);
+    const node = r.value.files.find((f) => f.module === "Node");
+    expect(node?.component.code).not.toContain("import Node");
+    expect(node?.component.code).toContain("<Node {...props} node={child}");
+    expect(node?.component.code).toContain(
+      "export type NodeItem = {\n  name: string | number;\n  reports: NodeItem[];\n};",
+    );
+    // the page's own props know the whole tree, and so does the test data
+    expect(r.value.files[0]?.component.code).toContain("tree: NodeItem[];");
+    expect(r.value.datasets[2]?.data).toEqual({
+      tree: [
+        {
+          name: "name",
+          reports: [{ name: "name", reports: [{ name: "name", reports: [] }] }],
+        },
+      ],
+    });
+    expectProven(r.value.report);
+  });
+});
 
 describe("whitespace around an included partial", () => {
   it("an inline partial (<span>) keeps the space before what follows it", async () => {

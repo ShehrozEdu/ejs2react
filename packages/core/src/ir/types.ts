@@ -45,7 +45,15 @@ export type Node =
   | { kind: "text"; value: string; loc: Loc }
   /** `<%= x %>` → escaped: true, `<%- x %>` → escaped: false */
   | { kind: "expr"; code: string; escaped: boolean; loc: Loc }
-  | { kind: "if"; test: string; then: Node[]; else?: Node[]; loc: Loc }
+  | {
+      kind: "if";
+      test: string;
+      then: Node[];
+      else?: Node[];
+      /** An include by computed name: the value it depends on, and all it can be. */
+      choice?: { value: string; options: string[] };
+      loc: Loc;
+    }
   | {
       kind: "loop";
       /** The expression being looped over, e.g. `users`. */

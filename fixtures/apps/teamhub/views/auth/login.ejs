@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title><%= title %> – <%= appName %></title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body class="login">
+  <form method="post" action="/auth/login" class="login-box">
+    <h1><%= appName %></h1>
+    <% messages.forEach(m => { %><p class="message <%= m.kind %>"><%= m.text %></p><% }) %>
+    <% if (typeof error !== 'undefined' && error) { %><p class="error" role="alert"><%= error %></p><% } %>
+    <%- include('../partials/csrf') %>
+    <input type="hidden" name="next" value="<%= next %>">
+    <label>Email <input type="email" name="email" value="<%= locals.email || '' %>" required></label>
+    <label>Password <input type="password" name="password" required></label>
+    <button>Sign in</button>
+    <p class="muted">Demo: ada@example.com / secret</p>
+  </form>
+</body>
+</html>
