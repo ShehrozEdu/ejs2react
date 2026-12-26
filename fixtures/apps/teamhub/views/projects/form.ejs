@@ -1,0 +1,42 @@
+<%
+  const editing = Boolean(project.slug);
+  const errorFor = (field) => (errors.find(e => e.field === field) || {}).message;
+%>
+<%- include('../partials/top') %>
+<h1><%= editing ? 'Edit ' + project.name : 'New project' %></h1>
+<% if (errors.length) { %>
+  <div class="message warning" role="alert"><%= plural(errors.length, 'problem') %> to fix</div>
+<% } %>
+<form method="post" action="<%= editing ? `/projects/${project.slug}?_method=PUT` : '/projects' %>">
+  <%- include('../partials/csrf') %>
+  <p>
+    <label for="name">Name <span aria-hidden="true">*</span></label>
+    <input id="name" name="name" value="<%= project.name %>" maxlength="60" required autofocus>
+    <% if (errorFor('name')) { %><span class="error"><%= errorFor('name') %></span><% } %>
+  </p>
+  <p>
+    <label for="summary">Summary</label>
+    <textarea id="summary" name="summary" rows="3" maxlength="200" data-counter="summary-count"><%= project.summary %></textarea>
+    <output id="summary-count"><%= project.summary.length %>/200</output>
+  </p>
+  <p>
+    <label for="start">Start</label>
+    <input id="start" type="date" name="start" value="<%= project.start ? new Date(project.start).toISOString().slice(0, 10) : '' %>">
+  </p>
+  <fieldset class="colors">
+    <legend>Color</legend>
+    <% colors.forEach((c, i) => { %>
+      <label style="color: <%= c %>"><input type="radio" name="color" value="<%= c %>" <% if (c === project.color) { %>checked<% } %>> Color <%= i + 1 %></label>
+    <% }) %>
+  </fieldset>
+  <fieldset>
+    <legend>Members</legend>
+    <% users.forEach(u => { %>
+      <label><input type="checkbox" name="memberIds" value="<%= u.id %>" <%= project.memberIds.includes(u.id) && 'checked' %>> <%= u.name %></label>
+    <% }) %>
+    <% if (errorFor('memberIds')) { %><span class="error"><%= errorFor('memberIds') %></span><% } %>
+  </fieldset>
+  <button><%= editing ? 'Save' : 'Create' %></button>
+  <a href="<%= editing ? '/projects/' + project.slug : '/projects' %>">Cancel</a>
+</form>
+<%- include('../partials/bottom') %>

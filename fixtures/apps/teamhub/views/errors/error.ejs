@@ -1,0 +1,5 @@
+<%- include('../partials/top') %>
+<h1><%= status === 403 ? 'Not allowed' : 'Something broke' %></h1>
+<p><%= err.message %></p>
+<% if (status >= 500 && locals.debug) { %><pre><%= err.stack %></pre><% } %>
+<%- include('../partials/bottom') %>

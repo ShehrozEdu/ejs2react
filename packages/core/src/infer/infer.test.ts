@@ -87,6 +87,19 @@ describe("small signs of a type (TeamHub)", () => {
     expect(props("<%= '!'.repeat(n) %>")).toBe(lines("n: number;"));
   });
 
+  it("', ' + x.name + '!': text", () => {
+    expect(props("<%= x.a ? ', ' + x.a.name + ' ' + x.b : '' %>")).toBe(
+      lines(
+        "x: {",
+        "  a?: {",
+        "    name: string | number;",
+        "  };",
+        "  b: string | number;",
+        "};",
+      ),
+    );
+  });
+
   it("status.includes(key), and nothing else: a list", () => {
     expect(
       props(

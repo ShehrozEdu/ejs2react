@@ -11,7 +11,7 @@ import { VIEWS } from "../views";
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
-  | { kind: "string" }
+  | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
   | { kind: "printable" }

@@ -1,0 +1,10 @@
+<strong><%= event.user ? event.user.name : 'Someone' %></strong>
+<% switch (event.type) {
+  case 'comment': %>commented on<% break;
+  case 'moved': %>moved (<%= event.from %> → <%= event.to %>)<% break;
+  case 'assigned': %>assigned <%= event.to %> to<% break;
+  case 'completed': case 'closed': %>finished<% break;
+  default: %>updated<%
+} %>
+<% if (event.task) { %><q><%= event.task.title %></q><% } %>
+<time datetime="<%= event.at.toISOString() %>"><%= timeAgo(event.at) %></time>

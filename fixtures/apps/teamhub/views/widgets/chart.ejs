@@ -1,0 +1,13 @@
+<%
+  const max = Math.max(...widget.points);
+  const x = (i) => 20 + i * 50;
+  const y = (v) => 100 - (v / max) * 80;
+%>
+<svg viewBox="0 0 300 120" width="300" height="120" role="img" aria-label="<%= widget.title %>">
+  <line x1="0" y1="100" x2="300" y2="100" stroke="#ccc" stroke-width="1" />
+  <polyline fill="none" stroke="#6366f1" stroke-width="2" points="<%= widget.points.map((v, i) => x(i) + ',' + y(v)).join(' ') %>" />
+  <% widget.points.forEach((v, i) => { %>
+    <circle cx="<%= x(i) %>" cy="<%= y(v) %>" r="<%= v === max ? 5 : 3 %>"><title><%= v %></title></circle>
+    <text x="<%= x(i) %>" y="115" text-anchor="middle" font-size="10">W<%= i + 1 %></text>
+  <% }) %>
+</svg>

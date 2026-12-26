@@ -1,0 +1,6 @@
+<li>
+  <a href="/team/<%= node.id %>"><%= node.name %></a> <small><%= node.title %></small>
+  <% if (node.reports.length > 0) { %>
+    <ul><% node.reports.forEach(child => { %><%- include('node', { node: child }) %><% }) %></ul>
+  <% } %>
+</li>

@@ -1,0 +1,5 @@
+<ul class="activity">
+  <% widget.items.forEach(event => { %>
+    <li class="event-<%= event.type %>"><%- include('../partials/event', { event }) %></li>
+  <% }) %>
+</ul>

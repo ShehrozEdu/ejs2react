@@ -1,0 +1,36 @@
+<%- include('../partials/top', { crumbs: [['Projects', '/projects'], [project.name, '']] }) %>
+<header class="project" style="border-left: 6px solid <%= project.color %>;">
+  <h1><%= project.name %><% if (project.archived) { %> <small>(archived)</small><% } %></h1>
+  <p><%= project.summary || 'No description.' %></p>
+  <p>
+    <%= fmtDate(project.start) %> – <%= project.end ? fmtDate(project.end) : 'ongoing' %>,
+    led by <%= project.owner.name %>
+  </p>
+  <% if (project.budget) { %>
+    <p>Budget: <%= project.budget.spent.toLocaleString('en-US') %> of <%= project.budget.total.toLocaleString('en-US') %></p>
+    <%- include('../partials/progress', { value: project.budget.spent, max: project.budget.total }) %>
+  <% } %>
+  <nav class="actions">
+    <a href="/projects/<%= project.slug %>/edit">Edit</a>
+    <a href="/projects/<%= project.slug %>/calendar">Calendar</a>
+    <a href="/projects/<%= project.slug %>/print" target="_blank" rel="noopener">Print</a>
+  </nav>
+</header>
+<div class="board">
+  <% columns.forEach(col => {
+    const cards = project.tasks.filter(x => x.status === col.key).sort((a, b) => b.priority - a.priority);
+    const full = col.limit !== null && cards.length >= col.limit;
+  %>
+    <section class="column <%= full ? 'full' : '' %>" data-column="<%= col.key %>">
+      <h2><%= col.name %> <span><%= cards.length %><%= col.limit ? '/' + col.limit : '' %></span></h2>
+      <% if (cards.length) { %>
+        <% cards.forEach(task => { %>
+          <%- include('../partials/task-card', { task, slug: project.slug }) %>
+        <% }) %>
+      <% } else { %>
+        <p class="muted">Empty</p>
+      <% } %>
+    </section>
+  <% }) %>
+</div>
+<%- include('../partials/bottom') %>

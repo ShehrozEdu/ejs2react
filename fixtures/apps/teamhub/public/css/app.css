@@ -1,0 +1,13 @@
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#1f2937;background:#f3f4f6}
+body.app{display:grid;grid-template-columns:200px 1fr;min-height:100vh}
+.sidebar{background:#111827;color:#fff;padding:16px}.sidebar.open{background:#312e81}.sidebar a{color:#e5e7eb;text-decoration:none}.sidebar ul{list-style:none;padding:0}.sidebar li{padding:6px}.sidebar li.active{background:#374151;border-radius:6px}
+.logo{font-size:20px;font-weight:700}.content{padding:16px 24px}.bar{display:flex;gap:16px;align-items:center}.crumbs{display:flex;gap:8px;list-style:none;padding:0;margin:0}.crumbs li+li:before{content:"/ "}
+.me{margin-left:auto;display:flex;gap:8px;align-items:center}.link{border:0;background:none;color:#4f46e5;cursor:pointer}
+.avatar{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;color:#fff;font-size:10px;width:24px;height:24px}.avatar.empty{background:#9ca3af}
+.message{padding:8px 12px;border-radius:6px;margin:8px 0;background:#dbeafe}.message.success{background:#dcfce7}.message.warning{background:#fef3c7}.error,.late{color:#dc2626}.muted{color:#6b7280}
+.widgets{display:grid;grid-template-columns:1fr 1fr;gap:16px}.widget,.card,.column,.task{background:#fff;border-radius:8px;padding:12px}.stats{display:flex;gap:24px}.stats dd{margin:0;font-size:24px}
+.badge{border-radius:99px;padding:1px 8px;font-size:12px;background:#e5e7eb}.badge-done{background:#bbf7d0}.badge-review{background:#fde68a}.badge-in-progress{background:#bfdbfe}
+.cards,.board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{color:inherit;text-decoration:none}.column{background:#e5e7eb}.column.full{outline:2px solid #f59e0b}.task{margin-bottom:8px}.task.overdue{border-left:4px solid #dc2626}.task footer{display:flex;gap:8px;align-items:center}
+.progress{height:8px;background:#e5e7eb;border-radius:4px}.progress>div{height:8px;border-radius:4px;background:#10b981}.progress.high>div{background:#f59e0b}.progress.over>div{background:#dc2626}
+table{border-collapse:collapse;background:#fff;width:100%}td,th{border:1px solid #e5e7eb;padding:6px;text-align:left}.calendar td{height:60px;vertical-align:top;width:14%}.comment{display:flex;gap:8px;list-style:none}
+body.login{display:grid;place-items:center;min-height:100vh}.login-box{background:#fff;padding:24px;border-radius:8px;display:grid;gap:12px}

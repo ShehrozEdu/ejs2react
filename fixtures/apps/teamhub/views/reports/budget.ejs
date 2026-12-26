@@ -1,0 +1,9 @@
+<%- include('../partials/top') %>
+<h1>Budget</h1>
+<ul>
+<% let i = 0, sum = 0; while (i < projects.length) { const p = projects[i]; if (p.budget) { sum += p.budget.spent; } %>
+  <li><%= p.name %>: <%= p.budget ? '$' + p.budget.spent : 'none' %></li>
+<% i++; } %>
+</ul>
+<p>Total: $<%= sum %></p>
+<%- include('../partials/bottom') %>

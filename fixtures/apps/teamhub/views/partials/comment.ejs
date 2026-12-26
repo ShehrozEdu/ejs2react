@@ -1,0 +1,14 @@
+<li class="comment" id="c<%= comment.id %>">
+  <%- include('avatar', { person: comment.author, size: 32 }) %>
+  <div>
+    <strong><%= comment.author.name %></strong> <time><%= timeAgo(comment.at) %></time>
+    <p><%- nl2br(comment.text) %></p>
+    <% if (comment.replies.length) { %>
+      <ul class="replies depth-<%= depth %>">
+        <% comment.replies.forEach(reply => { %>
+          <%- include('comment', { comment: reply, depth: depth + 1 }) %>
+        <% }) %>
+      </ul>
+    <% } %>
+  </div>
+</li>

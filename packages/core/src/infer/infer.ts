@@ -860,6 +860,9 @@ export class PropsInference {
         if (n.operator === "+") {
           if (isNumber(left, n.left)) right?.hints.add("number");
           if (isNumber(right, n.right)) left?.hints.add("number");
+          // ', ' + user.name: + next to text makes text
+          if (isTextCode(n.left)) right?.hints.add("argument");
+          if (isTextCode(n.right)) left?.hints.add("argument");
         }
         if (["===", "!==", "==", "!="].includes(n.operator)) {
           const loose = n.operator === "==" || n.operator === "!=";
@@ -1142,6 +1145,17 @@ function isNumber(f: Facts | undefined, n: AnyNode): boolean {
   return (
     (n.type === "Literal" && typeof n.value === "number") ||
     (f?.hints.has("number") ?? false)
+  );
+}
+
+/** `"a"`, `\`a${x}\``, or a sum with one of them in it. */
+function isTextCode(n: AnyNode): boolean {
+  return (
+    (n.type === "Literal" && typeof n.value === "string") ||
+    n.type === "TemplateLiteral" ||
+    (n.type === "BinaryExpression" &&
+      n.operator === "+" &&
+      (isTextCode(n.left) || isTextCode(n.right)))
   );
 }
 
