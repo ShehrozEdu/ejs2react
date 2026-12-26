@@ -41,7 +41,7 @@ afterAll(() => {
   for (const s of servers) s.close();
 });
 
-/** A server project on disk: views (content unused), views.json, optional build. */
+/** A server project on disk: views, views.json, optional build. */
 function project(options: { build?: boolean } = {}): {
   root: string;
   middleware: (app: App) => void;
@@ -49,10 +49,16 @@ function project(options: { build?: boolean } = {}): {
   const root = mkdtempSync(join(tmpdir(), "ejs2react-server-"));
   mkdirSync(join(root, "ejs2react"));
   mkdirSync(join(root, "views", "posts"), { recursive: true });
-  writeFileSync(join(root, "views", "users.ejs"), "");
+  writeFileSync(
+    join(root, "views", "users.ejs"),
+    "<%= title %><%= site %><% for (const k in counts) { %><%= counts[k] %><% } %><% links.forEach(l => { %><%= typeof l === 'string' ? l : l.name %><% }) %><% users.forEach(u => { %><%= u.name %><%= u.joined.getFullYear() %><% }) %>",
+  );
   writeFileSync(join(root, "views", "posts", "index.ejs"), "");
-  writeFileSync(join(root, "views", "404.ejs"), "");
-  writeFileSync(join(root, "views", "tree.ejs"), "");
+  writeFileSync(join(root, "views", "404.ejs"), "<%= url %>");
+  writeFileSync(
+    join(root, "views", "tree.ejs"),
+    "<% const show = (n) => n.name + n.kids.map(show).join(''); %><%= show(root) %><%- JSON.stringify(chart) %>",
+  );
   writeFileSync(
     join(root, "views", "untyped.ejs"),
     "<p><%= label %>: <%= Object.keys(groups).length %></p>",
@@ -63,6 +69,10 @@ function project(options: { build?: boolean } = {}): {
     "<p>Still EJS, <%= name %> & <%= site %></p>",
   );
   cpSync(RUNTIME, join(root, "ejs2react", "server.cjs"));
+  cpSync(
+    RUNTIME.replace("-server.cjs", "-reads.cjs"),
+    join(root, "ejs2react", "reads.cjs"),
+  );
   const props = (fields: Record<string, unknown>) => fields;
   writeFileSync(
     join(root, "ejs2react", "views.json"),
@@ -370,7 +380,7 @@ describe("ejs2react server runtime", () => {
   it("never sends an object whose fields it doesn't know: the page is served as EJS", async () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));
-    for (const name of ["object", "list", "printed", "toJSON"]) {
+    for (const name of ["object", "printed", "toJSON"]) {
       const api = await (await fetch(`${base}/api/untyped/${name}`)).text();
       expect(api).not.toMatch(/hunter2|password/);
       expect(JSON.parse(api)).toMatchObject({ legacy: "views/untyped.ejs" });
@@ -378,6 +388,10 @@ describe("ejs2react server runtime", () => {
       expect(html).not.toMatch(/hunter2|password/);
       expect(html).toMatch(/^<p>/); // the EJS page
     }
+    // only counted by the page: how many there are, nothing in them
+    expect(
+      await (await fetch(`${base}/api/untyped/list`)).json(),
+    ).toMatchObject({ data: { label: "Team", groups: [{}] } });
   });
 
   it("picks the same fields at every level of a tree; sends printed data whole", async () => {
@@ -407,7 +421,7 @@ describe("ejs2react server runtime", () => {
     const get = async (name: string): Promise<unknown> =>
       (await fetch(`${base}/api/untyped/${name}`)).json();
     expect(await get("plain")).toMatchObject({
-      data: { label: "Team", groups: ["a", 1, null] },
+      data: { label: "Team", groups: [null, null, null] }, // only counted
     });
     expect(await get("id")).toMatchObject({
       data: { label: "64ab", groups: "1970-01-01T00:00:00.000Z" },

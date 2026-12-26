@@ -477,3 +477,15 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Limit:** a CSS rule like `body > main` still doesn't match (`#root` is in between). With Next.js the attributes appear once the page's JavaScript runs. The render proof doesn't cover effects: the browser check does.
 - **Also in the check:** the old page is loaded by a second visitor (own cookies) to learn what differs per visitor, such as a session's CSRF token; both sides' `style` is written by the browser before comparing; a path that answers with a file to save is compared as a file.
 - **Next.js:** `proxy.ts` used to put an EJS page's body inside the app's document, without its styles and `<body>` attributes. It now sends anything that isn't a converted page (EJS, a feed, a download) out as the server sent it.
+
+## ADR-052: The browser gets only what the old page read, and the proof uses the same data
+
+- **Context:** a security review of our own output. EJS runs on the server, so `<% if (user.isAdmin) { %><%= salary %><% } %>` never showed the salary to others. The converted server sent every field the page _may_ read, so it did. The review also found: error details sent to visitors, `/api` answers a cache could keep, the app's own JSON taken for a page, an uploaded HTML file rendered, `javascript:` redirects followed, and AI-written code running with full access during the proof.
+- **Decision (server):** for each request the server renders the EJS page with the data behind proxies that note what is read (`reads.cjs`), and sends only that. A field that is only asked about (`if (x)`) or listed (`Object.keys`) goes as an empty placeholder. If the watched render fails, the page is served as EJS.
+- **Decision (proof):** React is also proven with exactly what `reads.cjs` would send, and with the app's real helpers when they answer the same twice. This found `Object.keys(errors).length` counting wrong on two fixture pages.
+- **Decision (browser):** only answers marked `X-Ejs2react` are rendered. Anything else is loaded by the browser, a download is saved, and only http(s) redirects are followed.
+- **Decision (generated and AI code):** during the proof it runs without `process`, globals, `eval`, `Function`, `import()` or Node modules.
+- **Decision (secrets):** private keys and npm logins aren't copied, and that's printed; helpers holding a key stay on the server.
+- **Alternatives:** work out the conditions statically (wrong as soon as a helper decides); a separate process for AI code (a real sandbox, but core must run in a browser too); render React on the server (sends less, but is a different product).
+- **Cost:** a watched render of 20 rows took 0.09 ms instead of 0.03, 1000 rows 4.8 ms instead of 0.9.
+- **Limit:** other engines (Handlebars) can't be watched: typed fields, with a warning. The isolation is hardening, not a sandbox.

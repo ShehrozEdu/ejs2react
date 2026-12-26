@@ -21,6 +21,7 @@ import {
 } from "@ejs2react/core";
 import { detectLibraries, globalScripts } from "./libraries";
 import { resolveView, type AppScan } from "./scan";
+import { realHelpers, sendPage } from "./sent";
 
 export type PageResult =
   | {
@@ -165,6 +166,7 @@ export async function convertViews(
       .filter((h) => h.package === undefined)
       .map((h) => [h.name, { source: h.source, uses: h.uses ?? [] }]),
   );
+  const real = realHelpers(scan.helpers);
   const loaded = new Set(globalScripts(detectLibraries(templates, [])));
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
@@ -180,6 +182,8 @@ export async function convertViews(
       list: (dir) => [...templates.keys()].filter((p) => dirname(p) === dir),
       shell: "fragment",
       helpers,
+      realHelpers: real,
+      send: sendPage,
       scriptLoaded: (src) => loaded.has(src),
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),

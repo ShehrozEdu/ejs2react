@@ -172,6 +172,10 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     runtimeFile(input.runtime, "server/ejs2react-server.cjs"),
   );
   out.set(
+    "apps/server/ejs2react/reads.cjs",
+    runtimeFile(input.runtime, "server/ejs2react-reads.cjs"),
+  );
+  out.set(
     "apps/server/ejs2react/views.json",
     `${JSON.stringify({ webDist: "../web/dist", views: viewProps }, null, 2)}\n`,
   );
@@ -407,7 +411,10 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     } satisfies CheckConfig),
   );
   out.set("apps/web/.gitignore", "node_modules\ndist\n");
-  out.set(".gitignore", "node_modules\ndist\n.env\nejs2react-check\n");
+  out.set(
+    ".gitignore",
+    "node_modules\ndist\n.env\n.env.*\n!.env.example\n*.pem\n*.key\nejs2react-check\n",
+  );
   const envNames = environmentNames(input.files);
   if (envNames.length > 0)
     out.set(

@@ -1,5 +1,6 @@
 // The verify stage: same data in, old EJS vs new React out, DOM diff.
 
+import type { Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import type { Dataset } from "../testdata/make";
 import { diffTrees, type DomDiff } from "./diff";
@@ -18,6 +19,21 @@ import {
   type ReactRuntime,
 } from "./render-react";
 
+/**
+ * What a converted app's server sends the page for this data (ADR-052).
+ * `unknown`: fields something read that aren't in the props ("task.due").
+ */
+export type SendPage = (page: {
+  entry: string;
+  files: TemplateFiles;
+  data: Record<string, unknown>;
+  /** The page's props; undefined: read off the data. */
+  props: Shape | undefined;
+}) => { data: Record<string, unknown>; unknown: string[] };
+
+// The app's own function: nothing is known about what it takes or gives
+export type HelperFunction = (...args: unknown[]) => unknown;
+
 export type VerifyInput = {
   /** `layout`: a Handlebars layout the page is rendered into (ADR-044). */
   ejs: { entry: string; files: TemplateFiles; layout?: string };
@@ -27,6 +43,14 @@ export type VerifyInput = {
   normalize?: NormalizeOptions;
   /** The React to render with (default: React 19). */
   runtime?: ReactRuntime;
+  /** Render React with what the server would send, not with all the data. */
+  send?: SendPage | undefined;
+  props?: Shape;
+  /**
+   * The app's own helpers. Each dataset is rendered with them too: the
+   * stand-ins in the test data can't show what a helper reads.
+   */
+  helpers?: Readonly<Record<string, HelperFunction>>;
 };
 
 export type DatasetResult =
@@ -59,7 +83,8 @@ export type VerifyReport = {
 };
 
 export function verify(input: VerifyInput): VerifyReport {
-  const results = input.datasets.map((d): DatasetResult => {
+  const hbs = isHandlebars(input.ejs.entry);
+  const one = (d: Dataset): DatasetResult => {
     // the original engine: EJS, or Handlebars for .hbs (ADR-040), with its
     // layout (ADR-044)
     const old = isHandlebars(input.ejs.entry)
@@ -71,10 +96,36 @@ export function verify(input: VerifyInput): VerifyReport {
         )
       : renderEjs(input.ejs.entry, input.ejs.files, d.data);
     if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
+    let data = d.data;
+    if (input.send && !hbs) {
+      const failed = (message: string): DatasetResult => ({
+        name: d.name,
+        status: "react-failed",
+        issue: { code: "UNDETECTED_FIELD", message },
+        ejsHtml: old.value,
+      });
+      try {
+        const sent = input.send({
+          entry: input.ejs.entry,
+          files: input.ejs.files,
+          data,
+          props: input.props,
+        });
+        if (sent.unknown.length > 0)
+          return failed(
+            `The page (or a helper it calls) reads ${sent.unknown.join(", ")}, which ejs2react didn't find in the template. Without it the page would be wrong.`,
+          );
+        data = sent.data;
+      } catch (e: unknown) {
+        return failed(
+          `The server can't tell what to send this page: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
     const neu = renderReact(
       input.react.entry,
       input.react.modules,
-      d.data,
+      data,
       input.runtime,
     );
     if (!neu.ok)
@@ -101,7 +152,18 @@ export function verify(input: VerifyInput): VerifyReport {
     return diffs.length === 0
       ? { ...common, status: "equal" }
       : { ...common, status: "different", diffs };
-  });
+  };
+  const results = input.datasets.map(one);
+  if (!hbs)
+    for (const d of input.datasets) {
+      const real = withHelpers(d, input.helpers ?? {});
+      if (!real) continue;
+      // a helper may not take this made-up data, or answer differently each
+      // time (a random id): then it proves nothing, either way
+      const a = renderEjs(input.ejs.entry, input.ejs.files, real.data);
+      const b = renderEjs(input.ejs.entry, input.ejs.files, real.data);
+      if (a.ok && b.ok && a.value === b.value) results.push(one(real));
+    }
   const compared = results.filter((r) => r.status !== "skipped");
   return {
     // A skipped dataset (the original template failed on it) proves nothing,
@@ -111,4 +173,19 @@ export function verify(input: VerifyInput): VerifyReport {
       compared.every((r) => r.status === "equal"),
     results,
   };
+}
+
+/** The dataset with the app's own helpers; undefined when it uses none. */
+function withHelpers(
+  d: Dataset,
+  helpers: Readonly<Record<string, HelperFunction>>,
+): Dataset | undefined {
+  const data = { ...d.data };
+  let changed = false;
+  for (const [name, helper] of Object.entries(helpers))
+    if (typeof data[name] === "function") {
+      data[name] = helper;
+      changed = true;
+    }
+  return changed ? { name: `${d.name}, real helpers`, data } : undefined;
 }

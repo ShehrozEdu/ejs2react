@@ -21,6 +21,7 @@ import {
 import { shapeOfData, verifyComponent, type Shape } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
 import { addView, untypedFields } from "../app/register";
+import { sendPage } from "../app/sent";
 import { loadConfig, type ResolvedConfig } from "../config";
 import { typecheckFiles } from "../typecheck";
 import { formatIssue, printVerification, readDatasets, type Io } from "./file";
@@ -138,7 +139,7 @@ export async function runVerify(
     },
     ...(datasets ? { datasets } : {}),
     ...(loaded.value.config.react === 18 ? { react: REACT_18 } : {}),
-    ...(options.app ? { shell: "fragment" as const } : {}),
+    ...(options.app ? { shell: "fragment" as const, send: sendPage } : {}),
   });
   if (!checked.ok) {
     io.print(`✘ ${formatIssue(checked.error)}`);
@@ -208,7 +209,7 @@ function addToApp(
   const untyped = untypedFields(page.props);
   if (untyped.length > 0)
     io.print(
-      `! No dataset gave ${untyped.join(", ")} a value, so the server sends ${untyped.length === 1 ? "it" : "them"} whole. If that could hold anything private (a user's password hash), add data where it has a value and run this again.`,
+      `! No dataset gave ${untyped.join(", ")} a value, so the server can't tell what ${untyped.length === 1 ? "it holds" : "they hold"}. When that's an object with fields, the page is served as EJS. To get it in React, add data where it has a value and run this again.`,
     );
   return 0;
 }

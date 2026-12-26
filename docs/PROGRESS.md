@@ -86,6 +86,8 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Three states in a return type**: `AiProvider | undefined | null`: not asked for, usage error (already printed), or the client (`cli/src/program.ts`)
 - **Rest parameters**: `fn(f, scope, ...known: (Facts | null)[])` takes any number of argument facts (`core/src/infer/infer.ts`)
 - **`Extract` in a return type**: `Extract<CheckProblem, { kind: "shell" }>[]`, one member of a union (`cli/src/app/browser-check.ts`)
+- **Optional tuple elements**: `it.each<[name: string, body: string, before?: string]>` (`core/src/verify/isolation.test.ts`)
+- **`WeakMap` for notes about objects you don't own**: what a page read from each object (`cli/src/app/sent.ts`)
 
 ---
 
@@ -99,6 +101,19 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2026-12-26: Phase 7: security review and stronger proof
+
+- **Done:** ADR-052, SECURITY.md. The attack tests were written first and failed on the old code (6 on the server, 3 in a real browser); all pass now. The proof uses exactly what production sends.
+- **Results in Chrome:** 155 of 155 URLs the same (TeamHub as Vite and Next.js 30 + 30, marketplace 20, five pack apps 75). The 13 logged-in TeamHub steps: the same, no password in any answer.
+- **Lessons:**
+  - "It never sends a password" wasn't enough: a page's `if` was also a permission check, and React moved it into the browser.
+  - The first version of the watcher silently turned itself off when it couldn't find EJS. A safety feature must say when it's off.
+- **TS concepts:** `WeakMap<object, …>` for notes about objects you don't own (`cli/src/app/sent.ts`), an explicit type argument on `it.each<[name: string, body: string, before?: string]>` (optional tuple element), typing a `require`d module by hand (`as ReadsModule`).
+- **Tests:** 497, `npm run check` green.
+- **Not verified:** the security headers on the live site (tested on a local copy of the build); no outside audit.
+- **Open questions:** when should a page's own `<script src>` run again after an in-app link?
+- **Next task:** npm (0.7), then the scripts question.
 
 ### 2026-12-26: Phase 6: TeamHub, a hard app
 

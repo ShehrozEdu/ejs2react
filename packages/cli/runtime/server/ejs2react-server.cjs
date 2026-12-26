@@ -4,7 +4,7 @@
 //
 //   /api/<path>   → runs the original route for /<path>. `res.render(view, data)`
 //                   answers { view, data } as JSON (only the fields the template
-//                   reads), `res.redirect(url)` answers { redirect: url }. A view
+//                   read for this request, see reads.cjs), `res.redirect(url)` answers { redirect: url }. A view
 //                   that wasn't converted answers { legacy, html }: its EJS page.
 //   a page        → once the React app is built, the original route runs: a
 //                   converted view sends the React app with its data inside,
@@ -20,6 +20,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { readBy, pickFields, UntypedError } = require("./reads.cjs");
 
 /** The server's project root (this file lives in <root>/ejs2react/). */
 const ROOT = path.join(__dirname, "..");
@@ -64,13 +65,15 @@ function pageMode(req, res) {
       return render.call(res, view, options, callback); // still EJS
     const body = pageBody(req.app, res, view, own);
     if (body.untyped) return render.call(res, view, options, callback);
+    // a function: in a string, `$'` in someone's text would mean something
     const html = indexHtml().replace(
       "</head>",
-      `<script id="ejs2react-page" type="application/json">${safeJson({
-        url: req.originalUrl,
-        status: res.statusCode,
-        ...body,
-      })}</script></head>`,
+      () =>
+        `<script id="ejs2react-page" type="application/json">${safeJson({
+          url: req.originalUrl,
+          status: res.statusCode,
+          ...body,
+        })}</script></head>`,
     );
     if (typeof done === "function") {
       done(null, html);
@@ -101,6 +104,12 @@ function apiMode(req, res) {
   const rest = req.url.slice("/api".length);
   req.url = rest.startsWith("/") ? rest : `/${rest}`;
   req.originalUrl = req.url;
+  // A person's data: no cache keeps it, no browser reads it as a page
+  res.set("Cache-Control", "private, no-store");
+  res.set("X-Content-Type-Options", "nosniff");
+  // Marks our answers. The app's own res.json(…) could look like one, with a
+  // visitor's text in it.
+  const ours = () => res.set("X-Ejs2react", "1");
 
   const render = res.render;
   res.render = function apiRender(view, options, callback) {
@@ -112,6 +121,7 @@ function apiMode(req, res) {
         return;
       }
       if (body.error) res.status(500);
+      ours();
       res.json(body);
     };
     const file = lookupView(req.app, view);
@@ -123,11 +133,10 @@ function apiMode(req, res) {
       // Still EJS: render it as before. The browser loads the page itself
       // (a link) or shows this HTML (a form's answer, so it isn't sent twice).
       render.call(res, view, own, (err, html) => {
-        answer(
-          err
-            ? { error: `ejs2react: ${file} (still EJS) failed: ${err.message}` }
-            : { legacy: file, html },
-        );
+        // like Express: the app's error handler answers, not our message
+        if (err && typeof done === "function") done(err);
+        else if (err) req.next(err);
+        else answer({ legacy: file, html });
       });
       return;
     }
@@ -137,6 +146,7 @@ function apiMode(req, res) {
   res.redirect = function redirect(a, b) {
     const url = typeof a === "number" ? b : a;
     res.location(url);
+    ours();
     res.json({ redirect: res.get("Location") });
   };
 }
@@ -152,8 +162,16 @@ function pageBody(app, res, view, own) {
     };
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
+  let reads;
   try {
-    return { view: file, data: pickFields(data, entry.props) };
+    reads = watch(app, file, data);
+  } catch {
+    // The template failed on this data. Let the app render it as it always
+    // did: the same page, or the same error in the app's own error handler.
+    return { untyped: true };
+  }
+  try {
+    return { view: file, data: pickFields(data, entry.props, reads) };
   } catch (e) {
     if (!(e instanceof UntypedError)) throw e;
     warnUntyped(file);
@@ -162,13 +180,86 @@ function pageBody(app, res, view, own) {
 }
 
 /**
- * A page's data holds an object where ejs2react doesn't know which fields
- * the page reads. Sending it whole could send a password hash, so the page
- * is served as EJS instead: right, and nothing extra leaves the server.
+ * The EJS behind a view engine: the very module Express loaded, wherever it's
+ * installed. Undefined when the engine isn't EJS.
  */
-class UntypedError extends Error {}
+const EJS = new Map();
+function ejsOf(engine) {
+  if (EJS.has(engine)) return EJS.get(engine);
+  const is = (m) =>
+    m &&
+    typeof m.compile === "function" &&
+    (m.renderFile === engine || m.__express === engine);
+  let ejs;
+  for (const { exports } of Object.values(require.cache).filter(Boolean)) {
+    // (a getter in some module's exports may throw)
+    try {
+      ejs = is(exports)
+        ? exports
+        : is(exports?.default)
+          ? exports.default
+          : ejs;
+    } catch {
+      continue;
+    }
+    if (ejs) break;
+  }
+  EJS.set(engine, ejs);
+  return ejs;
+}
+
+const SOURCES = new Map();
+function templateSource(file) {
+  let source = SOURCES.get(file);
+  if (source === undefined) {
+    source = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    if (process.env.NODE_ENV === "production") SOURCES.set(file, source);
+  }
+  return source;
+}
+
+/**
+ * Render the EJS page to see what it reads (reads.cjs). Undefined for
+ * another engine (Handlebars): then the fields in views.json decide.
+ */
+function watch(app, file, data) {
+  const absolute = path.join(ROOT, file);
+  const ejs = ejsOf(app.engines[path.extname(absolute)]);
+  if (!ejs) {
+    if (!/\.(hbs|handlebars)$/.test(file)) warnUnwatched(file);
+    return undefined;
+  }
+  const folders = [app.get("views")].flat();
+  const files = {
+    load: templateSource,
+    // like EJS: next to the template, else in the views folders
+    resolve: (include, from) => {
+      const places = include.startsWith("/")
+        ? folders.map((f) => path.join(f, include))
+        : [
+            path.resolve(path.dirname(from), include),
+            ...folders.map((f) => path.resolve(f, include)),
+          ];
+      const found = places
+        .map((p) => (path.extname(p) ? p : `${p}.ejs`))
+        .find(isFile);
+      if (!found) throw new Error(`include("${include}"): not found`);
+      return found;
+    },
+  };
+  return readBy(ejs, absolute, files, data, app.get("view options") ?? {})
+    .reads;
+}
 
 const warned = new Set();
+function warnUnwatched(file) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} isn't rendered by the ejs package itself, so ejs2react can't see what it reads for a request. The browser gets every field the page may read, also those behind an if (see ejs2react/views.json).`,
+  );
+}
+
 function warnUntyped(file) {
   if (warned.has(file)) return;
   warned.add(file);
@@ -192,71 +283,6 @@ function lookupView(app, name) {
   }
   if (!view.path) return undefined;
   return path.relative(ROOT, view.path).split(path.sep).join("/");
-}
-
-/**
- * Copy only the fields the template reads (its inferred props), so the API
- * never sends more than the old page showed: no password hashes on a user
- * object, no app settings. Dates become ISO strings; the browser revives them.
- */
-function pickFields(value, fields, trees = {}) {
-  const out = {};
-  if (value === null || typeof value !== "object") return out;
-  for (const key of Object.keys(fields)) {
-    const v = value[key];
-    if (v !== undefined) out[key] = pick(v, fields[key].type, trees);
-  }
-  return out;
-}
-
-function pick(value, type, trees) {
-  if (value === null || value === undefined) return value;
-  // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
-  if (type.whole) return value;
-  switch (type.kind) {
-    case "self": // a tree: the object around it with this id, again
-      return trees[type.id] ? pick(value, trees[type.id], trees) : plain(value);
-    case "object":
-      if (type.id) trees = { ...trees, [type.id]: type };
-      if (typeof value !== "object") return value; // string | object: a string
-      // a lookup table read with a computed key (counts[c.slug]): the page
-      // may read any key, so every key goes
-      if (type.index) {
-        const out = {};
-        for (const [key, v] of Object.entries(value))
-          out[key] = pick(
-            v,
-            type.fields[key] ? type.fields[key].type : type.index,
-            trees,
-          );
-        return out;
-      }
-      return pickFields(value, type.fields, trees);
-    case "array":
-      return Array.isArray(value)
-        ? value.map((v) => pick(v, type.of, trees))
-        : plain(value);
-    case "date":
-      return plain(value);
-    case "function":
-      return undefined; // helpers can't travel as JSON (see the report)
-    default:
-      return plain(value);
-  }
-}
-
-/** A value with no object in it, as JSON sends it (a Date, an ObjectId: text). */
-function plain(value) {
-  if (value === null || typeof value !== "object") return value;
-  if (typeof value.toJSON === "function") {
-    const json = value.toJSON();
-    // toJSON that answers an object (a Mongoose document) has fields too
-    if (json !== null && typeof json === "object") throw new UntypedError();
-    return json;
-  }
-  if (Array.isArray(value)) return value.map(plain);
-  if (Object.keys(value).length === 0) return value;
-  throw new UntypedError();
 }
 
 /** A file from the React build, if there is one at this path (true: sent). */

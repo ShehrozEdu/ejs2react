@@ -1,0 +1,215 @@
+// What an attacker (or a curious user) could get from a converted app that
+// the original app didn't give them. Each test is something found in the
+// security review of 2026-12-26 (ADR-052).
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const RUNTIME = join(import.meta.dirname, "../../runtime/server");
+const require = createRequire(import.meta.url);
+
+// Just enough of Express's types for these tests (express is plain JS here)
+type Res = {
+  render: (view: string, data?: object) => void;
+  json: (body: unknown) => void;
+  status: (code: number) => Res;
+  send: (body: string) => void;
+};
+type Req = { query: Record<string, string> };
+type App = {
+  use: (h: (...args: never[]) => void) => void;
+  get: (path: string, h: (req: Req, res: Res) => void) => void;
+  set: (key: string, value: unknown) => void;
+  locals: Record<string, unknown>;
+  listen: (port: number, ready: () => void) => Server;
+};
+const express = require("express") as () => App;
+
+const text = { type: { kind: "printable" }, optional: false };
+const bool = { type: { kind: "boolean" }, optional: false };
+const fn = { type: { kind: "function" }, optional: false };
+const object = (fields: object) => ({
+  type: { kind: "object", fields },
+  optional: false,
+});
+const list = (fields: object) => ({
+  type: { kind: "array", of: { kind: "object", fields } },
+  optional: false,
+});
+
+const VIEWS: Record<string, { source: string; props: object }> = {
+  "views/person.ejs": {
+    source: `<h1><%= person.name %></h1><% if (isAdmin) { %><p><%= person.salary %> <%= note %></p><% } %><%- include('partials/tail', { who: person }) %>`,
+    props: {
+      person: object({ name: text, salary: text, phone: text }),
+      isAdmin: bool,
+      note: text,
+    },
+  },
+  "views/list.ejs": {
+    source: `<% people.filter(p => p.visible).sort((a, b) => a.n - b.n).forEach(p => { %><%= p.name %><% }) %><%= people.length %><%= late(people[0]) %>`,
+    props: {
+      people: list({ visible: bool, n: text, name: text, due: text }),
+      late: fn,
+    },
+  },
+  "views/text.ejs": { source: "<p><%= text %></p>", props: { text } },
+  "views/broken.ejs": {
+    source: "<p><%= a.b.c %></p>",
+    props: { a: object({ b: object({ c: text }) }) },
+  },
+};
+const PARTIAL = `<% if (who.isBoss) { %><%= who.phone %><% } %>`;
+
+let root: string;
+let base: string;
+let server: Server;
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "ejs2react-security-"));
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  };
+  for (const [path, v] of Object.entries(VIEWS)) write(path, v.source);
+  write("views/partials/tail.ejs", PARTIAL);
+  write(
+    "dist/index.html",
+    '<html><head><title>x</title></head><body><div id=root></div><script src="/assets/a.js"></script></body></html>',
+  );
+  write(
+    "ejs2react/views.json",
+    JSON.stringify({
+      webDist: "dist",
+      views: Object.fromEntries(
+        Object.entries(VIEWS).map(([k, v]) => [k, { props: v.props }]),
+      ),
+    }),
+  );
+  cpSync(
+    join(RUNTIME, "ejs2react-server.cjs"),
+    join(root, "ejs2react/server.cjs"),
+  );
+  cpSync(
+    join(RUNTIME, "ejs2react-reads.cjs"),
+    join(root, "ejs2react/reads.cjs"),
+  );
+
+  const app = express();
+  (require(join(root, "ejs2react/server.cjs")) as (app: App) => void)(app);
+  app.set("views", join(root, "views"));
+  app.set("view engine", "ejs");
+  // the helper reads a field the template never names
+  app.locals.late = (p: { due: string }) => (p.due < "2026" ? "late" : "");
+  app.get("/person", (req, res) => {
+    res.render("person", {
+      isAdmin: req.query.admin === "1",
+      note: "NOTE",
+      person: { name: "Ann", salary: "SALARY", phone: "PHONE", isBoss: false },
+    });
+  });
+  app.get("/list", (_req, res) => {
+    res.render("list", {
+      people: [
+        { name: "Zed", n: 2, visible: true, due: "2025" },
+        { name: "HIDDEN", n: 0, visible: false, due: "HIDDENDUE" },
+        { name: "Amy", n: 1, visible: true, due: "AMYDUE" },
+      ],
+    });
+  });
+  app.get("/text", (req, res) => {
+    res.render("text", { text: req.query.t });
+  });
+  app.get("/broken", (_req, res) => {
+    res.render("broken", {});
+  });
+  // the app's own JSON, that looks like one of our answers
+  app.get("/document", (_req, res) => {
+    res.json({ redirect: "javascript:alert(1)" });
+  });
+  const onError = (...[, , res]: [Error, Req, Res]) => {
+    res.status(500).send("Sorry, something broke.");
+  };
+  // Express knows an error handler by its four parameters
+  app.use(Object.defineProperty(onError, "length", { value: 4 }));
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, resolve);
+  });
+  const address = server.address();
+  base = `http://localhost:${typeof address === "object" && address ? address.port : 0}`;
+});
+afterAll(() => {
+  server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const both = async (path: string): Promise<string[]> => [
+  await (await fetch(`${base}/api${path}`)).text(),
+  await (await fetch(base + path, { headers: { Accept: "text/html" } })).text(),
+];
+
+describe("the server sends what the old page read for this request, no more", () => {
+  it("a field shown only to admins isn't sent to others", async () => {
+    for (const answer of await both("/person")) {
+      expect(answer).toContain("Ann");
+      expect(answer).not.toContain("SALARY");
+      expect(answer).not.toContain("NOTE"); // at the top of the data too
+      expect(answer).not.toContain("PHONE"); // nor through a partial
+    }
+    for (const answer of await both("/person?admin=1")) {
+      expect(answer).toContain("SALARY");
+      expect(answer).toContain("NOTE");
+      expect(answer).not.toContain("PHONE");
+    }
+  });
+
+  it("a filtered-out item keeps its place, not its fields; the order stays", async () => {
+    const { data } = (await (await fetch(`${base}/api/list`)).json()) as {
+      data: unknown;
+    };
+    expect(data).toEqual({
+      people: [
+        { name: "Zed", n: 2, visible: true, due: "2025" }, // the helper read due
+        { visible: false },
+        { name: "Amy", n: 1, visible: true },
+      ],
+    });
+  });
+});
+
+describe("data can't change the page it's put in", () => {
+  it("$' and $& in a text are just text", async () => {
+    const t = "a$'b$&c$`d</script><b>";
+    const html = (await both(`/text?t=${encodeURIComponent(t)}`))[1] ?? "";
+    const json =
+      /<script id="ejs2react-page" type="application\/json">(.*?)<\/script>/.exec(
+        html,
+      )?.[1] ?? "";
+    expect(JSON.parse(json)).toMatchObject({ data: { text: t } });
+    expect(html.match(/assets\/a\.js/g)).toHaveLength(1);
+  });
+});
+
+describe("answers", () => {
+  it("an error goes to the app's own error handler: no paths, no template source", async () => {
+    for (const answer of await both("/broken")) {
+      expect(answer).toBe("Sorry, something broke.");
+    }
+  });
+
+  it("ours are marked, so the app's own JSON is never taken for one", async () => {
+    const ours = await fetch(`${base}/api/text?t=a`);
+    expect(ours.headers.get("x-ejs2react")).toBe("1");
+    const own = await fetch(`${base}/api/document`);
+    expect(own.headers.get("x-ejs2react")).toBeNull();
+  });
+
+  it("page data isn't kept by a cache, and is never read as HTML", async () => {
+    const { headers } = await fetch(`${base}/api/person`);
+    expect(headers.get("cache-control")).toBe("private, no-store");
+    expect(headers.get("x-content-type-options")).toBe("nosniff");
+  });
+});

@@ -14,7 +14,7 @@ import { shapeOfData } from "../infer/from-data";
 import { datasetsFromJson, makeDatasets, type Dataset } from "../testdata/make";
 import { formatDiff } from "../verify/diff";
 import type { ReactRuntime } from "../verify/render-react";
-import type { VerifyReport } from "../verify/verify";
+import type { SendPage, VerifyReport } from "../verify/verify";
 import { verifyComponent } from "../verify-component";
 
 export type ChatMessage = {
@@ -55,6 +55,8 @@ export type AiFixInput = {
   language?: "typescript" | "javascript";
   react?: ReactRuntime;
   shell?: "document" | "fragment";
+  /** Prove it with what the app's server would send (ADR-052). */
+  send?: SendPage;
   /** Default 3 (PLAN.md). */
   maxTries?: number;
   /** Type errors in an answer; the CLI runs tsc. None: not type-checked. */
@@ -182,6 +184,7 @@ async function check(
     ...(datasets ? { datasets } : {}),
     ...(input.react ? { react: input.react } : {}),
     ...(input.shell ? { shell: input.shell } : {}),
+    send: input.send,
   });
   if (!verified.ok)
     return { verified: false, problems: [verified.error.message], ...data };

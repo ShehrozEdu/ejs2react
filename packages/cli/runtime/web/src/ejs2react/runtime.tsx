@@ -67,6 +67,8 @@ type Page =
     }
   /** Not a page: res.send(html), an error page, plain text. */
   | { kind: "other"; body: string; type: string; status: number }
+  /** A file to save (an export, someone's upload): never shown as a page. */
+  | { kind: "file"; body: Blob; name: string }
   /** A view that's still EJS (page by page, ADR-039): its rendered HTML. */
   | { kind: "legacy"; view: string; html: string }
   | { kind: "error"; message: string };
@@ -89,8 +91,17 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
       message: `The server didn't answer (${e instanceof Error ? e.message : String(e)}). Is it running?`,
     };
   }
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  if (/^\s*attachment/i.test(disposition))
+    return {
+      kind: "file",
+      body: await res.blob(),
+      name: fileName(disposition),
+    };
   const body = await res.text();
-  const json = parseJson(body);
+  // Only our server code's answers are read as one. The app's own JSON could
+  // look the same, with a visitor's text in it.
+  const json = res.headers.has("X-Ejs2react") ? parseJson(body) : undefined;
   if (isRecord(json) && typeof json.redirect === "string")
     return { kind: "redirect", to: json.redirect };
   if (isRecord(json) && typeof json.view === "string" && isRecord(json.data))
@@ -140,9 +151,26 @@ function takeInlinePage(url: string): Page | undefined {
   };
 }
 
+/** attachment; filename="report.csv" → report.csv */
+function fileName(disposition: string): string {
+  const name = /filename="?([^";]+)/i.exec(disposition)?.[1];
+  return name?.trim() ?? "download";
+}
+
+/** Save a file, the way the browser does when the server sends one. */
+function save(file: Extract<Page, { kind: "file" }>): void {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file.body);
+  link.download = file.name;
+  link.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(link.href);
+  }, 60_000);
+}
+
 /**
- * A link to a page that's still EJS: load it for real, so its own scripts
- * run. If that lands here again (Vite's dev server answers every URL with
+ * A link to a page that's still EJS, or to something that isn't a page: load
+ * it for real, so its own scripts and its security headers count. If that lands here again (Vite's dev server answers every URL with
  * the React app), show its HTML in the app instead of reloading forever.
  */
 function loadLegacyPage(url: string): boolean {
@@ -157,7 +185,8 @@ function loadLegacyPage(url: string): boolean {
   } catch {
     return false; // no storage: no way to notice a loop, so don't risk one
   }
-  window.location.replace(url);
+  // with the origin: a path like "//evil.com" alone would leave the site
+  window.location.replace(window.location.origin + url);
   return true;
 }
 
@@ -207,7 +236,12 @@ function CurrentPage({ views, helpers }: AppProps) {
     void request(url).then((answer) => {
       if (cancelled) return;
       if (answer.kind === "redirect") go(answer.to, navigate, true);
-      else if (answer.kind === "legacy" && loadLegacyPage(url)) return;
+      else if (answer.kind === "file") save(answer);
+      else if (
+        (answer.kind === "legacy" || answer.kind === "other") &&
+        loadLegacyPage(url)
+      )
+        return;
       else {
         setShown({ page: answer, key });
         if (!location.hash) window.scrollTo(0, 0);
@@ -274,6 +308,7 @@ function CurrentPage({ views, helpers }: AppProps) {
             );
       void request(target, { method: "POST", body }).then((answer) => {
         if (answer.kind === "redirect") go(answer.to, navigate, false);
+        else if (answer.kind === "file") save(answer);
         else void navigate(target, { state: { page: answer } });
       });
     };
@@ -288,6 +323,7 @@ function CurrentPage({ views, helpers }: AppProps) {
 
   if (!shown) return null;
   const { page } = shown;
+  if (page.kind === "file") return null; // saved, never shown
   if (page.kind === "error")
     return <p style={{ color: "crimson", padding: 16 }}>{page.message}</p>;
   if (page.kind === "other") return <OtherAnswer page={page} />;
@@ -383,7 +419,9 @@ function go(
 ): void {
   const url = new URL(to, window.location.href);
   if (url.origin !== window.location.origin) {
-    window.location.assign(url.href);
+    // A browser doesn't follow a redirect to javascript:, but assign() runs
+    // it: `/login?next=javascript:…` would run a stranger's code here.
+    if (/^https?:$/.test(url.protocol)) window.location.assign(url.href);
     return;
   }
   void navigate(url.pathname + url.search + url.hash, { replace });

@@ -81,10 +81,32 @@ export type ConvertOptions = {
 const SERVER = "apps/server/";
 
 /** Folders and files that never leave the user's machine. */
-const SKIP_DIRS = new Set(["node_modules", ".git"]);
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".hg",
+  ".svn",
+  ".ssh",
+  ".aws",
+  ".gnupg",
+]);
 const isSecret = (name: string) =>
   name === ".env" ||
-  (name.startsWith(".env.") && !/\.(example|sample)$/.test(name));
+  name === ".envrc" ||
+  name === ".netrc" ||
+  (name.startsWith(".env.") && !/\.(example|sample)$/.test(name)) ||
+  /\.(pem|key|p12|pfx|jks|keystore)$/i.test(name) ||
+  /^id_(rsa|dsa|ecdsa|ed25519)$/.test(name);
+
+/** A private key in any file (a service account's JSON), an npm login. */
+function holdsSecret(name: string, bytes: Uint8Array): boolean {
+  if (name !== ".npmrc" && !/\.(json|txt|crt|cer|conf|ya?ml)$/i.test(name))
+    return false;
+  const text = new TextDecoder().decode(bytes);
+  return name === ".npmrc"
+    ? /_auth|_password/i.test(text)
+    : /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text);
+}
 
 export async function runConvert(
   dir: string | undefined,
@@ -139,7 +161,7 @@ export async function runConvert(
   }
 
   // 1. Read the project (never node_modules, .git, .env, or the output itself)
-  const files = readProject(root, out);
+  const { files, leftOut } = readProject(root, out);
   const decoder = new TextDecoder();
   const texts = new Map<string, string>();
   for (const [path, bytes] of files)
@@ -159,6 +181,10 @@ export async function runConvert(
     return 1;
   }
   const scan = scanned.value;
+  if (leftOut.length > 0)
+    io.print(
+      `Left out, they look like secrets: ${leftOut.join(", ")}. If the server needs them, copy them to ${SERVER} yourself, and keep them out of git.`,
+    );
   io.print(
     `✔ Express app in ${scan.entry}: ${scan.routes.length} routes, views in ${scan.viewsDirs.map((d) => d || ".").join(", ")}`,
   );
@@ -520,7 +546,11 @@ async function aiFixPage(
 }
 
 /** All project files as bytes, keyed by "/"-separated relative path. */
-function readProject(root: string, out: string): Map<string, Uint8Array> {
+function readProject(
+  root: string,
+  out: string,
+): { files: Map<string, Uint8Array>; leftOut: string[] } {
+  const leftOut: string[] = [];
   const files = new Map<string, Uint8Array>();
   const walk = (dir: string) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -528,16 +558,16 @@ function readProject(root: string, out: string): Map<string, Uint8Array> {
       if (full === out || full.startsWith(out + sep)) continue;
       if (e.isDirectory()) {
         if (!SKIP_DIRS.has(e.name)) walk(full);
-      } else if (e.isFile() && !isSecret(e.name)) {
-        files.set(
-          relative(root, full).split(sep).join("/"),
-          readFileSync(full),
-        );
+      } else if (e.isFile()) {
+        const path = relative(root, full).split(sep).join("/");
+        const bytes = isSecret(e.name) ? undefined : readFileSync(full);
+        if (bytes && !holdsSecret(e.name, bytes)) files.set(path, bytes);
+        else leftOut.push(path);
       }
     }
   };
   walk(root);
-  return files;
+  return { files, leftOut };
 }
 
 function readPackage(

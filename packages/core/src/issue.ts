@@ -38,6 +38,8 @@ export type IssueCode =
   | "EJS_RENDER_FAILED"
   /** The generated component failed to compile or threw while rendering. */
   | "REACT_RENDER_FAILED"
+  /** Something (a helper) reads a field that isn't in the page's props. */
+  | "UNDETECTED_FIELD"
   /** `tsc` found a type error in the generated TSX (cli). */
   | "TYPE_ERROR"
   /** Checking a hand-written component: no data given, and none can be inferred. */

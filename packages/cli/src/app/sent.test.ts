@@ -1,0 +1,69 @@
+import { convertTemplate, type HelperSource } from "@ejs2react/core";
+import { describe, expect, it } from "vitest";
+import type { AppHelper } from "./helpers";
+import { realHelpers, sendPage } from "./sent";
+
+const helper = (name: string, source: string, uses?: string[]): AppHelper => ({
+  name,
+  source,
+  file: "app.js",
+  line: 1,
+  serverNames: [],
+  ...(uses ? { uses } : {}),
+});
+
+async function prove(
+  source: string,
+  helpers: AppHelper[] = [],
+  known: Record<string, HelperSource> = {},
+) {
+  const r = await convertTemplate({
+    entry: "a.ejs",
+    load: (p) => (p === "a.ejs" ? source : undefined),
+    helpers: known,
+    realHelpers: realHelpers(helpers),
+    send: sendPage,
+  });
+  if (!r.ok) throw new Error(r.error.message);
+  return r.value.report;
+}
+
+describe("the proof uses what the server would send", () => {
+  it("lists, conditions, dates and trees still prove", async () => {
+    const report = await prove(
+      `<% if (admin) { %><b><%= u.salary %></b><% } %><ul><% items.filter(i => i.on).forEach(i => { %><li><%= i.name %> <%= i.at.getFullYear() %></li><% }) %></ul><%= items.length %>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
+  // TeamHub's missing "late", if ejs2react hadn't read the helper's code: the
+  // old proof passed, because both sides were rendered without task.due.
+  const late = helper("late", "(t) => (t.due && t.due < NOW ? 'late' : '')", [
+    "const NOW = 5;",
+  ]);
+  it("a field only a helper reads, and nobody found: not proven, and named", async () => {
+    const report = await prove("<p><%= task.title %> <%= late(task) %></p>", [
+      late,
+    ]);
+    expect(report?.verified).toBe(false);
+    expect(JSON.stringify(report)).toContain("reads task.due");
+  });
+
+  it("found (the helper's code was read): proven, with the real helper", async () => {
+    const report = await prove(
+      "<p><%= task.title %> <%= late(task) %></p>",
+      [late],
+      { late: { source: late.source, uses: late.uses ?? [] } },
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+    expect(report?.results.map((r) => r.name)).toContain("full, real helpers");
+  });
+
+  it("a helper that answers differently each time proves nothing either way", async () => {
+    const report = await prove("<p><%= id(x) %></p>", [
+      helper("id", "() => String(Math.random())"),
+    ]);
+    expect(report?.verified).toBe(true);
+    expect(report?.results.every((r) => !r.name.includes("real"))).toBe(true);
+  });
+});

@@ -166,9 +166,18 @@ describe("ejs2react convert", () => {
     expect(lines[1]).toContain("No ejs2react.json");
   });
 
-  it("auth: writes a .zip; never copies .env", async () => {
+  it("auth: writes a .zip; never copies .env or private keys", async () => {
     const dir = copyOf("auth");
     writeFileSync(join(dir, ".env"), "SECRET=1");
+    const secrets: Record<string, string> = {
+      "server.key": "KEEPOUT-1",
+      ".npmrc": "//registry.npmjs.org/:_authToken=KEEPOUT-2",
+      "service-account.json": JSON.stringify({
+        private_key: ["-----BEGIN", "PRIVATE", "KEY-----KEEPOUT-3"].join(" "),
+      }),
+    };
+    for (const [name, text] of Object.entries(secrets))
+      writeFileSync(join(dir, name), text);
     const out = join(dir, "dist", "auth.zip");
     const lines: string[] = [];
     const code = await runConvert(
@@ -185,6 +194,13 @@ describe("ejs2react convert", () => {
     // no .env entry, and its value nowhere (the zip is deterministic, the .env tiny)
     expect(zip.includes(Buffer.from("auth/apps/server/.env"))).toBe(false);
     expect(zip.includes(Buffer.from("SECRET=1"))).toBe(false);
+    for (const name of [".env", ...Object.keys(secrets)]) {
+      expect(zip.includes(Buffer.from(`apps/server/${name}`)), name).toBe(
+        false,
+      );
+      // said, not silently dropped
+      expect(lines.find((l) => l.startsWith("Left out"))).toContain(name);
+    }
   });
 
   it("a Handlebars app (hbs): pages go into layout.hbs, which isn't a page itself", async () => {

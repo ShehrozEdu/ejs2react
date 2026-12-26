@@ -32,6 +32,7 @@ export default async function Page({ params, searchParams }: Props) {
   );
   let body: string;
   let type: string;
+  let ours = true; // the proxy only passes on our server code's answers
   if (isRecord(passed) && typeof passed.body === "string") {
     body = passed.body;
     type = typeof passed.type === "string" ? passed.type : "";
@@ -43,8 +44,9 @@ export default async function Page({ params, searchParams }: Props) {
     });
     body = await res.text();
     type = res.headers.get("content-type") ?? "";
+    ours = res.headers.has("x-ejs2react");
   }
-  const json = parseJson(body);
+  const json = ours ? parseJson(body) : undefined;
   if (isRecord(json) && typeof json.redirect === "string")
     redirect(json.redirect);
   if (isRecord(json) && typeof json.view === "string" && isRecord(json.data))

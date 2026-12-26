@@ -333,3 +333,13 @@ TeamHub (`fixtures/apps/teamhub`) went from 2 of 17 pages in React to 12, all pr
 - [ ] Run a page's own `<script src>` (now: a warning in the report). Needs a decision: when to run it again after an in-app link
 - [ ] `while` around HTML; a function that writes HTML; `</tr><tr>` inside an `if`; `<%= x && 'checked' %>` between attributes
 - [ ] `verify --app` for a page with partials chosen by name
+
+### Phase 7: security review and stronger proof (2026-12-26)
+
+- [x] The server sends only what the EJS page read for this request (ADR-052)
+- [x] React is proven with that data, and with the app's real helpers
+- [x] Browser runtime: marked answers only, no `javascript:` redirects, downloads saved
+- [x] AI and generated code can't reach the machine during the proof
+- [x] Private keys and API keys stay out of the new project; security headers on the playground; `npm audit` clean
+- [ ] Watch pages of other engines (Handlebars) too
+- [ ] An outside review, before anyone uses it for something sensitive

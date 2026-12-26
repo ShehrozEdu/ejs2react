@@ -38,7 +38,12 @@ import {
   resolvePartialPath,
 } from "./paths";
 import { makeDatasets, type Dataset } from "./testdata/make";
-import { verify, type VerifyReport } from "./verify/verify";
+import {
+  verify,
+  type HelperFunction,
+  type SendPage,
+  type VerifyReport,
+} from "./verify/verify";
 import { majorOf, REACT_19, type ReactRuntime } from "./verify/render-react";
 
 /** Reads a template by "/"-separated path; `undefined` if it doesn't exist. */
@@ -81,6 +86,10 @@ export type ConvertInput = {
    * read (`isOverdue(task)` reads `task.due`).
    */
   helpers?: Readonly<Record<string, HelperSource>>;
+  /** The same helpers, to run in the proof. */
+  realHelpers?: Readonly<Record<string, HelperFunction>>;
+  /** Prove React with what the app's server would send (ADR-052). */
+  send?: SendPage;
   /**
    * A Handlebars layout that wraps the page (`{{{body}}}`), e.g.
    * "views/layout.hbs" (ADR-044).
@@ -317,6 +326,9 @@ export async function convertTemplate(
           },
           datasets,
           normalize: { ignoreShellAttributes: input.shell === "fragment" },
+          props,
+          send: input.send,
+          ...(input.realHelpers ? { helpers: input.realHelpers } : {}),
           runtime,
         });
 
