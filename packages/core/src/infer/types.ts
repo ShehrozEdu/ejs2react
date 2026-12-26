@@ -8,7 +8,8 @@
  */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
-  | { kind: "string" }
+  /** `oneOf`: it names a partial, so test data must use one of these. */
+  | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
   /** Only ever printed (`<%= x %>`): string or number, we can't tell which. */
@@ -101,6 +102,7 @@ function mergeKinds(a: Inferred, b: Inferred): Inferred {
     return a;
   // `new Date(created)` and `<%= created %>`: an ISO string, most likely
   if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
+  if (a.kind === "string" && b.kind === "string") return a.oneOf ? a : b;
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
 }

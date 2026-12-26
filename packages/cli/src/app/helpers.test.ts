@@ -5,8 +5,9 @@ import {
   freeNames,
   packageName,
   renderHelpersModule,
+  type AppHelper,
 } from "./helpers";
-import { parseJs, type AnyNode } from "./js";
+import { parseJs, resolveModule, type AnyNode } from "./js";
 
 function helpers(source: string, app = "app") {
   const file = parseJs("app.js", source);
@@ -76,7 +77,89 @@ app.locals.own = require("./lib/format");`);
 const moment = require("moment");
 const config = { currency: "EUR" };
 app.locals.price = (n) => moment(n).format(config.currency);`);
-    expect(h?.serverNames).toEqual(["config", "moment"]);
+    expect(h?.serverNames).toEqual(["moment"]);
+  });
+
+  const project = (files: Record<string, string>) => {
+    const parsed = new Map(
+      Object.entries(files).map(([p, s]) => [p, parseJs(p, s)]),
+    );
+    const app = parsed.get("app.js");
+    if (!app) throw new Error("no app.js");
+    return findHelpers(app, "app", {
+      resolve: (from, spec) => resolveModule(from, spec, (p) => parsed.has(p)),
+      get: (p) => parsed.get(p),
+    });
+  };
+  /** Run the generated module's table, like the browser would. */
+  const run = (
+    list: AppHelper[],
+  ): Record<string, (...a: unknown[]) => unknown> =>
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval, @typescript-eslint/no-unsafe-call
+    new Function(
+      renderHelpersModule(list).replace(/export const HELPERS[^=]*=/, "return"),
+    )() as Record<string, (...a: unknown[]) => unknown>;
+
+  it("Object.assign(app.locals, helpers) from another file, with what they use", () => {
+    const found = project({
+      "app.js": `const helpers = require("./lib/helpers");
+Object.assign(app.locals, helpers, { shout: (s) => s.toUpperCase() });
+app.locals.iso = require("./lib/dates").iso;
+const { plural } = require("./lib/words");
+app.locals.plural = plural;`,
+      "lib/helpers.js": `const MONTHS = ["Jan", "Feb"];
+const db = require("./db");
+const escape = (s) => String(s).replace(/</g, "&lt;");
+function month(d) { return escape(MONTHS[d.getUTCMonth()]); }
+const API_TOKEN = "s3cret";
+module.exports = { month, bold: (s) => "<b>" + escape(s) + "</b>", count: () => db.size, sign: (u) => u + API_TOKEN };`,
+      "lib/db.js": "module.exports = new Map();",
+      "lib/dates.js": "exports.iso = (d) => d.toISOString();",
+      "lib/words.js":
+        "module.exports.plural = function plural(n, w) { return n === 1 ? w : plural(1, w) + 's'; };",
+    });
+    expect(found.map((h) => [h.name, h.file, h.serverNames])).toEqual([
+      ["month", "lib/helpers.js", []],
+      ["bold", "lib/helpers.js", []],
+      ["count", "lib/helpers.js", ["db"]],
+      ["sign", "lib/helpers.js", ["API_TOKEN"]],
+      ["shout", "app.js", []],
+      ["iso", "lib/dates.js", []],
+      ["plural", "lib/words.js", []],
+    ]);
+    const code = renderHelpersModule(found);
+    expect(code).not.toContain("s3cret");
+    const table = run(found);
+    expect(table.month?.(new Date(Date.UTC(2026, 1, 1)))).toBe("Feb");
+    expect(table.bold?.("<x")).toBe("<b>&lt;x</b>");
+    expect(table.plural?.(2, "cat")).toBe("cats");
+    expect(table.shout?.("a")).toBe("A");
+  });
+
+  it("ES modules: import * as, named and default exports", () => {
+    const parsed = new Map(
+      Object.entries({
+        "app.mjs": `import * as h from "./h.mjs";
+import money, { slug as toSlug } from "./h.mjs";
+Object.assign(app.locals, { ...h });
+app.locals.money = money;
+app.locals.toSlug = toSlug;`,
+        "h.mjs": `const SIGN = "$";
+export const slug = (s) => s.toLowerCase();
+export function twice(n) { return n * 2; }
+export default (n) => SIGN + n;`,
+      }).map(([p, s]) => [p, parseJs(p, s)]),
+    );
+    const app = parsed.get("app.mjs");
+    if (!app) throw new Error("didn't parse");
+    const found = findHelpers(app, "app", {
+      resolve: (from, spec) => resolveModule(from, spec, (p) => parsed.has(p)),
+      get: (p) => parsed.get(p),
+    });
+    expect(found.map((h) => h.name).sort()).toEqual(
+      ["default", "money", "slug", "toSlug", "twice"].sort(),
+    );
+    expect(run(found).money?.(5)).toBe("$5");
   });
 });
 

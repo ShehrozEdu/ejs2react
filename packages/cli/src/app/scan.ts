@@ -468,7 +468,10 @@ export function scanApp(
     staticDirs,
     port,
     routes,
-    helpers: findHelpers(mainModel.parsed, main.name),
+    helpers: findHelpers(mainModel.parsed, main.name, {
+      resolve: (from, spec) => resolveModule(from, spec, exists),
+      get: (path) => models.get(path)?.parsed,
+    }),
     issues,
   });
 }

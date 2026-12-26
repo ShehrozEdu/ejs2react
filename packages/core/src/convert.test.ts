@@ -204,13 +204,21 @@ const PATTERNS: Record<string, string> = {
 </ul>`,
 };
 
+/** Proven with every dataset: none was skipped because EJS itself failed. */
+function expectProven(report: VerifyReport | undefined): void {
+  expect(
+    report?.results.map((r) => r.status),
+    explain(report),
+  ).toEqual(["equal", "equal", "equal"]);
+}
+
 async function converted(
   files: Record<string, string>,
   entry: string,
 ): Promise<{ code: (module: string) => string }> {
   const r = await convertTemplate({ entry, load: loader(files) });
   if (!r.ok) throw new Error(r.error.message);
-  expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  expectProven(r.value.report);
   return {
     code: (module) =>
       r.value.files.find((x) => x.module === module)?.component.code ?? "",
@@ -294,6 +302,66 @@ describe("an XML template (an RSS feed)", () => {
   });
 });
 
+describe("a partial chosen by name", () => {
+  const files = {
+    "views/home.ejs": `<% for (const widget of widgets) { %><section><h2><%= widget.title %></h2><%- include('widgets/' + widget.type, { widget }) %></section><% } %>`,
+    "views/widgets/chart.ejs": `<p><%= widget.points.map(p => p * 2).join(' ') %></p>`,
+    "views/widgets/list.ejs": `<ul><% widget.items.forEach(i => { %><li><%= i.name %></li><% }) %></ul>`,
+    "views/widgets/note.ejs": `<p><%= widget.text %></p>`,
+  };
+  const list = (dir: string) =>
+    Object.keys(files).filter((f) => f.replace(/\/[^/]*$/, "") === dir);
+
+  it("becomes a choice between that folder's templates, each one tested", async () => {
+    const r = await convertTemplate({
+      entry: "views/home.ejs",
+      load: loader(files),
+      list,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expectProven(r.value.report);
+    expect(r.value.files.map((f) => f.module)).toEqual([
+      "Home",
+      "widgets/Chart",
+      "widgets/List",
+      "widgets/Note",
+    ]);
+    expect(r.value.files[0]?.component.code).toContain(
+      'widget.type === "chart" ?',
+    );
+    const [full] = r.value.datasets;
+    expect(JSON.stringify(full?.data)).toMatch(/"chart".*"list".*"note"/);
+  });
+
+  it("template literals and a suffix work too", async () => {
+    const r = await convertTemplate({
+      entry: "views/home.ejs",
+      load: loader({
+        ...files,
+        "views/home.ejs": "<%- include(`widgets/${kind}.ejs`, { widget }) %>",
+      }),
+      list,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expectProven(r.value.report);
+  });
+
+  it("is refused when nothing says which templates it can be", async () => {
+    for (const code of [
+      "include(name)",
+      "include('none/' + x)",
+      "include('widgets/' + pick())",
+    ]) {
+      const r = await convertTemplate({
+        entry: "views/a.ejs",
+        load: loader({ ...files, "views/a.ejs": `<%- ${code} %>` }),
+        list,
+      });
+      expect(r.ok ? "" : r.error.message).toMatch(/chosen while the page/);
+    }
+  });
+});
+
 describe("a partial that includes itself", () => {
   const files = {
     "team.ejs": `<ul><% tree.forEach(node => { %><%- include('node', { node }) %><% }) %></ul>`,
@@ -318,7 +386,7 @@ describe("a partial that includes itself", () => {
         },
       ],
     });
-    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+    expectProven(r.value.report);
   });
 });
 

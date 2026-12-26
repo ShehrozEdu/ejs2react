@@ -22,6 +22,7 @@ import {
   type AiProvider,
 } from "@ejs2react/core";
 import { runAiFix } from "../ai/run";
+import { gatePages } from "../app/gate";
 import { generateApp } from "../app/generate";
 import { detectLibraries } from "../app/libraries";
 import {
@@ -31,8 +32,8 @@ import {
 } from "../app/package-manager";
 import { pageModule, untypedFields } from "../app/register";
 import {
-  helperProps,
   pageVerdict,
+  type PageVerdict,
   renderReadme,
   renderReport,
 } from "../app/report";
@@ -171,7 +172,8 @@ export async function runConvert(
     rawHtml: config.rawHtml,
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
-  let pages = converted.pages;
+  // Only proven pages that type-check go into the React app (ADR-049)
+  let pages = gatePages(converted.pages, scan);
 
   // 3b. The built-in AI fixer: a model writes each page ejs2react couldn't,
   //     and only a proven answer replaces it (ADR-036).
@@ -253,6 +255,7 @@ export async function runConvert(
       scan,
       pages,
       pageFiles: app.pageFiles,
+      drafts: app.drafts,
       addedDependencies: app.addedDependencies,
       envNames: app.envNames,
       exists: (p) => files.has(p),
@@ -319,11 +322,15 @@ export async function runConvert(
             io.print(`      ${r.name}: ${formatDiff(d)}`);
         if (r.status === "react-failed")
           io.print(`      ${r.name}: ${r.issue.message}`);
+        // a skip only matters when it's why the page isn't proven
+        if (r.status === "skipped" && p.keep)
+          io.print(
+            `      ${r.name}: the template itself failed on the test data (${r.issue.message.split("\n").at(-1) ?? ""})`,
+          );
       }
-      const helpers = helperProps(p.result.props, scan.helpers);
-      if (helpers.length)
+      if (p.keep)
         io.print(
-          `      ! helper functions to import by hand: ${helpers.join(", ")}`,
+          `      → stays an EJS page in the new app: ${p.keep.detail} (draft: ${app.drafts.get(p.template) ?? ""})`,
         );
     }
   }
@@ -339,11 +346,11 @@ export async function runConvert(
     verified
       ? "✔ Verified: every page renders the same DOM as its template."
       : config.verify
-        ? "✘ Not every page is verified. See above and MIGRATION_REPORT.html."
+        ? `✘ ${app.pageFiles.size} of ${pages.length} pages are React now; the others stay EJS, so the app keeps working. See above and MIGRATION_REPORT.html.`
         : "– Verification skipped (--no-verify).",
   );
   const needWork = pages.filter((p) =>
-    ["failed", "different"].includes(pageVerdict(p)),
+    ["failed", "different", "kept"].includes(pageVerdict(p)),
   ).length;
   if (tasks.length > 0)
     io.print(
@@ -376,6 +383,15 @@ export async function runConvert(
 }
 
 /**
+ * A new component can fix it. Not when it calls a helper that only exists on
+ * the server: any component would.
+ */
+const needsFix = (page: PageResult, verdict: PageVerdict): boolean =>
+  page.status === "converted" && page.keep
+    ? page.keep.why !== "helpers"
+    : verdict === "failed" || verdict === "different";
+
+/**
  * The task for a page that didn't convert, or converted but renders
  * differently. Paths are relative to the converted app, where it's run.
  */
@@ -389,7 +405,7 @@ async function pageTask(
 ): Promise<PageTask | undefined> {
   if (page.status === "ai") return undefined; // already proven
   const verdict = pageVerdict(page);
-  if (verdict !== "failed" && verdict !== "different") return undefined;
+  if (!needsFix(page, verdict)) return undefined;
   const template = SERVER + page.template;
   const sources = collectTemplates(template, serverLoader(ctx.templates));
   if (!sources.ok) return undefined;
@@ -431,7 +447,9 @@ async function pageTask(
     fix: {
       ...base,
       problems: [
-        "Its component renders differently from the template (see below).",
+        page.keep?.why === "types"
+          ? `It renders the same, but ${page.keep.detail}.`
+          : "Its component renders differently from the template (see below).",
       ],
       // What the app has: the same code as JavaScript when that's the setting
       generated: javascript ? await toJavaScript(tsx, `${module}.tsx`) : tsx,
@@ -464,8 +482,7 @@ async function aiFixPage(
   },
 ): Promise<PageResult | undefined> {
   const verdict = pageVerdict(page);
-  if (page.status === "ai" || (verdict !== "failed" && verdict !== "different"))
-    return undefined;
+  if (page.status === "ai" || !needsFix(page, verdict)) return undefined;
   const task = await pageTask(page, ctx);
   if (!task) return undefined;
   ctx.io.print("");

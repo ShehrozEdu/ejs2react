@@ -48,6 +48,8 @@ class Facts {
   index: Facts | undefined;
   /** Its type refers to itself, by this name (a tree). */
   id: string | undefined;
+  /** It names a partial: the names there are. */
+  oneOf: readonly string[] | undefined;
   tested = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
@@ -333,6 +335,10 @@ export class PropsInference {
         this.expression(n.code, scope, "printed");
         return;
       case "if": {
+        if (n.choice) {
+          const named = this.expression(n.choice.value, scope, "none");
+          if (named) named.oneOf = n.choice.options;
+        }
         const checked = this.condition(n.test, scope);
         this.addNodes(n.then, scope.guardedBy(checked));
         if (n.else) this.addNodes(n.else, scope.child());
@@ -1007,6 +1013,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   into.tested ||= from.tested;
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
+  into.oneOf ??= from.oneOf;
   for (const [name, f] of from.fields) {
     const own = into.fields.get(name);
     if (own) absorb(own, f, seen);
@@ -1060,6 +1067,7 @@ function applyInferred(
     case "function":
     case "date":
       f.hints.add(t.kind);
+      if (t.kind === "string" && t.oneOf) f.oneOf ??= t.oneOf;
       return;
     case "self":
       return; // linked by the array or object that holds it (`link`)
@@ -1206,6 +1214,7 @@ function refersTo(t: Inferred, id: string): boolean {
 
 function resolveKind(f: Facts): Inferred {
   const h = f.hints;
+  if (f.oneOf) return { kind: "string", oneOf: f.oneOf };
   if (h.has("function")) return { kind: "function" };
   const index = f.index && !h.has("array") && !h.has("lengthy");
   if (f.fields.size > 0 || index) {

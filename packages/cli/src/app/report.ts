@@ -18,6 +18,8 @@ export type ReportInput = {
   scan: AppScan;
   pages: readonly PageResult[];
   pageFiles: ReadonlyMap<string, string>;
+  /** Pages that stay EJS although they converted: template → the draft. */
+  drafts?: ReadonlyMap<string, string>;
   addedDependencies: readonly string[];
   envNames: readonly string[];
   exists: (path: string) => boolean;
@@ -33,7 +35,13 @@ export type ReportInput = {
 };
 
 /** A page's verdict, shared by the report and the CLI summary. */
-export type PageVerdict = "verified" | "different" | "unverified" | "failed";
+export type PageVerdict =
+  | "verified"
+  | "different"
+  | "unverified"
+  | "failed"
+  /** Converted, but it can't run in the React app yet (helpers, types). */
+  | "kept";
 
 export function pageVerdict(page: PageResult): PageVerdict {
   switch (page.status) {
@@ -43,6 +51,7 @@ export function pageVerdict(page: PageResult): PageVerdict {
       return page.ai.report.verified ? "verified" : "different";
     case "converted": {
       const report = page.result.report;
+      if (page.keep && page.keep.why !== "different") return "kept";
       if (!report) return "unverified";
       return report.verified ? "verified" : "different";
     }
@@ -83,7 +92,13 @@ export function helperProps(
 export function renderReport(input: ReportInput): string {
   const { scan } = input;
   const byTemplate = new Map(input.pages.map((p) => [p.template, p]));
-  const counts = { verified: 0, different: 0, unverified: 0, failed: 0 };
+  const counts = {
+    verified: 0,
+    different: 0,
+    unverified: 0,
+    failed: 0,
+    kept: 0,
+  };
   for (const p of input.pages) counts[pageVerdict(p)]++;
   const warnings = input.pages.flatMap((p) =>
     p.status === "converted" ? p.result.warnings : [],
@@ -136,10 +151,12 @@ ${
     }
     const r = p.result;
     const helpers = helperProps(r.props, scan.helpers);
+    const draft = input.drafts?.get(p.template) ?? "";
     return `${head}
-<p>→ <code>${esc(out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
+${p.keep ? `<p class="bad">It stays an EJS page: ${esc(p.keep.detail)}. The server renders it as before, so the app works. What ejs2react made of it is in <code>${esc(draft)}</code>, outside the app.</p>` : ""}
+<p>→ <code>${esc(p.keep ? draft : out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
 <ul>${(r.report ? resultItems(r.report) : []).join("")}</ul>
-${helpers.length ? `<p class="warn">Helper functions the template calls: ${helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}. They came from <code>app.locals</code>/<code>res.locals</code> and can't travel as JSON: import them in the component instead.</p>` : ""}
+${helpers.length ? `<p class="warn">Helper functions the template calls: ${helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}. They came from <code>app.locals</code>/<code>res.locals</code> and can't travel as JSON, so the page stays EJS until they can be imported in the browser.</p>` : ""}
 ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summary><ul>${r.warnings.map((w) => `<li>${issueLine(w)}</li>`).join("")}</ul></details>` : ""}`;
   };
 
@@ -157,7 +174,7 @@ ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summar
         ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) is the npm package <code>${esc(h.package)}</code>: <code>apps/web/src/helpers.ts</code> imports it, and it's in <code>apps/web/package.json</code>. Check that it works in a browser (most small libraries do).</li>`
         : h.serverNames.length === 0
           ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>): copied unchanged into <code>apps/web/src/helpers.ts</code>, so the pages can call it in the browser. It stays on the server too.</li>`
-          : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. Pages that call it need it imported by hand.</li>`,
+          : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. Pages that call it stay EJS.</li>`,
     ),
     input.envNames.length
       ? `<li><code>.env.example</code> lists the variables the server reads: ${input.envNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}. Values are never copied.</li>`
@@ -189,13 +206,13 @@ table { border-collapse: collapse; width: 100%; } td, th { text-align: left; ver
 <div class="cards">
 <div class="card"><b>${input.pages.length}</b>pages</div>
 <div class="card ok"><b>${counts.verified}</b>verified</div>
-<div class="card bad"><b>${counts.different + counts.failed}</b>different or not converted</div>
+<div class="card bad"><b>${counts.different + counts.failed + counts.kept}</b>still EJS</div>
 <div class="card"><b>${scan.routes.length}</b>routes found</div>
 <div class="card warn"><b>${warnings.length}</b>warnings</div>
 </div>
 
 <h2>How the new app works</h2>
-<p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
+<p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted (or isn't proven) is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
 ${input.nextjs ? `<p><strong>Next.js:</strong> <code>apps/web</code> is a Next.js app (App Router). Every page is rendered on the server: <code>src/proxy.ts</code> runs your route once (redirects and cookies go straight to the browser), and <code>src/app/[[...path]]/page.tsx</code> renders the converted component for its view. Form posts and <code>/api</code> go to the Express app as they are. The converted pages are in <code>src/views/</code>.</p>` : ""}
 <p>Run it: <code>${COMMANDS[input.packageManager ?? "npm"].install}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("dev")}</code> (React on ${input.nextjs ? "Next.js, port " + String(scan.port + 1) : "Vite"}, API on port ${scan.port}). For production: <code>${COMMANDS[input.packageManager ?? "npm"].run("build")}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("start")}</code>.</p>
 
@@ -246,6 +263,7 @@ function badge(v: PageVerdict): string {
     different: ["bad", "differs"],
     unverified: ["muted", "not verified"],
     failed: ["bad", "not converted"],
+    kept: ["warn", "still EJS"],
   }[v];
   return `<span class="badge ${label[0]}">${label[1]}</span>`;
 }

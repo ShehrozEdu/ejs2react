@@ -5,7 +5,7 @@
 import ejs from "ejs";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
-import { normalizePath, resolveIncludePath } from "../paths";
+import { dirname, normalizePath, resolveIncludePath } from "../paths";
 
 /** Template sources by path, e.g. { "views/index.ejs": "…" }. */
 export type TemplateFiles = Readonly<Record<string, string>>;
@@ -36,7 +36,7 @@ export function renderEjs(
       // EJS gives the includer the path as written (our "/key"), plus its own
       // guess at the full path, which we ignore.
       includer: (path) => {
-        const key = normalizePath(path);
+        const key = resolveIncludePath("", path); // adds .ejs when it's missing
         const template = byPath.get(key);
         if (template === undefined) {
           throw new Error(`Included file not found: ${key}`);
@@ -54,7 +54,9 @@ export function renderEjs(
 }
 
 /** `include("x"` or `include('x'` with a literal path. */
-const INCLUDE_CALL = /\binclude\(\s*(['"`])([^'"`$]+)\1/g;
+const INCLUDE_CALL = /\binclude\(\s*(['"`])([^'"`$]+)\1(?!\s*\+)/g;
+/** `include('widgets/' + type` or `` include(`widgets/${type}` ``: a computed path. */
+const COMPUTED_INCLUDE = /\binclude\(\s*(?=(['"])[^'"]*\1\s*\+|`[^`]*\$\{)/g;
 
 /**
  * `include('partials/x')` inside views/a.ejs → `include('/views/partials/x.ejs')`.
@@ -63,9 +65,12 @@ const INCLUDE_CALL = /\binclude\(\s*(['"`])([^'"`$]+)\1/g;
  * way everywhere: on disk, in tests and in the browser.
  */
 function rewriteIncludes(source: string, from: string): string {
-  return source.replace(
-    INCLUDE_CALL,
-    (_, quote: string, path: string) =>
-      `include(${quote}/${resolveIncludePath(from, path)}${quote}`,
-  );
+  const folder = JSON.stringify(`/${dirname(from)}/`);
+  return source
+    .replace(
+      INCLUDE_CALL,
+      (_, quote: string, path: string) =>
+        `include(${quote}/${resolveIncludePath(from, path)}${quote}`,
+    )
+    .replace(COMPUTED_INCLUDE, `include(${folder} + `);
 }

@@ -22,6 +22,10 @@ import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
+import {
+  expandDynamicIncludes,
+  type ListTemplates,
+} from "./parsers/dynamic-include";
 import { opensDocument, parseIncludeCall } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
 import { legacyInclude, parseTemplate } from "./parsers/parse";
@@ -44,6 +48,11 @@ export type ConvertInput = {
   /** Path of the page template, e.g. "views/index.ejs". */
   entry: string;
   load: LoadTemplate;
+  /**
+   * The templates in a folder. Needed for partials chosen by name
+   * (`include('widgets/' + type)`); without it such a page is refused.
+   */
+  list?: ListTemplates;
   /** Data to verify with. Default: generated from the inferred props. */
   datasets?: readonly Dataset[];
   /** Set to false to skip rendering and diffing. */
@@ -113,7 +122,12 @@ export async function convertTemplate(
   //    header that opens <body>, a footer that closes it) can't stand alone
   //    as components, so they're spliced into their parents (ADR-021).
   const layouts = findLayoutPartials(entry, input.load);
-  const attempt = parseGraph(entry, input.load, new Set(layouts.keys()));
+  const attempt = parseGraph(
+    entry,
+    input.load,
+    new Set(layouts.keys()),
+    input.list,
+  );
   if (!attempt.ok) {
     // If splicing didn't balance the page, a partial's own error explains it best.
     const own = [...layouts.values()].find((e) => e !== undefined);
@@ -133,7 +147,7 @@ export async function convertTemplate(
   //     layout partial.
   if (input.layout !== undefined) {
     const layoutPath = normalizePath(input.layout);
-    const wrapped = parseGraph(layoutPath, input.load, new Set());
+    const wrapped = parseGraph(layoutPath, input.load, new Set(), undefined);
     if (!wrapped.ok) return wrapped;
     const page = parsed.get(entry);
     const frame = wrapped.value.parsed.get(layoutPath);
@@ -369,6 +383,7 @@ function parseGraph(
   entry: string,
   load: LoadTemplate,
   layouts: ReadonlySet<string>,
+  list: ListTemplates | undefined,
 ): Result<Graph, Issue> {
   const parsed = new Map<string, Parsed>();
   const sources: Record<string, string> = {};
@@ -391,7 +406,8 @@ function parseGraph(
       });
     }
     sources[path] = source;
-    const nodes = parseTemplate(source, { file: path, inline });
+    const own = parseTemplate(source, { file: path, inline });
+    const nodes = own.ok ? expandDynamicIncludes(own.value, path, list) : own;
     if (!nodes.ok)
       return err({ ...nodes.error, file: nodes.error.file ?? path });
 

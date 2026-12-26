@@ -1,7 +1,13 @@
 // `ejs2react file <template>`: convert one page (and its partials), write the
 // .tsx files, type-check them, and verify them against the original.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import {
   collectTemplates,
@@ -134,9 +140,19 @@ export async function runFile(
     return existsSync(file) ? readFileSync(file, "utf8") : undefined;
   };
 
+  // a folder's templates, for partials chosen by name
+  const list = (dir: string): string[] => {
+    const folder = resolve(io.cwd, dir);
+    if (!existsSync(folder)) return [];
+    return readdirSync(folder)
+      .filter((name) => /\.(ejs|html?)$/.test(name))
+      .map((name) => (dir === "" ? name : `${dir}/${name}`));
+  };
+
   const result = await convertTemplate({
     entry,
     load,
+    list,
     verify: config.verify,
     rawHtml: config.rawHtml,
     ...(options.layout !== undefined

@@ -5,7 +5,9 @@
 import { posix } from "node:path";
 import {
   convertTemplate,
+  dirname,
   isHandlebars,
+  joinPath,
   partialNames,
   resolveIncludePath,
   resolvePartialPath,
@@ -25,10 +27,19 @@ export type PageResult =
       root: string;
       status: "converted";
       result: ConvertResult;
+      /** Set when it stays an EJS page anyway (see gate.ts). */
+      keep?: Kept;
     }
   | { template: string; root: string; status: "failed"; issue: Issue }
   /** ejs2react couldn't, the AI fixer could: written by a model, then proven. */
   | { template: string; root: string; status: "ai"; ai: AiPage };
+
+/** Why a page that converted still isn't used in the React app. */
+export type Kept = {
+  why: "different" | "helpers" | "types";
+  /** For people: "it calls money(), which only exists on the server". */
+  detail: string;
+};
 
 export type AiPage = {
   /** The page component (one file, TSX or JSX as configured). */
@@ -102,6 +113,13 @@ function includedTemplates(
       }
       continue;
     }
+    // include('widgets/' + type): any template in that folder
+    for (const m of source.matchAll(
+      /\binclude\(\s*(?:(['"])([^'"]*\/)[^'"]*\1\s*\+|`([^`$]*\/)[^`$/]*\$\{)/g,
+    )) {
+      const folder = joinPath(dirname(path), m[2] ?? m[3] ?? "");
+      for (const t of templates.keys()) if (dirname(t) === folder) out.add(t);
+    }
     for (const m of source.matchAll(/\binclude\(\s*(['"`])([^'"`]+)\1/g)) {
       const name = m[2];
       if (name === undefined) continue;
@@ -151,6 +169,7 @@ export async function convertViews(
       entry: template,
       root,
       load: (p) => templates.get(p),
+      list: (dir) => [...templates.keys()].filter((p) => dirname(p) === dir),
       shell: "fragment",
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),

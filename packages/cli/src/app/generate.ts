@@ -91,7 +91,12 @@ export type GeneratedApp = {
   envNames: string[];
   /** Where the converted pages ended up: template → output path. */
   pageFiles: Map<string, string>;
+  /** What ejs2react made of a page that stays EJS: template → output path. */
+  drafts: Map<string, string>;
 };
+
+/** Where drafts go: outside the apps, so nothing builds them. */
+const DRAFTS = "ejs2react-drafts";
 
 const decoder = new TextDecoder();
 const text = (bytes: Uint8Array | undefined): string =>
@@ -142,7 +147,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
 
   const viewProps: Record<string, { props: Shape }> = {};
   for (const page of input.pages) {
-    const output = pageOutput(page, scan);
+    const output = isKept(page) ? undefined : pageOutput(page, scan);
     if (output) viewProps[page.template] = { props: output.props };
   }
   out.set(
@@ -292,12 +297,19 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   // pages and partials, one tree per views folder
   const pagesFolder = next ? "views" : "pages";
   const pageFiles = new Map<string, string>();
+  const drafts = new Map<string, string>();
   const imports: string[] = [];
   const entries: string[] = [];
   const usedNames = new Set<string>();
   for (const page of input.pages) {
     const output = pageOutput(page, scan);
     if (!output) continue;
+    if (isKept(page)) {
+      for (const f of output.files)
+        out.set(`${DRAFTS}/${f.module}.tsx`, f.code);
+      drafts.set(page.template, `${DRAFTS}/${output.module}.tsx`);
+      continue;
+    }
     for (const f of output.files) {
       const path = `apps/web/src/${pagesFolder}/${f.module}.tsx`;
       if (!out.has(path)) out.set(path, f.code);
@@ -378,7 +390,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       `# Variables the server reads (names only; ejs2react never copies .env)\n${envNames.map((n) => `${n}=`).join("\n")}\n`,
     );
 
-  return { files: out, addedDependencies, envNames, pageFiles };
+  return { files: out, addedDependencies, envNames, pageFiles, drafts };
 }
 
 /** ejs2react.json: what `ejs2react check` needs to run the converted app. */
@@ -527,7 +539,7 @@ function environmentNames(files: ReadonlyMap<string, Uint8Array>): string[] {
  * partials; paths under src/pages, no extension) and the props it reads.
  * Undefined for a page that wasn't converted.
  */
-function pageOutput(
+export function pageOutput(
   page: PageResult,
   scan: AppScan,
 ):
@@ -565,10 +577,14 @@ function pageOutput(
   }
 }
 
+/** Converted, but it stays an EJS page (see gate.ts). */
+const isKept = (page: PageResult): boolean =>
+  page.status === "converted" && page.keep !== undefined;
+
 /** Some page's code imports DOMPurify (rawHtml: "sanitize"). */
 function sanitizes(pages: readonly PageResult[], scan: AppScan): boolean {
   return pages.some((p) =>
-    (pageOutput(p, scan)?.files ?? []).some((f) =>
+    (isKept(p) ? [] : (pageOutput(p, scan)?.files ?? [])).some((f) =>
       f.code.includes('from "dompurify"'),
     ),
   );
