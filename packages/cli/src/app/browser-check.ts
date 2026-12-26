@@ -488,7 +488,9 @@ export async function checkPages(
     const listen = (page: Page, into: string[]) => {
       page.on("pageerror", (e) => into.push(e.message));
       page.on("console", (m) => {
-        if (m.type() === "error") into.push(m.text());
+        // a browser asks for the icon when it likes: not the page's error
+        if (m.type() === "error" && !/\/favicon\.ico$/.test(m.location().url))
+          into.push(m.text());
       });
     };
     listen(oldPage, oldErrors);

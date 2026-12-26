@@ -4,7 +4,9 @@
 //   they are (sessions, redirects and validation pages come from your code);
 // - a page load: the route runs here, once. A redirect goes back to the
 //   browser with the cookies the route set (a session, a flash message);
-//   a page's answer goes on to the page component, which renders it.
+//   a converted page's data goes on to the page component, which renders it;
+//   anything else (a view that's still EJS, a feed, a download) goes out as
+//   the server sent it.
 
 import { NextResponse, type NextRequest } from "next/server";
 
@@ -20,8 +22,13 @@ export async function proxy(request: NextRequest) {
     pathname === "/api" ||
     pathname.startsWith("/api/");
   if (toServer) return NextResponse.rewrite(new URL(pathname + search, API));
-  // Next.js's own files and static files (public/) aren't pages
-  if (pathname.startsWith("/_next/") || /\.[a-z0-9]+$/i.test(pathname))
+  // Next.js's own files, and the files a page loads (public/), aren't pages.
+  // /feed.xml or /report.csv opened by itself is a route like any other.
+  const dest = request.headers.get("sec-fetch-dest") ?? "document";
+  if (
+    pathname.startsWith("/_next/") ||
+    (/\.[a-z0-9]+$/i.test(pathname) && dest !== "document")
+  )
     return NextResponse.next();
 
   const res = await fetch(`${API}/api${pathname}${search}`, {
@@ -32,7 +39,9 @@ export async function proxy(request: NextRequest) {
     redirect: "manual",
     cache: "no-store",
   });
-  const body = await res.text();
+  const bytes = await res.arrayBuffer();
+  const body = new TextDecoder().decode(bytes);
+  const json = parseRecord(body);
   const cookies = res.headers.getSetCookie();
   // The cookies the route set count for this request too
   const cookie = [
@@ -43,16 +52,45 @@ export async function proxy(request: NextRequest) {
     .join("; ");
 
   let out: NextResponse;
-  const redirect = redirectOf(body);
-  if (redirect !== undefined) {
-    out = NextResponse.redirect(new URL(redirect, request.url));
+  const type = res.headers.get("content-type") ?? "";
+  if (typeof json?.redirect === "string") {
+    out = NextResponse.redirect(new URL(json.redirect, request.url));
+  } else if (
+    typeof json?.legacy === "string" &&
+    typeof json.html === "string"
+  ) {
+    // still EJS: the page itself, so its styles and scripts work as before
+    // (a route that set a type, like a feed's, keeps it)
+    out = new NextResponse(json.html, {
+      status: res.status,
+      headers: {
+        "content-type": type.includes("json")
+          ? "text/html; charset=utf-8"
+          : type,
+      },
+    });
+  } else if (
+    typeof json?.view !== "string" &&
+    typeof json?.error !== "string"
+  ) {
+    // not a page: res.send(…), a file
+    const headers = new Headers();
+    for (const name of [
+      "content-type",
+      "content-disposition",
+      "cache-control",
+    ]) {
+      const value = res.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+    out = new NextResponse(bytes, { status: res.status, headers });
   } else {
     const headers = new Headers(request.headers);
     headers.set("cookie", cookie);
     const answer = encodeURIComponent(
       JSON.stringify({
         status: res.status,
-        type: res.headers.get("content-type") ?? "",
+        type,
         body,
       }),
     );
@@ -63,15 +101,10 @@ export async function proxy(request: NextRequest) {
   return out;
 }
 
-function redirectOf(body: string): string | undefined {
+function parseRecord(body: string): Record<string, unknown> | undefined {
+  if (!body.startsWith("{")) return undefined;
   try {
-    const json: unknown = JSON.parse(body);
-    return typeof json === "object" &&
-      json !== null &&
-      "redirect" in json &&
-      typeof json.redirect === "string"
-      ? json.redirect
-      : undefined;
+    return JSON.parse(body) as Record<string, unknown>; // it starts with "{"
   } catch {
     return undefined;
   }

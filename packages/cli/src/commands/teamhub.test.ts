@@ -105,6 +105,13 @@ describe("TeamHub, the whole app", () => {
     );
   });
 
+  it("no icon: the browser doesn't ask for /favicon.ico after each link", () => {
+    // that request used up the "Please sign in first" message
+    expect(read("apps/web/index.html")).toContain(
+      '<link rel="icon" href="data:," />',
+    );
+  });
+
   it("the report says its script won't run", () => {
     expect(read("MIGRATION_REPORT.html")).toContain("/js/app.js");
   });
