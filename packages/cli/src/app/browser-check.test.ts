@@ -57,6 +57,34 @@ describe("compareSnapshots", () => {
   });
 });
 
+describe("<html> and <body> attributes", () => {
+  const app = snap({ shell: { "html lang": "en", "body class": "app" } });
+  it("reports one that's lost, changed or left over", () => {
+    expect(
+      compareSnapshots(
+        app,
+        snap({ shell: { "html lang": "en", "body id": "x" } }),
+      ).flatMap(formatProblem),
+    ).toEqual([
+      '<body> attribute class: missing, was "app"',
+      '<body> attribute id: "x", was not there',
+    ]);
+  });
+  it("index.html's own lang isn't a difference; a token on <body> neither", () => {
+    expect(
+      compareSnapshots(snap(), snap({ shell: { "html lang": "en" } })),
+    ).toEqual([]);
+    const token = (t: string) => snap({ shell: { "body data-csrf": t } });
+    expect(
+      compareSnapshots(
+        token("a"),
+        token("c"),
+        volatileParts(token("a"), token("b")),
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("volatileParts", () => {
   it("what changes between two loads of the old page isn't compared", () => {
     const token = (t: string, time: string) =>
@@ -256,6 +284,68 @@ document.addEventListener("click", (e) => {
     expect(checks[1]?.screenshots?.original.subarray(1, 4).toString()).toBe(
       "PNG",
     );
+  }, 60_000);
+
+  it("same colors written differently and a visitor's own token are fine; another color isn't", async (ctx) => {
+    if (!browser) {
+      ctx.skip(`no browser: ${skipped}`);
+      return;
+    }
+    // one token per visitor (a cookie), the same on every load
+    let visitors = 0;
+    const app = async (render: (token: string, path: string) => string) =>
+      new Promise<string>((resolve) => {
+        const server = createServer((req, res) => {
+          let token = /v=(\d+)/.exec(req.headers.cookie ?? "")?.[1];
+          if (token === undefined) {
+            token = String(++visitors);
+            res.setHeader("Set-Cookie", `v=${token}; Path=/`);
+          }
+          const { pathname } = new URL(req.url ?? "/", "http://x");
+          if (pathname.endsWith(".csv")) {
+            res.setHeader("Content-Type", "text/csv");
+            res.setHeader("Content-Disposition", "attachment");
+            res.end(render("", pathname));
+            return;
+          }
+          res.setHeader("Content-Type", "text/html");
+          res.end(
+            `<!doctype html><html><head><title>x</title></head>${render(token, pathname)}</html>`,
+          );
+        });
+        servers.push(server);
+        server.listen(0, () => {
+          const a = server.address();
+          resolve(
+            `http://localhost:${typeof a === "object" && a ? a.port : 0}`,
+          );
+        });
+      });
+    const original = await app((token, path) =>
+      path.endsWith(".csv")
+        ? "a,b"
+        : `<body class="app"><p style="color: #f00; WIDTH:10px">x</p><input type="hidden" value="${token}"></body>`,
+    );
+    const react = await app((token, path) =>
+      path === "/same.csv"
+        ? "a,b"
+        : path === "/other.csv"
+          ? "a"
+          : `<body class="${path === "/b" ? "" : "app"}"><div id="root" style="display: contents"><p style="color: rgb(${path === "/b" ? "0, 0, 255" : "255, 0, 0"}); width: 10px;">x</p><input type="hidden" value="${token}"></div></body>`,
+    );
+    const checks = await checkPages(browser, {
+      original,
+      react,
+      paths: ["/", "/b", "/same.csv", "/other.csv"],
+      maxPages: 4,
+    });
+    expect(checks[0]?.problems).toEqual([]);
+    const lines = checks[1]?.problems.flatMap(formatProblem) ?? [];
+    expect(lines[0]).toBe('<body> attribute class: "", was "app"');
+    expect(lines[1]).toContain("attribute style");
+    // a file to save isn't a page: the same file, or a problem
+    expect(checks[2]).toEqual({ path: "/same.csv", problems: [], ejs: true });
+    expect(checks[3]?.problems).toHaveLength(1);
   }, 60_000);
 
   it("a page the new app still serves as EJS (no #root) is compared whole, and marked", async (ctx) => {

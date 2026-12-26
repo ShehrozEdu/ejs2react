@@ -406,3 +406,55 @@ function styleToObject(css: string): Record<string, string> {
   }
   return out;
 }`;
+
+/**
+ * `<body class="app">` in app mode: the document has its own <body>, so the
+ * page sets the attribute on it, and takes it off when it's gone.
+ */
+export const DOCUMENT_ATTRIBUTES_SOURCE = `
+type DocumentAttributes = Record<string, string | undefined>;
+
+/** Sets a page's own attributes on <html> and <body> while it's shown. */
+function useDocumentAttributes(html: DocumentAttributes, body: DocumentAttributes) {
+  useLayoutEffect(() => {
+    const undo: (() => void)[] = [];
+    const set = (element: HTMLElement, attributes: DocumentAttributes) => {
+      for (const [name, value] of Object.entries(attributes)) {
+        if (value === undefined) continue;
+        const before = element.getAttribute(name);
+        element.setAttribute(name, value);
+        undo.push(() => {
+          if (before === null) element.removeAttribute(name);
+          else element.setAttribute(name, before);
+        });
+      }
+    };
+    set(document.documentElement, html);
+    set(document.body, body);
+    return () => {
+      for (const u of undo.reverse()) u();
+    };
+  });
+}
+`;
+
+/** The call that sets them ("" when there are none). */
+export function printShellAttributes(
+  attributes: readonly { tag: "html" | "body"; attr: Attr }[],
+): string {
+  if (attributes.length === 0) return "";
+  const object = (tag: "html" | "body"): string =>
+    `{ ${attributes
+      .filter((a) => a.tag === tag)
+      .map(({ attr }) => {
+        const parts = attr.value ?? [];
+        const value = parts.every((p) => p.kind === "text")
+          ? JSON.stringify(
+              decodeHTMLAttribute(parts.map((p) => p.value).join("")),
+            )
+          : templateLiteral(parts);
+        return `${JSON.stringify(attr.name)}: ${attr.when === undefined ? value : `${attr.when} ? ${value} : undefined`}`;
+      })
+      .join(", ")} }`;
+  return `useDocumentAttributes(${object("html")}, ${object("body")});`;
+}

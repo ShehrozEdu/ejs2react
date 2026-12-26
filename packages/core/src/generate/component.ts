@@ -4,12 +4,18 @@ import * as estree from "prettier/plugins/estree";
 import * as typescript from "prettier/plugins/typescript";
 import * as prettier from "prettier/standalone";
 import ts from "typescript";
+import type { ShellAttribute } from "../ir/document";
 import type { Node } from "../ir/types";
 import { inferProps } from "../infer/infer";
 import { printShape, type NamedTypes, type Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
-import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
+import {
+  DOCUMENT_ATTRIBUTES_SOURCE,
+  INLINE_HANDLERS_SOURCE,
+  printShellAttributes,
+  STYLE_TO_OBJECT_SOURCE,
+} from "./attributes";
 import { componentName } from "./naming";
 import { satisfyStrict } from "./non-null";
 
@@ -89,6 +95,8 @@ export type GenerateOptions = {
   props?: Shape;
   /** Raw HTML output: trust, sanitize or todo (default trust, ADR-042). */
   rawHtml?: RawHtml;
+  /** What the page sets on the document's <html> and <body> (ADR-051). */
+  shell?: readonly ShellAttribute[];
 };
 
 export type GeneratedComponent = {
@@ -118,9 +126,16 @@ export async function generateComponent(
     options.rawHtml,
   );
   const { statements, jsx } = printer.body(nodes);
+  const shell = printShellAttributes(options.shell ?? []);
+  if (shell) statements.push(shell);
 
   const imports: string[] = [];
-  if (printer.usesFragment) imports.push('import { Fragment } from "react";');
+  const fromReact = [
+    ...(printer.usesFragment ? ["Fragment"] : []),
+    ...(shell ? ["useLayoutEffect"] : []),
+  ];
+  if (fromReact.length > 0)
+    imports.push(`import { ${fromReact.join(", ")} } from "react";`);
   if (printer.usesSanitizer) imports.push('import DOMPurify from "dompurify";');
   for (const target of printer.includes.values()) {
     if (target.name === options.name) continue; // a partial that includes itself
@@ -141,10 +156,13 @@ export async function generateComponent(
       .filter((name) => !declaredIn(statements).has(name))
       .sort(),
     imports,
-    helpers: [...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+    helpers: [
+      ...[...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+      ...(shell ? [DOCUMENT_ATTRIBUTES_SOURCE] : []),
+    ],
     statements,
     jsx,
-    usesLocals: usesLocals(nodes),
+    usesLocals: usesLocals(nodes) || /\blocals\b/.test(shell),
   });
 
   try {

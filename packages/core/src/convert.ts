@@ -14,9 +14,9 @@ import {
   type IncludeTarget,
   type RawHtml,
 } from "./generate/jsx";
-import { inferProps } from "./infer/infer";
+import { inferProps, type HelperSource } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
-import { unwrapDocument } from "./ir/document";
+import { unwrapDocument, type ShellAttribute } from "./ir/document";
 import { assertNever, type Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
@@ -74,6 +74,13 @@ export type ConvertInput = {
   react?: ReactRuntime;
   /** Raw HTML output: trust (default), sanitize or todo (ADR-042). */
   rawHtml?: RawHtml;
+  /** "fragment": is this <script src> loaded by the app (index.html)? */
+  scriptLoaded?: (src: string) => boolean;
+  /**
+   * The app's helper functions, by name: a page needs the fields its helpers
+   * read (`isOverdue(task)` reads `task.due`).
+   */
+  helpers?: Readonly<Record<string, HelperSource>>;
   /**
    * A Handlebars layout that wraps the page (`{{{body}}}`), e.g.
    * "views/layout.hbs" (ADR-044).
@@ -192,6 +199,7 @@ export async function convertTemplate(
     if (!file || visiting.has(path)) return {}; // recursive partials: already counted
     visiting.add(path);
     let shape = inferProps(file.nodes, {
+      ...(input.helpers ? { helpers: input.helpers } : {}),
       selfInclude: (includePath) =>
         file.includes.get(includePath) === path
           ? componentName(path)
@@ -253,9 +261,13 @@ export async function convertTemplate(
       });
     }
     let nodes = file.nodes;
+    let shell: ShellAttribute[] = [];
     if (input.shell === "fragment") {
-      const unwrapped = unwrapDocument(nodes);
+      const unwrapped = unwrapDocument(nodes, {
+        ...(input.scriptLoaded ? { scriptLoaded: input.scriptLoaded } : {}),
+      });
       nodes = unwrapped.nodes;
+      shell = unwrapped.attributes;
       warnings.push(
         ...unwrapped.warnings.map((w) => ({ ...w, file: file.path })),
       );
@@ -264,6 +276,7 @@ export async function convertTemplate(
       name: componentName(file.path),
       reactVersion,
       props: propsOf(file.path, new Set()),
+      shell,
       ...(input.rawHtml ? { rawHtml: input.rawHtml } : {}),
       resolveInclude: (p) =>
         targets.get(p) ?? {

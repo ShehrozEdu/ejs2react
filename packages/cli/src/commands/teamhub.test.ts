@@ -91,6 +91,24 @@ describe("TeamHub, the whole app", () => {
     expect(JSON.stringify(views)).not.toMatch(/password/);
   });
 
+  it("isOverdue(task) reads task.due in lib/helpers.js: the server sends it", () => {
+    // the template never says task.due, so "late" was missing on the dashboard
+    const { views } = JSON.parse(read("apps/server/ejs2react/views.json")) as {
+      views: Record<string, unknown>;
+    };
+    expect(JSON.stringify(views["views/dashboard.ejs"])).toContain('"due"');
+  });
+
+  it("the page sets its <body class> on the document", () => {
+    expect(read("apps/web/src/pages/Dashboard.tsx")).toContain(
+      'class: `app ${isAdmin ? "is-admin" : ""}`',
+    );
+  });
+
+  it("the report says its script won't run", () => {
+    expect(read("MIGRATION_REPORT.html")).toContain("/js/app.js");
+  });
+
   it("helpers from lib/helpers.js moved with the constants they use", () => {
     const helpers = read("apps/web/src/helpers.ts");
     expect(helpers).toContain('"fmtDate": (() => {');

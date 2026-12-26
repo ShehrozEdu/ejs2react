@@ -19,6 +19,7 @@ import {
   type Shape,
   type VerifyReport,
 } from "@ejs2react/core";
+import { detectLibraries, globalScripts } from "./libraries";
 import { resolveView, type AppScan } from "./scan";
 
 export type PageResult =
@@ -36,7 +37,7 @@ export type PageResult =
 
 /** Why a page that converted still isn't used in the React app. */
 export type Kept = {
-  why: "different" | "helpers" | "types";
+  why: "different" | "helpers" | "types" | "opaque";
   /** For people: "it calls money(), which only exists on the server". */
   detail: string;
 };
@@ -158,6 +159,13 @@ export async function convertViews(
   // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
   // component that renders itself forever.
   const included = includedTemplates(templates);
+  // what the helpers read from the data they're given is data the page needs
+  const helpers = Object.fromEntries(
+    scan.helpers
+      .filter((h) => h.package === undefined)
+      .map((h) => [h.name, { source: h.source, uses: h.uses ?? [] }]),
+  );
+  const loaded = new Set(globalScripts(detectLibraries(templates, [])));
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
     // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
@@ -171,6 +179,8 @@ export async function convertViews(
       load: (p) => templates.get(p),
       list: (dir) => [...templates.keys()].filter((p) => dirname(p) === dir),
       shell: "fragment",
+      helpers,
+      scriptLoaded: (src) => loaded.has(src),
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),
       ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),

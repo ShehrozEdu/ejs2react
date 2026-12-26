@@ -123,13 +123,17 @@ describe("convertTemplate", () => {
     });
     if (!r.ok) throw new Error(r.error.message);
     const code = r.value.files[0]?.component.code ?? "";
-    expect(code).not.toMatch(/<(html|head|body)\b/);
+    expect(code.slice(code.indexOf("return ("))).not.toMatch(
+      /<(html|head|body)\b/,
+    );
+    // the page sets them on the document's own <html> and <body> (ADR-051)
+    expect(code).toContain(
+      'useDocumentAttributes({ lang: "en" }, { class: "page" });',
+    );
     expect(code).toContain("<title>{title}</title>");
     // no whitespace left over from between </head> and <body>
     expect(code).not.toContain('{" "}');
     expect(r.value.warnings.map((w) => w.code).sort()).toEqual([
-      "DOCUMENT_ATTRIBUTES", // <html lang>
-      "DOCUMENT_ATTRIBUTES", // <body class>
       "LEGACY_SCRIPT",
     ]);
     expect(r.value.report?.verified, explain(r.value.report)).toBe(true);

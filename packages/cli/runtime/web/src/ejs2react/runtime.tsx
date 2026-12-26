@@ -27,7 +27,7 @@ export type Inferred =
   | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
-  | { kind: "printable" }
+  | { kind: "printable"; opaque?: string }
   | { kind: "date" }
   | { kind: "function" }
   | { kind: "array"; of: Inferred; whole?: boolean }
@@ -40,6 +40,7 @@ export type Inferred =
       orString?: boolean;
       index?: Inferred;
       whole?: boolean;
+      opaque?: string;
       id?: string;
     }
   | { kind: "self"; id: string };
@@ -339,7 +340,23 @@ function OtherAnswer({ page }: { page: Extract<Page, { kind: "other" }> }) {
         {page.body}
       </pre>
     );
-  const doc = new DOMParser().parseFromString(page.body, "text/html");
+  return <HtmlAnswer html={page.body} />;
+}
+
+function HtmlAnswer({ html }: { html: string }) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // its <body class="…"> goes on the document's own <body> while it's shown
+  useLayoutEffect(() => {
+    const { attributes } = new DOMParser().parseFromString(
+      html,
+      "text/html",
+    ).body;
+    const set = [...attributes].filter((a) => !a.name.startsWith("on"));
+    for (const a of set) document.body.setAttribute(a.name, a.value);
+    return () => {
+      for (const a of set) document.body.removeAttribute(a.name);
+    };
+  }, [html]);
   const styles = [
     ...doc.head.querySelectorAll('style, link[rel="stylesheet"]'),
   ].map((e) => e.outerHTML);

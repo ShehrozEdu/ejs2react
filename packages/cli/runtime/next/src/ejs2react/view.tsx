@@ -14,7 +14,7 @@ export type Inferred =
   | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
-  | { kind: "printable" }
+  | { kind: "printable"; opaque?: string }
   | { kind: "date" }
   | { kind: "function" }
   | { kind: "array"; of: Inferred; whole?: boolean }
@@ -27,6 +27,7 @@ export type Inferred =
       orString?: boolean;
       index?: Inferred;
       whole?: boolean;
+      opaque?: string;
       id?: string;
     }
   | { kind: "self"; id: string };

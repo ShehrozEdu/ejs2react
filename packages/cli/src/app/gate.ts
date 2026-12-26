@@ -8,6 +8,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { opaqueFields } from "@ejs2react/core";
 import { typecheckFiles } from "../typecheck";
 import { pageOutput } from "./generate";
 import { helperProps } from "./report";
@@ -37,6 +38,12 @@ function keepReason(
     return {
       why: "helpers",
       detail: `it calls ${helpers.map((h) => `${h}()`).join(", ")}, which only exist${helpers.length === 1 ? "s" : ""} on the server`,
+    };
+  const [opaque] = opaqueFields(page.result.props);
+  if (opaque)
+    return {
+      why: "opaque",
+      detail: `it gives ${opaque.path} to ${opaque.by}(), and ejs2react can't read which fields that needs; the page could be wrong without them`,
     };
   if (page.result.report && !page.result.report.verified)
     return { why: "different", detail: "it isn't proven to render the same" };

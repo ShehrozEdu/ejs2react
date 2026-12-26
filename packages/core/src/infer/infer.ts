@@ -17,7 +17,13 @@ import {
 import { NUMERIC_ARIA } from "../html/elements";
 import { assertNever, type Node } from "../ir/types";
 import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
-import { asWhole, type Field, type Inferred, type Shape } from "./types";
+import {
+  asOpaque,
+  asWhole,
+  type Field,
+  type Inferred,
+  type Shape,
+} from "./types";
 
 type Hint =
   | "string"
@@ -53,6 +59,8 @@ class Facts {
   id: string | undefined;
   /** It names a partial: the names there are. */
   oneOf: readonly string[] | undefined;
+  /** Given to a function that can't be read: its name. */
+  opaque: string | undefined;
   tested = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
@@ -206,6 +214,36 @@ const PREDICATE_METHODS = new Set([
   "every",
 ]);
 
+/** Functions that need nothing from an object they're given. */
+const HARMLESS = new Set([
+  "String",
+  "Number",
+  "Boolean",
+  "isNaN",
+  "isFinite",
+  "parseInt",
+  "parseFloat",
+  "encodeURIComponent",
+  "encodeURI",
+  "include",
+  "Array.isArray",
+  "Object.keys",
+  "console.log",
+]);
+
+/** A helper function's source, so what it reads from its arguments counts. */
+export type HelperSource = {
+  /** A function: an expression or a declaration. */
+  source: string;
+  /** Declarations it uses (constants, other functions). */
+  uses?: readonly string[];
+};
+
+type FunctionNode = Extract<AnyNode, { params: Pattern[] }>;
+
+/** A function whose code is known, and the scope it was declared in. */
+type Known = { fn: FunctionNode; scope: Scope };
+
 type Usage = "none" | "printed" | "attribute" | "tested" | "looped";
 
 export type InferOptions = {
@@ -213,16 +251,21 @@ export type InferOptions = {
   includeShape?: (includePath: string) => Shape | undefined;
   /** This template's own name when `includePath` is itself (a tree partial). */
   selfInclude?: (includePath: string) => string | undefined;
+  /** The app's helpers (app.locals) whose code can be read. */
+  helpers?: Readonly<Record<string, HelperSource>>;
 };
 
 /** A local variable either aliases a data path (loop item) or is opaque. */
 class Scope {
   private readonly vars = new Map<string, Facts | null>();
+  private readonly functions = new Map<string, Known>();
   /** Values checked on the way here (`if (user) { … }`): reading them is safe. */
   private readonly guards: ReadonlySet<Facts>;
   constructor(
     private readonly parent?: Scope,
     guards: readonly Facts[] = [],
+    /** A helper's own file: a name it doesn't declare isn't a prop. */
+    private readonly closed = false,
   ) {
     this.guards = new Set(guards);
   }
@@ -238,6 +281,18 @@ class Scope {
 
   declare(name: string, facts: Facts | null): void {
     this.vars.set(name, facts);
+    this.functions.delete(name);
+  }
+
+  declareFunction(name: string, fn: FunctionNode): void {
+    this.vars.set(name, null);
+    this.functions.set(name, { fn, scope: this });
+  }
+
+  /** The function a name stands for, if its code is known. */
+  functionNamed(name: string): Known | undefined {
+    if (this.vars.has(name)) return this.functions.get(name);
+    return this.parent?.functionNamed(name);
   }
 
   lookup(name: string): { found: boolean; facts: Facts | null } {
@@ -245,7 +300,7 @@ class Scope {
       return { found: true, facts: this.vars.get(name) ?? null };
     return this.parent
       ? this.parent.lookup(name)
-      : { found: false, facts: null };
+      : { found: this.closed && !GLOBALS.has(name), facts: null };
   }
 
   child(): Scope {
@@ -282,7 +337,48 @@ export class PropsInference {
    */
   private readonly selves: { child: Facts; prop: string; id: string }[] = [];
 
+  private readonly helpers = new Map<string, Known | undefined>();
+  /** Functions being read right now: one that calls itself is read once. */
+  private readonly reading = new Set<FunctionNode>();
+
   constructor(private readonly options: InferOptions = {}) {}
+
+  /** The function called `name` here: the template's own, or a helper. */
+  private known(name: string, scope: Scope): Known | undefined {
+    if (scope.lookup(name).found) return scope.functionNamed(name);
+    if (!this.helpers.has(name)) this.helpers.set(name, this.helper(name));
+    return this.helpers.get(name);
+  }
+
+  private helper(name: string): Known | undefined {
+    const helpers = this.options.helpers;
+    if (!helpers || !Object.hasOwn(helpers, name)) return undefined;
+    const helper = helpers[name];
+    if (!helper) return undefined;
+    const scope = new Scope(undefined, [], true);
+    for (const use of helper.uses ?? []) this.code(use, scope);
+    try {
+      const fn = parseExpressionAt(`(${helper.source})`, 0, OPTIONS);
+      return isFunctionNode(fn) ? { fn, scope } : undefined;
+    } catch {
+      return undefined; // a method (`{ t(key) {…} }`): not readable alone
+    }
+  }
+
+  /**
+   * A call of a function whose code is known: what it reads from its
+   * parameters, it reads from these arguments. Returns what it gives back.
+   */
+  private callKnown(
+    { fn, scope }: Known,
+    args: readonly (Facts | undefined)[],
+  ): Facts | undefined {
+    if (this.reading.has(fn)) return undefined;
+    this.reading.add(fn);
+    const result = this.fn(fn, scope, ...args.map((a) => a ?? null));
+    this.reading.delete(fn);
+    return result;
+  }
 
   /** Add one template's nodes. Call several times to combine partials. */
   addNodes(nodes: readonly Node[], scope: Scope = new Scope()): void {
@@ -539,6 +635,11 @@ export class PropsInference {
    * the data. Anything else (destructuring, computed values) is opaque.
    */
   private declare(d: VariableDeclarator, scope: Scope): void {
+    if (d.id.type === "Identifier" && d.init && isFunctionNode(d.init)) {
+      scope.declareFunction(d.id.name, d.init);
+      this.fn(d.init, scope);
+      return;
+    }
     const facts = d.init ? this.use(d.init, scope) : undefined;
     if (d.id.type === "Identifier") scope.declare(d.id.name, facts ?? null);
     else for (const name of patternNames(d.id)) scope.declare(name, null);
@@ -556,7 +657,7 @@ export class PropsInference {
       if (s.type === "VariableDeclaration") {
         for (const d of s.declarations) this.declare(d, scope);
       } else if (s.type === "FunctionDeclaration") {
-        scope.declare(s.id.name, null);
+        scope.declareFunction(s.id.name, s);
         this.fn(s, scope);
       } else {
         this.use(s, scope);
@@ -617,13 +718,11 @@ export class PropsInference {
 
   /** A callback: binds its parameters (data where known); returns what it returns. */
   private fn(
-    f: Extract<AnyNode, { params: Pattern[] }>,
+    f: FunctionNode,
     scope: Scope,
-    param0?: Facts | null,
-    param1?: Facts | null,
+    ...known: (Facts | null)[]
   ): Facts | undefined {
     const inner = scope.child();
-    const known = [param0, param1];
     f.params.forEach((p, i) => {
       this.bind(p, known[i] ?? null, inner);
     });
@@ -753,6 +852,16 @@ export class PropsInference {
             callee.object.type === "Super"
               ? undefined
               : this.use(callee.object, scope);
+          // `total.toFixed(2)` outside any check of total: it must be there
+          // (not `(a || b).trim()`: either one will do)
+          if (
+            obj &&
+            !callee.optional &&
+            (callee.object.type === "Identifier" ||
+              callee.object.type === "MemberExpression") &&
+            !scope.guarded(obj)
+          )
+            obj.unguarded = true;
           const [first, ...rest] = n.arguments;
           if (
             callee.object.type === "Identifier" &&
@@ -820,7 +929,16 @@ export class PropsInference {
               return mapped;
             }
           } else {
-            for (const a of n.arguments) this.use(a, scope);
+            // _.size(user) in a helper: a package's function
+            const by =
+              !obj && callee.object.type === "Identifier"
+                ? `${callee.object.name}.${method}`
+                : undefined;
+            for (const a of n.arguments) {
+              const arg = this.use(a, scope);
+              if (arg && by !== undefined && !HARMLESS.has(by))
+                arg.opaque ??= by;
+            }
           }
           if (method === "find") return obj?.items();
           // xs.filter(…), xs.slice(…): the same list, so fields read from the
@@ -835,14 +953,18 @@ export class PropsInference {
           callee.type === "Identifier" &&
           GLOBALS.has(callee.name) &&
           !scope.lookup(callee.name).found;
-        for (const a of n.arguments) {
-          const arg = this.use(a, scope);
+        const name = callee.type === "Identifier" ? callee.name : undefined;
+        const known = name !== undefined ? this.known(name, scope) : undefined;
+        const args = n.arguments.map((a) => this.use(a, scope));
+        for (const arg of args) {
           if (!arg) continue;
+          if (!known && name !== undefined && !HARMLESS.has(name))
+            arg.opaque ??= name;
           // a helper's argument: printed by it, most likely (the weakest guess)
           if (fn) arg.hints.add("argument");
           if (global && !scope.guarded(arg)) arg.unguarded = true;
         }
-        return undefined;
+        return known ? this.callKnown(known, args) : undefined;
       }
       case "BinaryExpression": {
         const left =
@@ -965,6 +1087,14 @@ export class PropsInference {
   }
 }
 
+function isFunctionNode(n: AnyNode): n is FunctionNode {
+  return (
+    n.type === "ArrowFunctionExpression" ||
+    n.type === "FunctionExpression" ||
+    n.type === "FunctionDeclaration"
+  );
+}
+
 /** `JSON.stringify(x)` (every field of it) → x. */
 function stringified(n: AnyNode): AnyNode | undefined {
   if (
@@ -1029,6 +1159,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
   into.oneOf ??= from.oneOf;
+  into.opaque ??= from.opaque;
   for (const [name, f] of from.fields) {
     const own = into.fields.get(name);
     if (own) absorb(own, f, seen);
@@ -1072,6 +1203,7 @@ function applyInferred(
 ): void {
   if (optional) f.tested = true;
   if ("whole" in t && t.whole) f.hints.add("whole");
+  if ("opaque" in t) f.opaque ??= t.opaque;
   switch (t.kind) {
     case "unknown":
       return;
@@ -1215,7 +1347,8 @@ function resolve(f: Facts): Inferred {
       ? { kind: "unknown" }
       : { kind: "self", id: f.id };
   resolving.add(f);
-  const type = resolveKind(f);
+  const known = resolveKind(f);
+  const type = f.opaque === undefined ? known : asOpaque(known, f.opaque);
   resolving.delete(f);
   if (type.kind === "object" && f.id !== undefined && refersTo(type, f.id))
     type.id = f.id;

@@ -5,6 +5,9 @@
  *
  * `whole`: the page prints all of it (`<%- JSON.stringify(x) %>`), so the
  * server may send all of it. Without it, the server only sends known fields.
+ *
+ * `opaque`: given to a function ejs2react can't read (its name). If it's an
+ * object, that function may need fields nothing else mentions.
  */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
@@ -13,7 +16,7 @@ export type Inferred =
   | { kind: "number" }
   | { kind: "boolean" }
   /** Only ever printed (`<%= x %>`): string or number, we can't tell which. */
-  | { kind: "printable" }
+  | { kind: "printable"; opaque?: string }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
   /** Called like a helper: `formatDate(d)`. */
@@ -30,6 +33,7 @@ export type Inferred =
       /** Set when something inside it is the same type again (a tree). */
       id?: string;
       whole?: boolean;
+      opaque?: string;
       orString?: boolean;
       /**
        * Read with a computed key (`counts[c.slug]`): the values of any key.
@@ -58,7 +62,47 @@ const UNKNOWN: Inferred = { kind: "unknown" };
  */
 export function mergeInferred(a: Inferred, b: Inferred): Inferred {
   const merged = mergeKinds(a, b);
-  return isWhole(a) || isWhole(b) ? asWhole(merged) : merged;
+  const by = opaqueBy(a) ?? opaqueBy(b);
+  const out = by === undefined ? merged : asOpaque(merged, by);
+  return isWhole(a) || isWhole(b) ? asWhole(out) : out;
+}
+
+const opaqueBy = (t: Inferred): string | undefined =>
+  t.kind === "object" || t.kind === "printable" ? t.opaque : undefined;
+
+/** Mark a value as given to a function that can't be read. */
+export function asOpaque(t: Inferred, by: string): Inferred {
+  switch (t.kind) {
+    case "object":
+    case "printable":
+      return { ...t, opaque: t.opaque ?? by };
+    case "array":
+      return { ...t, of: asOpaque(t.of, by) };
+    default:
+      return t;
+  }
+}
+
+/**
+ * Objects whose fields aren't all known, because a function that can't be
+ * read gets them whole: `describe(user)`. Sending only the known fields
+ * could make the page wrong without an error.
+ */
+export function opaqueFields(
+  shape: Shape,
+  prefix = "",
+): { path: string; by: string }[] {
+  const out: { path: string; by: string }[] = [];
+  const visit = (t: Inferred, path: string): void => {
+    if (t.kind === "array") visit(t.of, `${path}[]`);
+    if (t.kind !== "object" || t.whole) return;
+    if (t.opaque !== undefined) out.push({ path, by: t.opaque });
+    if (t.index) visit(t.index, `${path}[key]`);
+    out.push(...opaqueFields(t.fields, `${path}.`));
+  };
+  for (const [key, field] of Object.entries(shape))
+    visit(field.type, prefix + key);
+  return out;
 }
 
 const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;

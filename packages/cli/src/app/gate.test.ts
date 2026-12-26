@@ -17,9 +17,11 @@ const db = require("./db");
 const app = express();
 app.set("view engine", "ejs");
 app.locals.countAll = () => db.count();
+app.locals.describe = require("describe-user");
 app.get("/", (req, res) => res.render("good", { title: "x" }));
 app.get("/count", (req, res) => res.render("count"));
 app.get("/bool", (req, res) => res.render("bool", { n: 1 }));
+app.get("/who", (req, res) => res.render("who", { user: { name: "a", age: 3 } }));
 app.get("/types", (req, res) => res.render("types", { list: [] }));
 app.listen(3000);`,
   "db.js": "module.exports = { count: () => 1 };",
@@ -28,6 +30,8 @@ app.listen(3000);`,
   "views/count.ejs": "<p><%= countAll() %></p>",
   // EJS prints true/false, React prints nothing: not the same page
   "views/bool.ejs": "<p><%= n > 0 %></p>",
+  // the package may read any field of user, and the page only names one
+  "views/who.ejs": "<p><%= user.name %> <%= describe(user) %></p>",
   // the same page, but the code isn't valid TypeScript
   "views/types.ejs":
     "<% const box = {}; box.size = list.length; %><p><%= box.size %></p>",
@@ -63,14 +67,17 @@ describe("only good pages go into the React app (ADR-049)", () => {
     expect(output).toMatch(
       /bool\.ejs\n[\s\S]*?stays an EJS page.*isn't proven to render the same/,
     );
+    expect(output).toMatch(
+      /who\.ejs\n.*stays an EJS page.*it gives user to describe\(\)/,
+    );
     expect(output).toMatch(/types\.ejs\n.*stays an EJS page.*type error/);
-    expect(output).toContain("1 of 4 pages are React now");
+    expect(output).toContain("1 of 5 pages are React now");
   });
 
   it("neither the React app nor the server knows them; the drafts are outside the app", () => {
     const views = read("apps/web/src/views.ts");
     expect(views).toContain("views/good.ejs");
-    expect(views).not.toMatch(/count|bool|types\.ejs/);
+    expect(views).not.toMatch(/count|bool|who|types\.ejs/);
     expect(
       Object.keys(
         (
