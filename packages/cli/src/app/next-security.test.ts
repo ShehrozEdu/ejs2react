@@ -60,6 +60,20 @@ function answer(seen: Seen): Reply {
         headers: { "X-Ejs2react": "1" },
         body: { redirect: "javascript:alert(1)" },
       };
+    case "/api/scripted":
+      return {
+        headers: { "X-Ejs2react": "1" },
+        body: { view: "views/scripted.ejs", data: {} },
+      };
+    case "/page.js":
+      return {
+        headers: { "Content-Type": "text/javascript" },
+        body: `window.runs = (window.runs || 0) + 1;
+document.getElementById("list").innerHTML = "<li>made by the script</li>";
+document.getElementById("count").textContent = "0/200";
+document.addEventListener("DOMContentLoaded", function () { window.ready = (window.ready || 0) + 1; });
+document.getElementById("button").addEventListener("click", function (e) { e.target.textContent = "clicked"; });`,
+      };
     case "/api/own":
       return { headers: {}, body: page("FORGED").body };
     case "/api/big/a%20b?q=1%262":
@@ -158,6 +172,10 @@ beforeAll(async () => {
   rmSync(APP, { recursive: true, force: true });
   mkdirSync(APP, { recursive: true });
   cpSync(RUNTIME, APP, { recursive: true });
+  cpSync(
+    join(RUNTIME, "../web/src/ejs2react/scripts.ts"),
+    join(APP, "src/ejs2react/scripts-run.ts"),
+  );
   const write = (path: string, text: string) => {
     writeFileSync(join(APP, path), text);
   };
@@ -170,13 +188,31 @@ beforeAll(async () => {
   write(
     "src/views.tsx",
     `import { useEffect, useState } from "react";
+import { PageScript } from "./ejs2react/page-script";
 import type { ViewEntry } from "./ejs2react/view";
 function Text({ text }: { text: string }) {
   const [live, setLive] = useState("");
   useEffect(() => setLive("LIVE"), []);
   return <p id="text">{text} {live}</p>;
 }
+function Scripted() {
+  return (
+    <>
+      <ul id="list"></ul>
+      <p id="count">empty</p>
+      <button id="button">button</button>
+      <Live />
+      <PageScript src="/page.js" />
+    </>
+  );
+}
+function Live() {
+  const [live, setLive] = useState("");
+  useEffect(() => setLive("LIVE"), []);
+  return <i>{live}</i>;
+}
 export const VIEWS: Record<string, ViewEntry> = {
+  "views/scripted.ejs": { component: Scripted, props: {} },
   "views/text.ejs": { component: Text, props: {} },
 };`,
   );
@@ -294,6 +330,31 @@ describe("the Next.js front end", () => {
     expect(res.body).toContain("MINE");
     expect(res.body).not.toContain("NOT-MINE");
   });
+
+  it("a page's own script runs once, and React keeps what it changed", async (ctx) => {
+    const launched = await launchBrowser();
+    if (!launched.ok) {
+      ctx.skip(`no browser: ${launched.error}`);
+      return;
+    }
+    const browser: Browser = launched.value.browser;
+    try {
+      const tab = await browser.newPage();
+      const errors: string[] = [];
+      tab.on("pageerror", (e) => errors.push(e.message));
+      await tab.goto(`http://127.0.0.1:${port}/scripted`);
+      await tab.waitForSelector("text=LIVE");
+      await tab.waitForFunction("window.ready");
+      await tab.click("#button");
+      expect(errors).toEqual([]);
+      expect(await tab.innerText("#list")).toBe("made by the script");
+      expect(await tab.innerText("#count")).toBe("0/200");
+      expect(await tab.innerText("#button")).toBe("clicked");
+      expect(await tab.evaluate("[window.runs, window.ready]")).toEqual([1, 1]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 
   it("a strict script-src still lets the page run, and no one else's script", async (ctx) => {
     const launched = await launchBrowser();

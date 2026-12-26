@@ -330,7 +330,7 @@ TeamHub (`fixtures/apps/teamhub`) went from 2 of 17 pages in React to 12, all pr
 - [x] The browser check: per-visitor tokens, colors written differently, file downloads, `<body>` attributes
 - [x] No icon in the app: index.html says so, or the browser's `/favicon.ico` requests use up one-time messages
 - [x] Next.js: a page that stays EJS, a feed or a download goes out as the server sent it
-- [ ] Run a page's own `<script src>` (now: a warning in the report). Needs a decision: when to run it again after an in-app link
+- [x] Run a page's own `<script>`s (Phase 9, ADR-054)
 - [ ] `while` around HTML; a function that writes HTML; `</tr><tr>` inside an `if`; `<%= x && 'checked' %>` between attributes
 - [ ] `verify --app` for a page with partials chosen by name
 
@@ -345,3 +345,9 @@ TeamHub (`fixtures/apps/teamhub`) went from 2 of 17 pages in React to 12, all pr
 - [ ] An outside review, before anyone uses it for something sensitive
 - [x] Attack tests on a built Next.js app; 8 holes closed (ADR-053)
 - [ ] Next.js: a page over 64 KB runs its route once
+
+### Phase 9: a page's own scripts (2026-12-26)
+
+- [x] They run once, in order, in the Vite and Next.js apps; then real page loads (ADR-054)
+- [x] Forms posted by the browser itself get the React app
+- [ ] Suggest a `useEffect` version of a small script, for in-app links

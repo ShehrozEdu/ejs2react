@@ -346,13 +346,13 @@ function librariesSection(libraries: readonly DetectedLibrary[]): string {
       global: d.tags.some((t) => t.type === "script")
         ? `<span class="ok">Loaded once in <code>apps/web/index.html</code> (Next.js: the root layout)</span>: it works on whatever React renders.`
         : "Nothing to move: no script tag loads it.",
-      "per-page": `<span class="warn">Needs a person</span>: each page starts it on its own elements, and React renders after the page's scripts ran. Start it in a <code>useEffect</code>, or leave the page as EJS for now.`,
+      "per-page": `<span class="ok">Runs with the page</span>: the page's own scripts load it and start it, once React has the page on screen. If the library changes elements React draws again later, use the React version.`,
       style: `<span class="ok">Kept</span>: the stylesheet loads as before.`,
     }[d.library.kind];
     return `<tr><td>${esc(d.library.name)}</td><td>${where}</td><td>${what}</td><td class="muted">${esc(d.library.react ?? "")}</td></tr>`;
   };
   return `<h2>Front-end libraries</h2>
-<p>React doesn't run a <code>&lt;script src&gt;</code> it renders. Libraries that work on the whole document were moved to <code>apps/web/index.html</code> so they load once; the others are listed for you.</p>
+<p>Libraries that work on the whole document were moved to <code>apps/web/index.html</code>, so they load once. A page's other scripts run when React has it on screen; links from such a page load the next one for real, like before.</p>
 <table><tr><th>Library</th><th>Loaded by</th><th>In the new app</th><th>In React instead</th></tr>
 ${libraries.map(row).join("")}
 </table>`;

@@ -9,6 +9,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   version,
   type ComponentType,
@@ -20,6 +21,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router";
+import { runPageScripts, scriptsHaveRun } from "./scripts";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
@@ -221,8 +223,18 @@ function CurrentPage({ views, helpers }: AppProps) {
   // A form's answer, shown at the form's URL (see onSubmit)
   const posted = (location.state as { page?: Page } | null)?.page;
   const { key } = location;
+  const loaded = useRef<string>(undefined); // the URL on screen
 
   useEffect(() => {
+    // The page's own scripts have run: the next page is a real page load.
+    // (Back and forward end up here; links and forms don't, see below.)
+    if (scriptsHaveRun() && !posted) {
+      // only the #part changed, or the page's script made this entry itself
+      if (url !== loaded.current && isRouterEntry(window.history.state))
+        window.location.reload();
+      return;
+    }
+    loaded.current = url;
     if (posted) {
       setShown({ page: posted, key });
       return;
@@ -263,10 +275,18 @@ function CurrentPage({ views, helpers }: AppProps) {
     document.title = document.querySelector("#root title")?.textContent ?? "";
   });
 
+  // The page is on screen: run its own <script>s, once (scripts.ts)
+  useEffect(() => {
+    const root = document.getElementById("root");
+    if (root && shown?.page.kind === "view")
+      runPageScripts([...root.querySelectorAll("script")]);
+  }, [shown]);
+
   // Links and forms in the converted pages
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0) return;
+      if (scriptsHaveRun()) return; // a real page load
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       const link =
         e.target instanceof Element ? e.target.closest("a[href]") : null;
@@ -280,16 +300,17 @@ function CurrentPage({ views, helpers }: AppProps) {
     };
 
     const onSubmit = (e: SubmitEvent) => {
+      if (scriptsHaveRun()) return; // a real form post, answered with a page
       const form = e.target;
       if (!(form instanceof HTMLFormElement) || e.defaultPrevented) return;
       if (form.target && form.target !== "_self") return;
       const action = new URL(form.action || window.location.href);
       if (action.origin !== window.location.origin) return;
-      e.preventDefault();
-      const data = new FormData(form, e.submitter);
       const method = (
         e.submitter?.getAttribute("formmethod") ?? form.method
       ).toLowerCase();
+      e.preventDefault();
+      const data = new FormData(form, e.submitter);
       const target = action.pathname + action.search;
       if (method === "get") {
         const query = new URLSearchParams();
@@ -424,7 +445,17 @@ function go(
     if (/^https?:$/.test(url.protocol)) window.location.assign(url.href);
     return;
   }
+  if (scriptsHaveRun()) {
+    window.history.pushState(null, "", url);
+    window.location.reload();
+    return;
+  }
   void navigate(url.pathname + url.search + url.hash, { replace });
+}
+
+/** react-router numbers its history entries; a page script's have no idx. */
+function isRouterEntry(state: unknown): boolean {
+  return isRecord(state) && typeof state.idx === "number";
 }
 
 /** /style.css, /files/a.pdf: real files, not pages. */

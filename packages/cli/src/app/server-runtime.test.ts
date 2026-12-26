@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { openPage } from "./open-page";
 
 const RUNTIME = join(
   import.meta.dirname,
@@ -209,6 +210,10 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
   app.get("/legacy", (_req, res) => {
     res.render("legacy", { name: "<Ann>" });
   });
+  app.post("/posts", (_req, res) => {
+    res.status(422);
+    res.render("posts");
+  });
   app.post("/legacy", (_req, res) => {
     res.render("legacy", { name: "posted" });
   });
@@ -309,7 +314,7 @@ describe("ejs2react server runtime", () => {
   it("with a build: a converted page is the React app with its data inside; files from dist, nothing outside it", async () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));
-    const users = await fetch(`${base}/users`, page);
+    const users = await openPage(`${base}/users`);
     expect(users.status).toBe(200);
     const html = await users.text();
     expect(html).toContain("<div id=root></div>");
@@ -330,12 +335,12 @@ describe("ejs2react server runtime", () => {
       },
     });
     // the app's own 404 handler renders a converted view: React, status 404
-    const missing = await fetch(`${base}/users/7`, page);
+    const missing = await openPage(`${base}/users/7`);
     expect(missing.status).toBe(404);
     const body = await missing.text();
     expect(body).toContain('"view":"views/404.ejs"');
     // data can't end the <script> it sits in
-    const tricky = await (await fetch(`${base}/tricky`, page)).text();
+    const tricky = await (await openPage(`${base}/tricky`)).text();
     expect(tricky).not.toContain("</script><script>alert");
     expect(tricky).toContain("\\u003c/script>\\u003cscript>alert(1)");
     expect(await (await fetch(`${base}/assets/app.js`)).text()).toBe(
@@ -350,12 +355,23 @@ describe("ejs2react server runtime", () => {
     expect(api.view).toBe("views/posts/index.ejs");
   });
 
+  it("a form posted by the browser itself gets the React app too; a script's fetch gets the EJS", async () => {
+    const { root, middleware } = project({ build: true });
+    const base = await start(exampleApp(root, middleware));
+    const posted = await openPage(`${base}/posts`, "POST");
+    expect(posted.status).toBe(422);
+    expect(await posted.text()).toContain('{"url":"/posts","status":422');
+    // Node's fetch says Sec-Fetch-Mode: cors, like a page's script
+    const html = await (await fetch(`${base}/posts`, page)).text();
+    expect(html).not.toContain("ejs2react-page");
+  });
+
   it("page by page: a view that's still EJS is served as EJS; so are redirects and res.send", async () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));
-    const legacy = await fetch(`${base}/legacy`, page);
+    const legacy = await openPage(`${base}/legacy`);
     expect(await legacy.text()).toBe("<p>Still EJS, &lt;Ann&gt; & Example</p>");
-    expect(await (await fetch(`${base}/old`, page)).text()).toBe("old page");
+    expect(await (await openPage(`${base}/old`)).text()).toBe("old page");
     const login = await fetch(`${base}/login`, {
       ...page,
       method: "GET",
@@ -384,7 +400,7 @@ describe("ejs2react server runtime", () => {
       const api = await (await fetch(`${base}/api/untyped/${name}`)).text();
       expect(api).not.toMatch(/hunter2|password/);
       expect(JSON.parse(api)).toMatchObject({ legacy: "views/untyped.ejs" });
-      const html = await (await fetch(`${base}/untyped/${name}`, page)).text();
+      const html = await (await openPage(`${base}/untyped/${name}`)).text();
       expect(html).not.toMatch(/hunter2|password/);
       expect(html).toMatch(/^<p>/); // the EJS page
     }
@@ -438,7 +454,7 @@ describe("ejs2react server runtime", () => {
       delete process.env.EJS2REACT_MODE;
     }
     const base = await start(app);
-    expect(await (await fetch(`${base}/old`, page)).text()).toBe("old page");
+    expect(await (await openPage(`${base}/old`)).text()).toBe("old page");
     // /api/users is just an unknown URL now: the app's own 404 handler
     expect((await fetch(`${base}/api/users`, page)).status).toBe(404);
   });

@@ -102,6 +102,18 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-26: Phase 9: a page's own scripts
+
+- **Done:** ADR-054. Menus, counters and charts work in the converted app.
+- **Results in Chrome:** 110 of 110 URLs the same (TeamHub on Vite and Next.js, marketplace, bookstore, course portal) and 16 of 16 logged-in TeamHub steps on both, now with the menu and the character counter. A small app with jQuery and Chart.js: chart drawn, scripts run once, after a page load, a link and a form post; Vite, Vite's dev server and Next.js.
+- **Lessons:**
+  - In Next.js the scripts already ran, and it looked fine. Only a script that changes the page showed that React threw its work away.
+  - A test with Node's `fetch()` isn't a page load: it says `Sec-Fetch-Mode: cors`.
+- **TS concepts:** `querySelectorAll<HTMLScriptElement>` (a type argument when TypeScript can't know the element), `ComponentProps<"script">`, `EventListenerOrEventListenerObject` (a function or an object with `handleEvent`).
+- **Tests:** 522, `npm run check` green.
+- **Open questions:** none new.
+- **Next task:** npm (0.7).
+
 ### 2026-12-26: Phase 8: attacking the Next.js version
 
 - **Done:** 14 attack tests against a built and started Next.js app; 8 failed at first, all pass now (ADR-053). Dotfiles in static folders stay out of `public/`.

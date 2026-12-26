@@ -112,8 +112,11 @@ describe("TeamHub, the whole app", () => {
     );
   });
 
-  it("the report says its script won't run", () => {
-    expect(read("MIGRATION_REPORT.html")).toContain("/js/app.js");
+  it("the layout's script is kept, and runs with the page (ADR-054)", () => {
+    expect(read("apps/web/src/pages/Dashboard.tsx")).toContain(
+      '<script src="/js/app.js" defer',
+    );
+    expect(read("MIGRATION_REPORT.html")).not.toContain("LEGACY_SCRIPT");
   });
 
   it("helpers from lib/helpers.js moved with the constants they use", () => {
