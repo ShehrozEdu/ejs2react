@@ -249,3 +249,94 @@ describe("buildBlocks: plain code and errors", () => {
     expect(r.ok ? "" : r.error.code).toBe("JS_SYNTAX_ERROR");
   });
 });
+
+describe("buildBlocks: leaving a loop round early", () => {
+  it("if (x) continue; → the rest runs only when not x", () => {
+    expect(
+      shape("<% for (const u of us) { if (u.off) continue; %>hi<% } %>"),
+    ).toEqual([
+      {
+        loop: "us",
+        item: "u",
+        body: [{ if: "u.off", then: [], else: [1] }],
+      },
+    ]);
+  });
+
+  it("return in a forEach callback is the same; code around it stays in place", () => {
+    expect(
+      shape(
+        "<% us.forEach(u => { const a = u.a; if (!a) { %>none<% return; } const b = 1; %>hi<% }) %>",
+      ),
+    ).toEqual([
+      {
+        loop: "us",
+        item: "u",
+        body: [
+          { code: "const a = u.a;" },
+          { if: "!a", then: [1], else: [{ code: "const b = 1;" }, 3] },
+        ],
+      },
+    ]);
+  });
+
+  it("else, and an else that leaves", () => {
+    expect(
+      shape(
+        "<% for (const u of us) { if (u.a) { continue; } else { %>b<% } %>c<% } %>",
+      ),
+    ).toEqual([
+      { loop: "us", item: "u", body: [{ if: "u.a", then: [], else: [1, 3] }] },
+    ]);
+    expect(
+      shape(
+        "<% for (const u of us) { if (u.a) { %>b<% } else continue; %>c<% } %>",
+      ),
+    ).toEqual([
+      { loop: "us", item: "u", body: [{ if: "u.a", then: [1, 3], else: [] }] },
+    ]);
+  });
+
+  it("a continue or return of an inner plain loop or function is left alone", () => {
+    const code =
+      "for (const x of u.xs) { if (!x) continue; n++; }\nconst f = () => { return 1; };";
+    expect(shape(`<% for (const u of us) { ${code} %>hi<% } %>`)).toEqual([
+      {
+        loop: "us",
+        item: "u",
+        body: [
+          { code: "for (const x of u.xs) { if (!x) continue; n++; }" },
+          { code: "const f = () => { return 1; };" },
+          1,
+        ],
+      },
+    ]);
+  });
+
+  it("nested deeper with nothing after it: the same", () => {
+    expect(
+      shape(
+        "<% for (const u of us) { if (a) { %>x<% if (c) continue; %>y<% } } %>",
+      ),
+    ).toEqual([
+      {
+        loop: "us",
+        item: "u",
+        body: [{ if: "a", then: [1, { if: "c", then: [], else: [3] }] }],
+      },
+    ]);
+  });
+
+  it("break, and a jump nested deeper, are refused with a reason", () => {
+    for (const jump of [
+      "if (i > 5) break;",
+      "if (a) { if (b) continue; n++; }",
+      "if (a) { b(); if (c) { continue; } d(); }",
+      "if (a) { %>x<% if (c) continue; %>y<% }",
+    ]) {
+      const r = blocks(`<% for (const u of us) { ${jump} %>hi<% } %>`);
+      expect(r.ok ? "" : r.error.code).toBe("UNSUPPORTED_BLOCK");
+      expect(r.ok ? "" : r.error.message).toMatch(/break|continue/);
+    }
+  });
+});

@@ -119,6 +119,7 @@ export async function generateComponent(
   if (printer.usesFragment) imports.push('import { Fragment } from "react";');
   if (printer.usesSanitizer) imports.push('import DOMPurify from "dompurify";');
   for (const target of printer.includes.values()) {
+    if (target.name === options.name) continue; // a partial that includes itself
     imports.push(
       `import ${target.name} from ${JSON.stringify(target.importPath)};`,
     );

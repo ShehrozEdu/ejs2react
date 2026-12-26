@@ -178,6 +178,12 @@ const PATTERNS: Record<string, string> = {
   "date methods": `<time><%= post.date.toLocaleDateString('en-US') %> (<%= post.date.getFullYear() %>)</time>`,
   "new Date(string)": `<time datetime="<%= created %>"><%= new Date(created).getUTCFullYear() %></time>`,
   images: `<div><img src="/logo.png" alt="logo"><img src="<%= avatar %>" alt=""></div>`,
+  "continue in a loop": `<ul><% for (const n of nav) { if (n.adminOnly && !isAdmin) continue; %><li><%= n.label %></li><% } %></ul>`,
+  "return in a forEach": `<ul><% nav.forEach(n => { const l = n.label; if (n.hidden) return; %><li><%= l %></li><% }) %></ul>`,
+  "an attribute from an if, right after the tag name": `<dl><dt>Due</dt><dd<% if (late) { %> class="late"<% } %>><%= due %></dd></dl>`,
+  "an attribute from a ternary, right after the tag name": `<select><% opts.forEach(o => { %><option<%= o === cur ? ' selected' : '' %>><%= o %></option><% }) %></select>`,
+  "Object.entries()": `<% Object.entries(byRole).forEach(([role, people]) => { %><h2><%= role %> (<%= people.length %>)</h2><p><%= people.map(p => p.name).join(', ') %></p><% }) %>`,
+  "for…in with a lookup": `<dl><% for (const k in stats) { %><dt><%= k %></dt><dd><%= stats[k] %></dd><% } %></dl>`,
   "entries()": `<ol><% for (const [i, t] of todos.entries()) { %><li><%= i + 1 %>. <%= t.text %></li><% } %></ol>`,
   // whitespace next to an if/loop that renders inline content is visible
   "inline loop after text": `<p>Tags:
@@ -197,6 +203,21 @@ const PATTERNS: Record<string, string> = {
   <% }) %>
 </ul>`,
 };
+
+describe("a partial that includes itself", () => {
+  const files = {
+    "team.ejs": `<ul><% tree.forEach(node => { %><%- include('node', { node }) %><% }) %></ul>`,
+    "node.ejs": `<li><%= node.name %><% if (node.reports.length > 0) { %><ul><% node.reports.forEach(child => { %><%- include('node', { node: child }) %><% }) %></ul><% } %></li>`,
+  };
+  it("calls itself, without importing itself, and is verified", async () => {
+    const r = await convertTemplate({ entry: "team.ejs", load: loader(files) });
+    if (!r.ok) throw new Error(r.error.message);
+    const node = r.value.files.find((f) => f.module === "Node");
+    expect(node?.component.code).not.toContain("import Node");
+    expect(node?.component.code).toContain("<Node {...props} node={child}");
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+});
 
 describe("whitespace around an included partial", () => {
   it("an inline partial (<span>) keeps the space before what follows it", async () => {

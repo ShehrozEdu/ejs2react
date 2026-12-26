@@ -124,14 +124,63 @@ class BlockWalker {
     private readonly locate: Locator,
   ) {}
 
+  /**
+   * What ends a round of the template loop we're in: `continue` (for…of,
+   * for…in, for) or `return` (a forEach callback). Undefined outside loops.
+   */
+  private jump: Jump | undefined;
+  /** Nothing in the round comes after the statements we're reading. */
+  private last = true;
+
   statements(list: readonly Statement[]): Result<Flow[], Issue> {
     const out: Flow[] = [];
-    for (const s of list) {
+    for (const [i, s] of list.entries()) {
+      const early = this.leavesEarly(s, list.slice(i + 1));
+      if (early) {
+        if (!early.ok) return early;
+        out.push(early.value);
+        return ok(out); // the statements after it went into the if
+      }
+      const outer = this.last;
+      this.last &&= i === list.length - 1;
       const r = this.statement(s);
+      this.last = outer;
       if (!r.ok) return r;
       out.push(...r.value);
     }
     return ok(out);
+  }
+
+  /**
+   * `if (x) continue; rest` → `if (x) {} else { rest }`: a loop becomes a
+   * `.map` callback, where `continue` isn't allowed and `return` would have
+   * to give JSX. Undefined when `s` isn't such an if.
+   */
+  private leavesEarly(
+    s: Statement,
+    rest: readonly Statement[],
+  ): Result<Flow, Issue> | undefined {
+    if (!this.jump || s.type !== "IfStatement") return undefined;
+    const then = beforeJump(s.consequent, this.jump);
+    const alt = s.alternate ? beforeJump(s.alternate, this.jump) : undefined;
+    if (!then && !alt) return undefined;
+    // the jump also skips what comes after the block we're in: can't say that
+    if (!this.last) return this.cannotLeave(s, this.jump);
+    const branch = (
+      before: readonly Statement[] | undefined,
+      whole: Statement | null | undefined,
+    ) => this.statements(before ?? [...inside(whole), ...rest]);
+    const a = branch(then, s.consequent);
+    if (!a.ok) return a;
+    const b = branch(alt, s.alternate);
+    if (!b.ok) return b;
+    return ok({
+      kind: "if",
+      test: this.slice(s.test),
+      then: a.value,
+      else: b.value,
+      loc: this.loc(s),
+    });
   }
 
   private statement(s: Statement): Result<Flow[], Issue> {
@@ -143,6 +192,8 @@ class BlockWalker {
 
     // Plain JS with no HTML inside: keep it as one code node.
     if (!this.hasMarker(s)) {
+      const jumps = this.jump ? jumpOut(s, this.jump) : undefined;
+      if (jumps) return this.cannotLeave(s, jumps);
       return ok([{ kind: "code", code: this.slice(s), loc: this.loc(s) }]);
     }
 
@@ -251,6 +302,14 @@ class BlockWalker {
     });
   }
 
+  private cannotLeave(s: Statement, jump: string): Result<never, Issue> {
+    return err({
+      code: "UNSUPPORTED_BLOCK",
+      message: `This \`${jump}\` leaves a loop that contains HTML, which can't be converted here. Supported: \`if (…) ${this.jump ?? jump};\` directly in the loop's body. Or filter the list before the loop.`,
+      loc: this.loc(s),
+    });
+  }
+
   private loop(
     s: Statement,
     list: string,
@@ -258,7 +317,13 @@ class BlockWalker {
     index: string | undefined,
     body: Statement,
   ): Result<Flow[], Issue> {
-    const inner = this.statements([body]);
+    const outer = this.jump;
+    const outerLast = this.last;
+    this.jump = s.type === "ExpressionStatement" ? "return" : "continue";
+    this.last = true;
+    const inner = this.statements(inside(body));
+    this.jump = outer;
+    this.last = outerLast;
     if (!inner.ok) return inner;
     const node: Flow = {
       kind: "loop",
@@ -407,6 +472,51 @@ class BlockWalker {
   private loc(n: AnyNode): Loc {
     return this.locate(this.toSource(n.start), this.toSource(n.end));
   }
+}
+
+type Jump = "continue" | "return";
+
+/** A block's statements; a lone statement as a list of one. */
+function inside(s: Statement | null | undefined): Statement[] {
+  if (!s) return [];
+  return s.type === "BlockStatement" ? s.body : [s];
+}
+
+/** `{ a; b; continue; }` → [a, b]; undefined when it doesn't end that way. */
+function beforeJump(s: Statement, jump: Jump): Statement[] | undefined {
+  const list = inside(s);
+  const last = list.at(-1);
+  const leaves =
+    jump === "continue"
+      ? last?.type === "ContinueStatement" && !last.label
+      : last?.type === "ReturnStatement" && !last.argument;
+  return leaves ? list.slice(0, -1) : undefined;
+}
+
+/**
+ * A `break`, `continue` or `return` in plain code that leaves the template
+ * loop around it (not one that belongs to a loop or function of its own).
+ */
+function jumpOut(node: unknown, jump: Jump): string | undefined {
+  const visit = (n: unknown, ownLoop: boolean): string | undefined => {
+    if (Array.isArray(n)) {
+      for (const x of n) {
+        const found = visit(x, ownLoop);
+        if (found) return found;
+      }
+      return undefined;
+    }
+    if (typeof n !== "object" || n === null) return undefined;
+    if ("type" in n && typeof n.type === "string") {
+      if (/Function/.test(n.type)) return undefined;
+      if (n.type === "ReturnStatement" && jump === "return") return "return";
+      if (n.type === "BreakStatement" && !ownLoop) return "break";
+      if (n.type === "ContinueStatement" && !ownLoop) return "continue";
+      if (/^(For|While|DoWhile|Switch)/.test(n.type)) ownLoop = true;
+    }
+    return visit(Object.values(n), ownLoop);
+  };
+  return visit(node, false);
 }
 
 /** `__chunk(3)` → 3 */
