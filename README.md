@@ -6,7 +6,7 @@
 
 **Try it in your browser:** [ejs2react.vercel.app](https://ejs2react.vercel.app). Paste an EJS template, get a React component and the proof.
 
-**Status:** Level 1 works: one template (plus its partials) → typed React components, type-checked and verified. Level 2 (`convert`, a whole app → React + Express API) works on the Express example apps, checked page by page in a real browser. Not published to npm yet. Progress: [docs/PROGRESS.md](docs/PROGRESS.md).
+**Status:** early (0.1). One template (`file`) and whole Express apps (`convert`) work on the apps we test with, checked page by page in Chrome. Read the [limits](#honest-limits) first, and review the result like any other change. Progress: [docs/PROGRESS.md](https://github.com/ShehrozEdu/ejs2react/blob/main/docs/PROGRESS.md).
 
 ## The idea
 
@@ -19,10 +19,11 @@ _AI rewrites it, the tool proves it._ ejs2react converts with rules. What it can
 ## Usage
 
 ```bash
-# from a clone of this repo, until it's on npm:
-npm install && npm run build
-cd fixtures/express/route-separation
-node ../../../packages/cli/dist/cli.js file views/users/index.ejs
+# one template, in your Express app's folder (Node 22.12 or newer)
+npx ejs2react file views/users/index.ejs
+
+# the whole app: a new folder next to it, your app isn't changed
+npx ejs2react convert --out ../my-app-react --check
 ```
 
 Real output (the page uses `header`/`footer` layout partials from the Express examples):
@@ -54,7 +55,7 @@ Exit code: `0` verified, `1` a conversion error or a difference, `2` bad usage.
 ### When ejs2react can't do it: your AI rewrites it, the tool proves it
 
 ```bash
-node packages/cli/dist/cli.js file views/orders.ejs --handoff
+npx ejs2react file views/orders.ejs --handoff
 ```
 
 ```text
@@ -78,8 +79,8 @@ Verification (your data):
 Or let ejs2react ask a model itself, with ollama or any OpenAI-compatible API (OpenAI, Groq, OpenRouter…):
 
 ```bash
-node packages/cli/dist/cli.js file views/orders.ejs --ai ollama --model qwen2.5-coder
-EJS2REACT_AI_KEY=… node packages/cli/dist/cli.js file views/orders.ejs --ai openai --base-url https://api.groq.com/openai/v1 --model llama-3.3-70b-versatile
+npx ejs2react file views/orders.ejs --ai ollama --model qwen2.5-coder
+EJS2REACT_AI_KEY=… npx ejs2react file views/orders.ejs --ai openai --base-url https://api.groq.com/openai/v1 --model llama-3.3-70b-versatile
 ```
 
 Each answer is rendered, compared and type-checked, and the differences go back to the model, at most 3 tries. Set `EJS2REACT_AI_LOG=<file>` to keep the conversation. When the model writes the test data, ejs2react adds its own edge cases (empty lists, missing values, `& < > ' "`). Tried with ollama: `qwen2.5-coder:14b` fixed all three test templates, `qwen2.5-coder:7b` two of three; the one it couldn't fix was handed to a person (ADR-046). Only a proven answer is written; otherwise you get `ejs2react-fixes.md`. The key is read only from `EJS2REACT_AI_KEY`. What's sent: the template, its partials, ejs2react's own code and the test data (your `--data`, if you gave it) (ADR-035).
@@ -89,7 +90,7 @@ Each answer is rendered, compared and type-checked, and the differences go back 
 ### A whole app
 
 ```bash
-node packages/cli/dist/cli.js convert path/to/express-app --out converted   # or --out app.zip
+npx ejs2react convert path/to/express-app --out converted   # or --out app.zip
 cd converted && npm install && npm run dev
 ```
 
@@ -116,8 +117,8 @@ Or `convert --ai ollama|openai --model <name>`: a model fixes each of those page
 ### Settings
 
 ```bash
-node packages/cli/dist/cli.js init path/to/express-app        # asks 4 questions, saves ejs2react.config.ts
-node packages/cli/dist/cli.js convert path/to/express-app --language javascript   # flags win over the file
+npx ejs2react init path/to/express-app        # asks 4 questions, saves ejs2react.config.ts
+npx ejs2react convert path/to/express-app --language javascript   # flags win over the file
 ```
 
 `ejs2react.config.ts` sets `output`, `react`, `language`, `out`, `verify` and the AI fixer: `ai` (`"off"`, `"handoff"`, `"ollama"` or `"openai"`), `aiModel`, `aiBaseUrl` (validated, so typos are errors; the API key is never in it, only in `EJS2REACT_AI_KEY`). `language: "javascript"` writes `.jsx`: the verified TSX with the types removed. `react: 18` verifies with React 18 itself and gives the app React 18 + react-router 7 (ADR-030). `output: "nextjs"` writes a Next.js 16 front end instead of Vite: every page is rendered on the server, and the Express app keeps the API, form posts, sessions and redirects (ADR-045). React-only output is planned; `init` shows it, but it can't be picked yet.
@@ -126,7 +127,7 @@ node packages/cli/dist/cli.js convert path/to/express-app --language javascript 
 
 Live at **[ejs2react.vercel.app](https://ejs2react.vercel.app)** (deployed from `main` on every push). To run it locally, `npm run dev -w @ejs2react/playground` opens a page where you paste EJS and see the TSX, the proof and both HTML outputs side by side. Everything (parser, generator, EJS, TypeScript, React) runs in the browser.
 
-![The playground: an EJS form on the left, verified on the right](docs/playground.png)
+![The playground: an EJS form on the left, verified on the right](https://raw.githubusercontent.com/ShehrozEdu/ejs2react/main/docs/playground.png)
 
 A link like `…/#form` opens one of the examples directly.
 
@@ -141,7 +142,7 @@ A link like `…/#form` opens one of the examples directly.
 - Test data that hits each branch: full, empty, single, with `& < > ' "` in strings
 - **Handlebars** (`.hbs`, `.handlebars`) too: `{{#if}}`/`{{else if}}`/`{{#unless}}`, `{{#each}}` (with `@index`, `../`, block params, `{{else}}`), `{{#with}}`, `{{{raw}}}`, `~`, partials as components, helpers as props, proven against the real Handlebars engine. Other block helpers and `@key` are reported, not guessed. Layouts (`{{{body}}}`) are spliced into each page: `convert` finds hbs's `layout.hbs` and express-handlebars' `layouts/main`, and `file` takes `--layout <file>` (ADR-044).
 
-The fixtures include 15 pages from the official Express examples (MIT). All of them convert, type-check and verify (see [fixtures/SOURCES.md](fixtures/SOURCES.md)).
+The fixtures include 15 pages from the official Express examples (MIT). All of them convert, type-check and verify (see [fixtures/SOURCES.md](https://github.com/ShehrozEdu/ejs2react/blob/main/fixtures/SOURCES.md)).
 
 ## Honest limits
 
@@ -163,9 +164,9 @@ Converting an app shouldn't make it less safe. The converted server sends the br
 
 ## Docs
 
-- [Plan and roadmap](docs/PLAN.md)
-- [Design decisions](docs/DECISIONS.md)
+- [Plan and roadmap](https://github.com/ShehrozEdu/ejs2react/blob/main/docs/PLAN.md)
+- [Design decisions](https://github.com/ShehrozEdu/ejs2react/blob/main/docs/DECISIONS.md)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/ShehrozEdu/ejs2react/blob/main/LICENSE)
