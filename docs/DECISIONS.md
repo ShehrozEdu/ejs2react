@@ -489,3 +489,13 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** work out the conditions statically (wrong as soon as a helper decides); a separate process for AI code (a real sandbox, but core must run in a browser too); render React on the server (sends less, but is a different product).
 - **Cost:** a watched render of 20 rows took 0.09 ms instead of 0.03, 1000 rows 4.8 ms instead of 0.9.
 - **Limit:** other engines (Handlebars) can't be watched: typed fields, with a warning. The isolation is hardening, not a sandbox.
+
+## ADR-053: The Next.js front end is tested by attacking a built app
+
+- **Context:** ADR-052's rules were copied to the Next.js version without attack tests. We wrote 14 (`next-security.test.ts`: builds the runtime, starts it, 5 seconds). 8 failed.
+- **Found:** the app's security headers were dropped (helmet's CSP, `X-Frame-Options`), so a converted page could be framed; an uploaded HTML file opened in an `<iframe>` became a page of the app; a page over 64 KB was asked for a second time without `Authorization`, and with its URL encoded twice; a `javascript:` redirect was passed on.
+- **Decision:** `proxy.ts` passes on every header the app sets, except those about the connection or our JSON. Files a page loads go straight to the Express server. The page component only renders what the proxy (or our server) says is a page, and is a 404 otherwise. What both share is in `src/ejs2react/ask.ts`.
+- **CSP:** Next.js needs inline scripts. A strict `script-src` gets one nonce per request; a policy with `'unsafe-inline'` stays as it is, because a nonce would switch that off.
+- **Alternatives:** test `proxy()` with fake requests (faster, but it wouldn't see what Next.js does before and after it); a list of headers to keep (a new one would be lost silently).
+- **Cost:** `next` is a dev dependency of the repo.
+- **Limit:** a page over 64 KB still runs its route twice, so its one-time message can be missing.
