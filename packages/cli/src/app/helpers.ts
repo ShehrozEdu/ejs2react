@@ -412,6 +412,9 @@ function exportName(n: AnyNode): string | undefined {
 
 /** A constant that mentions one of these is never copied to the browser. */
 const SECRET_NAME = /secret|passw|token|private|credential|api_?key|salt/i;
+/** Text that is a key, whatever it's called: Stripe, AWS, GitHub, OpenAI, PEM. */
+const SECRET_VALUE =
+  /\b[sr]k_(live|test)_\w{10,}|\bsk-[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_\w{30,}|-----BEGIN [A-Z ]*PRIVATE KEY/;
 
 /**
  * What a function uses that the browser doesn't have, following the constants
@@ -443,6 +446,8 @@ function dependencies(
   const server = new Set<string>();
   const used = new Set<AnyNode>();
   const visit = (n: AnyNode): void => {
+    // everything in the React app can be read by anyone who opens it
+    if (SECRET_VALUE.test(text(n))) server.add("a secret key");
     for (const name of freeNames(n)) {
       if (BROWSER_GLOBALS.has(name)) continue;
       const d = declared.get(name);

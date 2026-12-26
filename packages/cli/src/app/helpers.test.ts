@@ -183,6 +183,25 @@ describe("freeNames", () => {
   });
 });
 
+describe("secrets", () => {
+  const STRIPE = ["sk", "live", ""].join("_");
+  const AWS = ["AK", "IA"].join("");
+  it("a helper with a key in it stays on the server", () => {
+    const found = helpers(
+      // split, so this file has nothing that looks like a key
+      `const K = "${STRIPE}abcdefghijklmnop";
+app.locals.a = (x) => x + K;
+app.locals.b = (x) => x + "${AWS}ABCDEFGHIJKLMNOP";
+app.locals.c = (x) => x + "task_live";`,
+    );
+    expect(found.map((h) => [h.name, h.serverNames.length])).toEqual([
+      ["a", 1],
+      ["b", 1],
+      ["c", 0],
+    ]);
+  });
+});
+
 describe("renderHelpersModule", () => {
   it("copies only the helpers that can move", () => {
     const code = renderHelpersModule([
