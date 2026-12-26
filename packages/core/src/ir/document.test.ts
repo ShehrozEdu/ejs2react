@@ -4,10 +4,10 @@ import { convertTemplate, type ConvertInput } from "../convert";
 import { parseTemplate } from "../parsers/parse";
 import { unwrapDocument } from "./document";
 
-function unwrap(source: string, loaded: string[] = []) {
+function unwrap(source: string, runsScripts = false) {
   const r = parseTemplate(source);
   if (!r.ok) throw new Error(r.error.message);
-  return unwrapDocument(r.value, { scriptLoaded: (s) => loaded.includes(s) });
+  return unwrapDocument(r.value, { runsScripts });
 }
 
 describe("unwrapDocument", () => {
@@ -23,13 +23,13 @@ describe("unwrapDocument", () => {
     expect(warnings.map((w) => w.message).join()).toContain("<body onload>");
   });
 
-  it("says so when a <script src> won't run, unless the app loads it", () => {
-    const source =
-      '<div></div><script src="/js/app.js"></script><script src="/jquery.js"></script>';
-    const { warnings } = unwrap(source, ["/jquery.js"]);
+  it("says so when a <script src> won't run, unless the app runs it", () => {
+    const source = '<div></div><script src="/js/app.js"></script>';
+    const { warnings } = unwrap(source);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.code).toBe("LEGACY_SCRIPT");
     expect(warnings[0]?.message).toContain('<script src="/js/app.js">');
+    expect(unwrap(source, true).warnings).toEqual([]);
   });
 });
 

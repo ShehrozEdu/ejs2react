@@ -1,0 +1,207 @@
+// A converted page's own <script>s, in a real browser (ADR-054): they run
+// once, in the browser's order, and never on the next page.
+import { createServer, type Server } from "node:http";
+import { dirname, join } from "node:path";
+import { build } from "esbuild";
+import type { Browser, Page } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { launchBrowser } from "./browser-check";
+
+const RUNTIME = join(
+  import.meta.dirname,
+  "../../runtime/web/src/ejs2react/runtime.tsx",
+);
+
+// Every script says its name; the order is the test
+const FILES: Record<string, string> = {
+  "/sync.js": `log("sync"); const first = 1;`,
+  "/late.js": `log("defer " + !!document.getElementById("end"));`,
+  "/slow.js": `log("slow");`,
+  "/ready.js": `
+document.addEventListener("DOMContentLoaded", function () { log("ready"); });
+window.addEventListener("load", { handleEvent: function () { log("load"); } });
+window.onload = function () { log("onload"); };
+document.addEventListener("click", function () { log("click"); });
+var b = document.getElementById("button");
+b.addEventListener("click", function () { b.textContent = "clicked"; });`,
+  "/broken.js": `document.addEventListener("DOMContentLoaded", function () { throw new Error("mine"); });`,
+  "/index-lib.js": `log("lib");`,
+};
+
+const APP = `import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { Ejs2ReactApp } from ${JSON.stringify(RUNTIME)};
+const inline = (code) => <script dangerouslySetInnerHTML={{ __html: code }} />;
+const Scripted = ({ n }) => <>
+  <h1>scripted {n}</h1>
+  <script src="/late.js" defer />
+  <script src="/index-lib.js" />
+  <script src="/slow.js" />
+  <script src="/sync.js" />
+  {inline("log('inline ' + first)")}
+  <p id="year">© {inline("document.write('<b>20' + '26</b>')")}</p>
+  <script src="/broken.js" />
+  <script src="/ready.js" />
+  <script type="application/json" dangerouslySetInnerHTML={{ __html: '{"a":1}' }} />
+  <div id="raw" dangerouslySetInnerHTML={{ __html: "<script>log('RAW')</script>" }} />
+  <button id="button">button</button>
+  <a href="/plain">plain</a><a href="/scripted?2" id="again">again</a><a href="#end">hash</a>
+  <form method="post" action="/save"><button id="save">save</button></form>
+  <i id="end" />
+</>;
+const Plain = ({ n }) => <><h1>plain {n}</h1><a href="/scripted">scripted</a><a href="/plain?2" id="p2">p2</a></>;
+const VIEWS = { scripted: { component: Scripted, props: {} }, plain: { component: Plain, props: {} } };
+createRoot(document.getElementById("root")).render(<StrictMode><Ejs2ReactApp views={VIEWS} helpers={{}} /></StrictMode>);`;
+
+let server: Server;
+let base: string;
+let browser: Browser | undefined;
+let skipped = "";
+const posts: string[] = [];
+
+beforeAll(async () => {
+  const bundle = await build({
+    stdin: { contents: APP, loader: "tsx", resolveDir: dirname(RUNTIME) },
+    bundle: true,
+    write: false,
+    format: "esm",
+    jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"development"' },
+  });
+  const script = bundle.outputFiles[0]?.text ?? "";
+  // the pages, like the converted server: /api, or the app with its data in it
+  const page = (url: string) => ({
+    view: /scripted|save/.test(url) ? "scripted" : "plain",
+    data: { n: url },
+  });
+  server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    const file = url === "/app.js" ? script : FILES[url];
+    if (file !== undefined) {
+      res.setHeader("Content-Type", "text/javascript");
+      setTimeout(() => res.end(file), url === "/slow.js" ? 150 : 0);
+    } else if (url.startsWith("/api/")) {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("X-Ejs2react", "1");
+      res.end(JSON.stringify(page(url.slice(4))));
+    } else {
+      if (req.method === "POST") posts.push(url);
+      res.setHeader("Content-Type", "text/html");
+      res.end(`<!doctype html><html><head><script>
+window.log = function (x) { (window.logged = window.logged || []).push(x); };
+window.doc = Math.random();</script><script src="/index-lib.js"></script>
+<script id="ejs2react-page" type="application/json">${JSON.stringify({ url, ...page(url) })}</script></head>
+<body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`);
+    }
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, resolve);
+  });
+  const address = server.address();
+  base = `http://localhost:${typeof address === "object" && address ? address.port : 0}`;
+  const launched = await launchBrowser();
+  if (launched.ok) browser = launched.value.browser;
+  else skipped = launched.error;
+}, 60_000);
+afterAll(async () => {
+  server.close();
+  await browser?.close();
+});
+
+const ORDER = [
+  "lib", // index.html's, not run again
+  "slow",
+  "sync",
+  "inline 1",
+  "defer true",
+  "ready",
+  "load",
+  "onload",
+];
+const logged = (p: Page) => p.evaluate("window.logged");
+const doc = (p: Page) => p.evaluate("window.doc");
+const settled = (p: Page) =>
+  p.waitForFunction("(window.logged || []).includes('onload')");
+
+describe("a page's own scripts", () => {
+  let page: Page;
+  const open = async (path: string, skip: (why: string) => void) => {
+    if (!browser) {
+      skip(`no browser: ${skipped}`);
+      return;
+    }
+    page = await browser.newPage();
+    await page.goto(base + path);
+    await page.waitForSelector("h1");
+  };
+
+  it("a page load: once, in the browser's order; ready and load still fire", async (ctx) => {
+    await open("/scripted", ctx.skip);
+    await settled(page);
+    expect(await logged(page)).toEqual(ORDER);
+    expect(await page.innerText("#year")).toBe("© 2026");
+    await page.click("#button");
+    expect(await page.innerText("#button")).toBe("clicked");
+    await page.close();
+  });
+
+  it("a link to it from a page without scripts: the same, without a page load", async (ctx) => {
+    await open("/plain", ctx.skip);
+    const before = await doc(page);
+    await page.click("#p2");
+    await page.waitForSelector("text=plain /plain?2");
+    await page.click("text=scripted");
+    await settled(page);
+    expect(await doc(page)).toBe(before);
+    expect(await logged(page)).toEqual(ORDER);
+    await page.close();
+  });
+
+  it("a link away is a real page load: no listener is left behind", async (ctx) => {
+    await open("/scripted", ctx.skip);
+    await settled(page);
+    const before = await doc(page);
+    await page.click("#again");
+    await page.waitForSelector("text=scripted /scripted?2");
+    await settled(page);
+    expect(await doc(page)).not.toBe(before);
+    await page.click("text=plain");
+    await page.waitForSelector("text=plain /plain");
+    await page.click("h1");
+    expect(await logged(page)).toEqual(["lib"]);
+    await page.close();
+  });
+
+  it("back to a page of the same document loads it for real; a #part doesn't", async (ctx) => {
+    await open("/plain", ctx.skip);
+    await page.click("text=scripted");
+    await settled(page);
+    const before = await doc(page);
+    await page.click("#button");
+    await page.click("text=hash");
+    await page.waitForTimeout(200);
+    expect(await doc(page)).toBe(before);
+    expect(await page.innerText("#button")).toBe("clicked"); // not drawn again
+    await page.evaluate("history.pushState({ mine: 1 }, '', '/mine')");
+    await page.goBack();
+    await page.waitForTimeout(200);
+    expect(await doc(page)).toBe(before);
+    await page.goBack();
+    await page.goBack();
+    await page.waitForSelector("text=plain /plain");
+    expect(await doc(page)).not.toBe(before);
+    expect(await logged(page)).toEqual(["lib"]);
+    await page.close();
+  });
+
+  it("a form is posted for real, and its answer's scripts run", async (ctx) => {
+    await open("/scripted", ctx.skip);
+    await settled(page);
+    await page.click("#save");
+    await page.waitForSelector("text=scripted /save");
+    await settled(page);
+    expect(posts).toEqual(["/save"]);
+    expect(await logged(page)).toEqual(ORDER);
+    await page.close();
+  });
+});

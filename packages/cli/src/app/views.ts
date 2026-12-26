@@ -19,7 +19,6 @@ import {
   type Shape,
   type VerifyReport,
 } from "@ejs2react/core";
-import { detectLibraries, globalScripts } from "./libraries";
 import { resolveView, type AppScan } from "./scan";
 import { realHelpers, sendPage } from "./sent";
 
@@ -167,7 +166,6 @@ export async function convertViews(
       .map((h) => [h.name, { source: h.source, uses: h.uses ?? [] }]),
   );
   const real = realHelpers(scan.helpers);
-  const loaded = new Set(globalScripts(detectLibraries(templates, [])));
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
     // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
@@ -184,7 +182,7 @@ export async function convertViews(
       helpers,
       realHelpers: real,
       send: sendPage,
-      scriptLoaded: (src) => loaded.has(src),
+      runsScripts: true,
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),
       ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),

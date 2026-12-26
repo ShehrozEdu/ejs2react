@@ -4,9 +4,10 @@
 // the server as props, and inline handlers need refs. Next.js still renders
 // them on the server for the first paint.
 
-import type { ComponentType } from "react";
+import { useEffect, type ComponentType } from "react";
 import { HELPERS } from "../helpers";
 import { VIEWS } from "../views";
+import { runPageScripts, TYPE } from "./scripts-run";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
@@ -52,6 +53,12 @@ export function View({
   view: string;
   data: Record<string, unknown>;
 }) {
+  // React is ready: run the page's own <script>s (page-script.tsx)
+  useEffect(() => {
+    runPageScripts([
+      ...document.querySelectorAll<HTMLScriptElement>(`script[${TYPE}]`),
+    ]);
+  }, []);
   const entry = (VIEWS as Record<string, ViewEntry | undefined>)[view];
   if (!entry)
     return (

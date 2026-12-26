@@ -21,6 +21,7 @@ import {
 import { shapeOfData, verifyComponent, type Shape } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
 import { addView, untypedFields } from "../app/register";
+import { withoutPageScripts, withPageScripts } from "../app/page-script";
 import { sendPage } from "../app/sent";
 import { loadConfig, type ResolvedConfig } from "../config";
 import { typecheckFiles } from "../typecheck";
@@ -154,6 +155,13 @@ export async function runVerify(
   );
   if (!report.verified || typeErrors > 0) return 1;
   if (!options.app) return 0;
+  if (pagesDir === "apps/web/src/views") {
+    // Next.js: its own <script>s wait for React (ADR-054)
+    const code = readFileSync(componentPath, "utf8");
+    const path = `views/${moduleKey(root, componentPath)}.tsx`;
+    if (withoutPageScripts(code) === code)
+      writeFileSync(componentPath, withPageScripts(code, path));
+  }
   return addToApp(
     io.cwd,
     {
@@ -234,7 +242,9 @@ function readModules(root: string): Record<string, string> {
         MODULE.test(entry.name) &&
         !/\.d\.ts$|\.(test|spec)\.[jt]sx?$/.test(entry.name)
       ) {
-        out[moduleKey(root, path)] = readFileSync(path, "utf8");
+        out[moduleKey(root, path)] = withoutPageScripts(
+          readFileSync(path, "utf8"),
+        );
       }
     }
   };

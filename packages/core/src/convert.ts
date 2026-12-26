@@ -79,8 +79,8 @@ export type ConvertInput = {
   react?: ReactRuntime;
   /** Raw HTML output: trust (default), sanitize or todo (ADR-042). */
   rawHtml?: RawHtml;
-  /** "fragment": is this <script src> loaded by the app (index.html)? */
-  scriptLoaded?: (src: string) => boolean;
+  /** "fragment": the app runs the page's own <script>s, so don't warn. */
+  runsScripts?: boolean;
   /**
    * The app's helper functions, by name: a page needs the fields its helpers
    * read (`isOverdue(task)` reads `task.due`).
@@ -273,7 +273,7 @@ export async function convertTemplate(
     let shell: ShellAttribute[] = [];
     if (input.shell === "fragment") {
       const unwrapped = unwrapDocument(nodes, {
-        ...(input.scriptLoaded ? { scriptLoaded: input.scriptLoaded } : {}),
+        ...(input.runsScripts ? { runsScripts: true } : {}),
       });
       nodes = unwrapped.nodes;
       shell = unwrapped.attributes;

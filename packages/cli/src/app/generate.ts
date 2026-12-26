@@ -21,6 +21,7 @@ import {
   viewName,
 } from "./register";
 import { globalScripts, type DetectedLibrary } from "./libraries";
+import { withPageScripts } from "./page-script";
 import {
   rootScripts,
   workspaceFiles,
@@ -231,6 +232,9 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   const webPort = scan.port + 1;
   const icon = hasIcon(input.files);
   for (const [key, source] of input.runtime) {
+    // both kinds of app run a page's own scripts with the same code
+    if (next && key === "web/src/ejs2react/scripts.ts")
+      out.set("apps/web/src/ejs2react/scripts-run.ts", source);
     if (!key.startsWith(kit)) continue;
     let text = source
       .replaceAll("__SERVER_PORT__", String(scan.port))
@@ -341,7 +345,11 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     }
     for (const f of output.files) {
       const path = `apps/web/src/${pagesFolder}/${f.module}.tsx`;
-      if (!out.has(path)) out.set(path, f.code);
+      if (!out.has(path))
+        out.set(
+          path,
+          next ? withPageScripts(f.code, `views/${f.module}.tsx`) : f.code,
+        );
     }
     pageFiles.set(
       page.template,

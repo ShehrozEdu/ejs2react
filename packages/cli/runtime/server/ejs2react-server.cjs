@@ -42,9 +42,11 @@ module.exports = function ejs2react(app) {
       next();
       return;
     }
-    if (HAS_BUILD && (req.method === "GET" || req.method === "HEAD")) {
-      if (serveFile(req, res)) return;
-      if ((req.headers.accept || "").includes("text/html")) pageMode(req, res);
+    if (HAS_BUILD) {
+      const read = req.method === "GET" || req.method === "HEAD";
+      if (read && serveFile(req, res)) return;
+      // Also a form a page posts for real (its own scripts have run)
+      if (isPageLoad(req)) pageMode(req, res);
     }
     next();
   });
@@ -93,6 +95,14 @@ function indexHtml() {
 function safeJson(value) {
   // Read with JSON.parse, never run as JS: only "<" needs escaping.
   return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+/** The browser opens a page. A script's fetch() of some HTML gets the EJS. */
+function isPageLoad(req) {
+  const mode = req.headers["sec-fetch-mode"] || "navigate";
+  return (
+    mode === "navigate" && (req.headers.accept || "").includes("text/html")
+  );
 }
 
 function isApi(url) {

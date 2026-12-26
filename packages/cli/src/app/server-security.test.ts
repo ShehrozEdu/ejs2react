@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { openPage } from "./open-page";
 
 const RUNTIME = join(import.meta.dirname, "../../runtime/server");
 const require = createRequire(import.meta.url);
@@ -148,7 +149,7 @@ afterAll(() => {
 
 const both = async (path: string): Promise<string[]> => [
   await (await fetch(`${base}/api${path}`)).text(),
-  await (await fetch(base + path, { headers: { Accept: "text/html" } })).text(),
+  await (await openPage(base + path)).text(),
 ];
 
 describe("the server sends what the old page read for this request, no more", () => {
