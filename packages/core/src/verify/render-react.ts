@@ -58,6 +58,69 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
   esModuleInterop: true,
 };
 
+/**
+ * Names the component can't see while it's proven. A browser doesn't have
+ * them either, and the AI fixer's answers run here: a model (or a page's text
+ * that fools it) must not get at the files or the keys on this machine.
+ */
+const HIDDEN = [
+  "process",
+  "global",
+  "globalThis",
+  "Buffer",
+  "fetch",
+  "WebSocket",
+  "XMLHttpRequest",
+  "Function",
+  "setImmediate",
+];
+
+/**
+ * Run `body` while no text can become code: `f.constructor("return process")`
+ * would get around HIDDEN. Rendering is synchronous, so nothing else runs.
+ */
+function withoutEval<T>(body: () => T): T {
+  const prototypes = [
+    Object.getPrototypeOf(function () {}),
+    Object.getPrototypeOf(async function () {}),
+    Object.getPrototypeOf(function* () {}),
+    Object.getPrototypeOf(async function* () {}),
+  ] as object[];
+  const before = prototypes.map((p) =>
+    Object.getOwnPropertyDescriptor(p, "constructor"),
+  );
+  for (const p of prototypes)
+    Object.defineProperty(p, "constructor", {
+      value: undefined,
+      configurable: true,
+    });
+  try {
+    return body();
+  } finally {
+    prototypes.forEach((p, i) => {
+      const d = before[i];
+      if (d) Object.defineProperty(p, "constructor", d);
+    });
+  }
+}
+
+/** `eval` and `import()` can't be hidden by name: refuse them. */
+function refuseEval(source: ts.SourceFile): void {
+  const visit = (n: ts.Node): void => {
+    if (
+      (ts.isIdentifier(n) && n.text === "eval") ||
+      (n.kind === ts.SyntaxKind.ImportKeyword &&
+        ts.isCallExpression(n.parent)) ||
+      (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword)
+    )
+      throw new Error(
+        `the component uses ${n.getText(source)}, which isn't allowed while it's proven`,
+      );
+    ts.forEachChild(n, visit);
+  };
+  visit(source);
+}
+
 export function renderReact(
   entry: string,
   modules: ComponentModules,
@@ -75,6 +138,15 @@ export function renderReact(
     const source = sources.get(path);
     if (source === undefined)
       throw new Error(`Generated module not found: ${path}`);
+    refuseEval(
+      ts.createSourceFile(
+        `${path}.tsx`,
+        source,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TSX,
+      ),
+    );
     const js = ts.transpileModule(source, {
       compilerOptions: COMPILER_OPTIONS,
       fileName: `${path}.tsx`,
@@ -98,12 +170,21 @@ export function renderReact(
       throw new Error(`Generated code imports an unknown module: ${spec}`);
     };
     // eslint-disable-next-line @typescript-eslint/no-implied-eval -- runs code we just generated and transpiled ourselves, the whole point of the verifier
-    const run = new Function("require", "module", "exports", js) as (
+    const run = new Function(
+      "require",
+      "module",
+      "exports",
+      ...HIDDEN,
+      // strict: a plain call's `this` isn't the global object
+      `"use strict";\n${js}`,
+    ) as (
       require: (spec: string) => unknown,
       module: ModuleRecord,
       exports: Record<string, unknown>,
     ) => void;
-    run(require, record, record.exports);
+    withoutEval(() => {
+      run(require, record, record.exports);
+    });
     return record;
   };
 
@@ -121,8 +202,10 @@ export function renderReact(
       if (text.includes("useLayoutEffect does nothing on the server")) return;
       warnings.push(text);
     };
-    const html = runtime.renderToStaticMarkup(
-      runtime.createElement(component, props) as never,
+    const html = withoutEval(() =>
+      runtime.renderToStaticMarkup(
+        runtime.createElement(component, props) as never,
+      ),
     );
     return ok({ html, warnings });
   } catch (e: unknown) {

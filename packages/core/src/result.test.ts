@@ -70,6 +70,7 @@ describe("Issue", () => {
       | "UNSUPPORTED_BLOCK"
       | "UNSUPPORTED_EJS_POSITION"
       | "INCLUDE_NOT_FOUND"
+      | "UNDETECTED_FIELD"
       | "RAW_HTML"
       | "INLINE_EVENT_HANDLER"
       | "RESERVED_ATTRIBUTE"

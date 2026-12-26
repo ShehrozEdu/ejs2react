@@ -13,7 +13,7 @@ import { err, ok, type Result } from "./result";
 import type { Dataset } from "./testdata/make";
 import type { ComponentModules, ReactRuntime } from "./verify/render-react";
 import type { TemplateFiles } from "./verify/render-ejs";
-import { verify, type VerifyReport } from "./verify/verify";
+import { verify, type SendPage, type VerifyReport } from "./verify/verify";
 
 export type VerifyComponentInput = {
   /** The page template, e.g. "views/list.ejs". */
@@ -33,6 +33,8 @@ export type VerifyComponentInput = {
    * in <body> (the app owns <html>/<head>/<body> and their attributes).
    */
   shell?: "document" | "fragment";
+  /** Prove it with what the app's server would send (ADR-052). */
+  send?: SendPage | undefined;
 };
 
 export type ComponentCheck = {
@@ -65,6 +67,7 @@ export async function verifyComponent(
     react: input.component,
     datasets,
     normalize: { ignoreShellAttributes: input.shell === "fragment" },
+    send: input.send,
     ...(input.react ? { runtime: input.react } : {}),
   });
   return ok({
