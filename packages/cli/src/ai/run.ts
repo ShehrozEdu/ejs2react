@@ -12,6 +12,7 @@ import {
 import { REACT_18 } from "@ejs2react/react18";
 import { renderHandoff, type Fix } from "../handoff";
 import { formatIssue, type Io } from "../commands/file";
+import { sendPage } from "../app/sent";
 import { typecheckCode } from "../typecheck";
 
 /** PLAN.md: at most 3 tries before it becomes a task for a person. */
@@ -58,7 +59,7 @@ export async function runAiFix(
     language: task.language,
     maxTries: MAX_TRIES,
     ...(task.react === 18 ? { react: REACT_18 } : {}),
-    ...(task.app ? { shell: "fragment" as const } : {}),
+    ...(task.app ? { shell: "fragment" as const, send: sendPage } : {}),
     ...(dir !== undefined
       ? {
           typecheck: (code: string) =>
