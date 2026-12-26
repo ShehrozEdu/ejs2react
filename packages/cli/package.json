@@ -1,6 +1,6 @@
 {
   "name": "ejs2react",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Migrate Express + EJS apps to React, and prove the converted pages render the same.",
   "license": "MIT",
   "author": "Shehroz Batt",
@@ -9,6 +9,10 @@
     "type": "git",
     "url": "git+https://github.com/ShehrozEdu/ejs2react.git",
     "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/ShehrozEdu/ejs2react#readme",
+  "bugs": {
+    "url": "https://github.com/ShehrozEdu/ejs2react/issues"
   },
   "keywords": [
     "ejs",
@@ -22,7 +26,7 @@
     "node": ">=22.12"
   },
   "bin": {
-    "ejs2react": "./dist/cli.js"
+    "ejs2react": "dist/cli.js"
   },
   "exports": {
     ".": {
@@ -32,13 +36,15 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist",
-    "!dist/*.tsbuildinfo",
+    "dist/*.js",
+    "dist/index.d.ts",
+    "dist/config.d.ts",
+    "dist/version.d.ts",
     "runtime"
   ],
   "scripts": {
     "build": "tsup",
-    "prepack": "node -e \"for (const f of ['README.md', 'LICENSE']) require('fs').copyFileSync('../../' + f, f)\""
+    "prepack": "npm run build --prefix ../.. && node -e \"for (const f of ['README.md', 'LICENSE']) require('fs').copyFileSync('../../' + f, f)\""
   },
   "devDependencies": {
     "@ejs2react/core": "0.0.0",
