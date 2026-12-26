@@ -499,3 +499,15 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** test `proxy()` with fake requests (faster, but it wouldn't see what Next.js does before and after it); a list of headers to keep (a new one would be lost silently).
 - **Cost:** `next` is a dev dependency of the repo.
 - **Limit:** a page over 64 KB still runs its route twice, so its one-time message can be missing.
+
+## ADR-054: A page's own scripts run once, and the next page is a real page load
+
+- **Context:** React puts a `<script>` on the page without running it. Menus, counters and charts stopped working, with only a warning in the report. The open question was when to run a script again after an in-app link.
+- **Decision:** never. These scripts expect a page that just loaded: top-level `const`s, listeners on `document`, timers. They run once React has the page on screen (`src/ejs2react/scripts.ts`): plain ones in order, then `defer` and modules. After that, links, forms and back/forward load pages for real. Pages without scripts keep in-app links.
+  - `DOMContentLoaded` and `load` have already fired, so listeners for them are kept and called after the last script. `document.write` puts its text where the script is, instead of replacing the page.
+  - Scripts that index.html loaded (jQuery, ADR-041) don't run again. A script inside raw HTML doesn't run: that text can come from a visitor.
+- **Server:** a form the browser posts itself is answered with the React app too. A script's own `fetch()` of a page (`Sec-Fetch-Mode` isn't `navigate`) gets the EJS page's HTML, like before. In development, Vite passes form posts on to Express, which answers with the EJS page.
+- **Next.js:** the browser ran the scripts before React started. React then found a changed page (error 418) and drew it again, without the changes. Pages now say `<PageScript>`, which is switched off in the HTML and run by the same code when React is ready. It's added after the proof and removed before a page is proven again.
+- **Alternatives:** run the scripts again after every in-app link (`const` twice is an error, and `document` listeners pile up); rewrite them into `useEffect` (right in the long run, but it can't be proven automatically).
+- **Cost:** an app with a script in its layout has no in-app links. Moving that script into React brings them back.
+- **Limit:** an inline `type="module"` script isn't waited for.
