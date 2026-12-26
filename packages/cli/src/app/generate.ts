@@ -373,6 +373,8 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     for (const [path, bytes] of input.files) {
       if (dir !== "" && !path.startsWith(`${dir}/`)) continue;
       const rel = dir === "" ? path : path.slice(dir.length + 1);
+      // express.static never sends these (.htpasswd); public/ would
+      if (rel.split("/").some((part) => part.startsWith("."))) continue;
       out.set(`apps/web/public/${base}${rel}`, bytes);
     }
   }
