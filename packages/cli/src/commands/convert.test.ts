@@ -166,6 +166,19 @@ describe("ejs2react convert", () => {
     expect(lines[1]).toContain("No ejs2react.json");
   });
 
+  it("a dotfile in a static folder isn't put where the web app serves it", async () => {
+    const dir = copyOf("route-separation");
+    writeFileSync(join(dir, "public", ".htpasswd"), "admin:hash");
+    const out = join(mkdtempSync(join(tmpdir(), "ejs2react-out-")), "app");
+    await runConvert(
+      dir,
+      { out, verify: false, force: false },
+      { cwd: dir, print: () => undefined },
+    );
+    expect(existsSync(join(out, "apps/web/public/style.css"))).toBe(true);
+    expect(existsSync(join(out, "apps/web/public/.htpasswd"))).toBe(false);
+  });
+
   it("auth: writes a .zip; never copies .env or private keys", async () => {
     const dir = copyOf("auth");
     writeFileSync(join(dir, ".env"), "SECRET=1");
@@ -317,9 +330,9 @@ app.listen(3000);
     expect(
       JSON.parse(readFileSync(join(out, "ejs2react.json"), "utf8")),
     ).toMatchObject({ web: { kind: "next", port: 3001 } });
-    expect(readFileSync(join(out, "apps/web/src/proxy.ts"), "utf8")).toContain(
-      '"http://localhost:3000"',
-    );
+    expect(
+      readFileSync(join(out, "apps/web/src/ejs2react/ask.ts"), "utf8"),
+    ).toContain('"http://localhost:3000"');
   });
 
   it('output: "nextjs" with React 18 is refused (Next.js 16 runs on React 19)', async () => {

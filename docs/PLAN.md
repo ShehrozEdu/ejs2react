@@ -343,3 +343,5 @@ TeamHub (`fixtures/apps/teamhub`) went from 2 of 17 pages in React to 12, all pr
 - [x] Private keys and API keys stay out of the new project; security headers on the playground; `npm audit` clean
 - [ ] Watch pages of other engines (Handlebars) too
 - [ ] An outside review, before anyone uses it for something sensitive
+- [x] Attack tests on a built Next.js app; 8 holes closed (ADR-053)
+- [ ] Next.js: a page over 64 KB runs its route once

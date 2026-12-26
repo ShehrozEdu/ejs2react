@@ -24,5 +24,7 @@ export default defineConfig({
     // Tests live next to the code they test: foo.ts + foo.test.ts
     include: ["packages/*/src/**/*.test.ts"],
     environment: "node",
+    // some tests build and start whole apps, next to the others
+    testTimeout: 20_000,
   },
 });

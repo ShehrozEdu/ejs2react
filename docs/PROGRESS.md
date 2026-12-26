@@ -102,6 +102,16 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-26: Phase 8: attacking the Next.js version
+
+- **Done:** 14 attack tests against a built and started Next.js app; 8 failed at first, all pass now (ADR-053). Dotfiles in static folders stay out of `public/`.
+- **Results in Chrome (Next.js):** 80 of 80 URLs the same (TeamHub 30, marketplace 20, bookstore 15, course portal 15). The 13 logged-in TeamHub steps, through the Next.js server: the same, no password in any answer. The Vite runtime didn't change.
+- **Lesson:** "the same rules" copied to a second place isn't the same as tested there.
+- **TS concepts:** `ChildProcess | undefined` and `next?.kill()` for a value set in `beforeAll`.
+- **Tests:** 512, `npm run check` green.
+- **Open questions:** a page over 64 KB runs its route twice in Next.js.
+- **Next task:** npm (0.7), then page scripts.
+
 ### 2026-12-26: Phase 7: security review and stronger proof
 
 - **Done:** ADR-052, SECURITY.md. The attack tests were written first and failed on the old code (6 on the server, 3 in a real browser); all pass now. The proof uses exactly what production sends.
