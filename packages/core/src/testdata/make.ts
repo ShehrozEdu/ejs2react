@@ -28,6 +28,11 @@ export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
 
 type Mode = "full" | "empty" | "single";
 
+/** The trees around a value: the type each name stands for, and how deep we are. */
+type Trees = ReadonlyMap<string, { type: Inferred; depth: number }>;
+/** A tree in the test data: the root, its children and theirs. */
+const TREE_DEPTH = 3;
+
 /** A string that breaks naive escaping: `&`, `<`, `>`, `'` and `"`. */
 export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
 
@@ -39,7 +44,11 @@ export function makeDatasets(shape: Shape): Dataset[] {
   }));
 }
 
-function makeShape(shape: Shape, mode: Mode): Record<string, unknown> {
+function makeShape(
+  shape: Shape,
+  mode: Mode,
+  trees: Trees = new Map(),
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(shape)) {
     // compared with null (`x !== null`): "empty" takes the null branch
@@ -55,13 +64,24 @@ function makeShape(shape: Shape, mode: Mode): Record<string, unknown> {
       out[key] = undefined;
       continue;
     }
-    out[key] = makeValue(field.type, mode, key);
+    out[key] = makeValue(field.type, mode, key, trees);
   }
   return out;
 }
 
-function makeValue(t: Inferred, mode: Mode, key: string): unknown {
+function makeValue(
+  t: Inferred,
+  mode: Mode,
+  key: string,
+  trees: Trees = new Map(),
+): unknown {
   switch (t.kind) {
+    case "self": {
+      const tree = trees.get(t.id);
+      return tree && tree.depth < TREE_DEPTH
+        ? makeValue(tree.type, mode, key, trees)
+        : undefined;
+    }
     case "string":
     case "printable":
     case "unknown":
@@ -91,9 +111,12 @@ function makeValue(t: Inferred, mode: Mode, key: string): unknown {
           )
           .join(" ");
     case "array": {
+      // a tree ends somewhere: its leaves have no children
+      const tree = t.of.kind === "self" ? trees.get(t.of.id) : undefined;
+      if (tree && tree.depth >= TREE_DEPTH) return [];
       const count = mode === "empty" ? 0 : mode === "full" ? 2 : 1;
       const items = Array.from({ length: count }, (_, i) =>
-        makeValue(t.of, mode, `${key}${i + 1}`),
+        makeValue(t.of, mode, `${key}${i + 1}`, trees),
       );
       // string | object items: the full list has both, so both branches run
       if (mode === "full" && t.of.kind === "object" && t.of.orString)
@@ -103,7 +126,16 @@ function makeValue(t: Inferred, mode: Mode, key: string): unknown {
     case "object":
       // string | object: "single" takes the string branch
       if (t.orString && mode === "single") return key;
-      return makeShape(t.fields, mode === "empty" ? "single" : mode);
+      return makeShape(
+        t.fields,
+        mode === "empty" ? "single" : mode,
+        t.id === undefined
+          ? trees
+          : new Map(trees).set(t.id, {
+              type: t,
+              depth: (trees.get(t.id)?.depth ?? 0) + 1,
+            }),
+      );
     default:
       return assertNever(t);
   }

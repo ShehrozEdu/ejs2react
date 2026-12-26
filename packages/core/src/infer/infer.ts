@@ -46,6 +46,8 @@ class Facts {
   element: Facts | undefined;
   /** The values read with a computed key: `counts[c.slug]`. */
   index: Facts | undefined;
+  /** Its type refers to itself, by this name (a tree). */
+  id: string | undefined;
   tested = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
@@ -204,6 +206,8 @@ type Usage = "none" | "printed" | "attribute" | "tested" | "looped";
 export type InferOptions = {
   /** Props of an included partial, so `include("card", { post })` types `post`. */
   includeShape?: (includePath: string) => Shape | undefined;
+  /** This template's own name when `includePath` is itself (a tree partial). */
+  selfInclude?: (includePath: string) => string | undefined;
 };
 
 /** A local variable either aliases a data path (loop item) or is opaque. */
@@ -267,6 +271,12 @@ export class PropsInference {
    */
   private readonly same: [Facts, Facts][] = [];
 
+  /**
+   * A partial that includes itself with `{ node: child }`: child is another
+   * `node`, so both get one set of facts (and the type refers to itself).
+   */
+  private readonly selves: { child: Facts; prop: string; id: string }[] = [];
+
   constructor(private readonly options: InferOptions = {}) {}
 
   /** Add one template's nodes. Call several times to combine partials. */
@@ -276,6 +286,15 @@ export class PropsInference {
 
   /** The props of the component, as data. */
   shape(): Shape {
+    for (const { child, prop, id } of this.selves) {
+      const root = this.roots.get(prop);
+      if (!root) continue;
+      root.id ??= id;
+      if (root === child) continue;
+      absorb(root, child);
+      for (const f of this.roots.values()) redirect(f, child, root);
+    }
+    this.selves.length = 0;
     this.shareHints();
     return resolveFields(this.roots);
   }
@@ -353,6 +372,7 @@ export class PropsInference {
       this.use(ast, scope);
       return;
     }
+    const self = this.options.selfInclude?.(path);
     const child = this.options.includeShape?.(path);
     const named = new Set(
       ast.properties.flatMap((p) =>
@@ -378,6 +398,8 @@ export class PropsInference {
         !prop.computed && prop.key.type === "Identifier"
           ? prop.key.name
           : undefined;
+      if (facts && key !== undefined && self !== undefined)
+        this.selves.push({ child: facts, prop: key, id: treeName(self, key) });
       const field = key !== undefined ? child?.[key] : undefined;
       if (facts && field) applyInferred(facts, field.type, field.optional);
     }
@@ -971,8 +993,61 @@ function applyUsage(f: Facts, usage: Usage): void {
   }
 }
 
+/** ("Comment", "comment") → "CommentItem"; ("Row", "node") → "RowNode". */
+function treeName(component: string, prop: string): string {
+  const name = prop.charAt(0).toUpperCase() + prop.slice(1);
+  return name === component ? `${name}Item` : `${component}${name}`;
+}
+
+/** Everything known about `from`, added to `into`. */
+function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
+  if (into === from || seen.has(from)) return;
+  seen.add(from);
+  for (const h of from.hints) into.hints.add(h);
+  into.tested ||= from.tested;
+  into.unguarded ||= from.unguarded;
+  into.id ??= from.id;
+  for (const [name, f] of from.fields) {
+    const own = into.fields.get(name);
+    if (own) absorb(own, f, seen);
+    else into.fields.set(name, f);
+  }
+  if (from.element) {
+    if (into.element) absorb(into.element, from.element, seen);
+    else into.element = from.element;
+  }
+  if (from.index) {
+    if (into.index) absorb(into.index, from.index, seen);
+    else into.index = from.index;
+  }
+}
+
+/** Everywhere `f` leads to `from`, lead to `to` instead. */
+function redirect(
+  f: Facts,
+  from: Facts,
+  to: Facts,
+  seen = new Set<Facts>(),
+): void {
+  if (seen.has(f)) return;
+  seen.add(f);
+  for (const [name, x] of f.fields) if (x === from) f.fields.set(name, to);
+  if (f.element === from) f.element = to;
+  if (f.index === from) f.index = to;
+  for (const x of [...f.fields.values(), f.element, f.index])
+    if (x) redirect(x, from, to, seen);
+}
+
+/** The trees around a type while it's applied: id → that object's facts. */
+type Trees = ReadonlyMap<string, Facts>;
+
 /** Record a known type (from a partial's props) as facts on a data path. */
-function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
+function applyInferred(
+  f: Facts,
+  t: Inferred,
+  optional: boolean,
+  trees: Trees = new Map(),
+): void {
   if (optional) f.tested = true;
   if ("whole" in t && t.whole) f.hints.add("whole");
   switch (t.kind) {
@@ -986,21 +1061,43 @@ function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
     case "date":
       f.hints.add(t.kind);
       return;
-    case "array":
-      applyInferred(f.items(), t.of, false);
+    case "self":
+      return; // linked by the array or object that holds it (`link`)
+    case "array": {
+      const tree = link(f.items(), t.of, trees);
+      if (tree) f.element = tree;
+      else applyInferred(f.items(), t.of, false, trees);
       return;
+    }
     case "object":
       f.hints.add("object");
+      if (t.id !== undefined) {
+        f.id ??= t.id;
+        trees = new Map(trees).set(t.id, f);
+      }
       if (t.orString) f.hints.add("orString");
-      if (t.index) applyInferred(f.anyKey(), t.index, false);
+      if (t.index) {
+        const tree = link(f.anyKey(), t.index, trees);
+        if (tree) f.index = tree;
+        else applyInferred(f.anyKey(), t.index, false, trees);
+      }
       for (const [key, field] of Object.entries(t.fields)) {
-        applyInferred(f.field(key), field.type, field.optional);
+        const tree = link(f.field(key), field.type, trees);
+        if (tree) f.fields.set(key, tree);
+        else applyInferred(f.field(key), field.type, field.optional, trees);
         if (field.nullable) f.field(key).hints.add("null");
       }
       return;
     default:
       assertNever(t);
   }
+}
+
+/** For a "self" type: the tree it refers to, with what `f` already knew. */
+function link(f: Facts, t: Inferred, trees: Trees): Facts | undefined {
+  const tree = t.kind === "self" ? trees.get(t.id) : undefined;
+  if (tree) absorb(tree, f);
+  return tree;
 }
 
 /** Hints that pass between values of the same kind (`a === b`, `a ?? b`). */
@@ -1074,9 +1171,37 @@ function compareWith(
   else if (typeof other.value === "boolean") f.hints.add("boolean");
 }
 
+/** The trees being resolved right now: meeting one again is a "self". */
+const resolving = new Set<Facts>();
+
 function resolve(f: Facts): Inferred {
+  if (resolving.has(f))
+    return f.id === undefined
+      ? { kind: "unknown" }
+      : { kind: "self", id: f.id };
+  resolving.add(f);
   const type = resolveKind(f);
+  resolving.delete(f);
+  if (type.kind === "object" && f.id !== undefined && refersTo(type, f.id))
+    type.id = f.id;
   return f.hints.has("whole") ? asWhole(type) : type;
+}
+
+/** Is there a "self" with this id anywhere inside? */
+function refersTo(t: Inferred, id: string): boolean {
+  switch (t.kind) {
+    case "self":
+      return t.id === id;
+    case "array":
+      return refersTo(t.of, id);
+    case "object":
+      return (
+        Object.values(t.fields).some((f) => refersTo(f.type, id)) ||
+        (t.index !== undefined && refersTo(t.index, id))
+      );
+    default:
+      return false;
+  }
 }
 
 function resolveKind(f: Facts): Inferred {

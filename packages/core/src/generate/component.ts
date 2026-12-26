@@ -6,7 +6,7 @@ import * as prettier from "prettier/standalone";
 import ts from "typescript";
 import type { Node } from "../ir/types";
 import { inferProps } from "../infer/infer";
-import { printShape, type Shape } from "../infer/types";
+import { printShape, type NamedTypes, type Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
 import { INLINE_HANDLERS_SOURCE, STYLE_TO_OBJECT_SOURCE } from "./attributes";
@@ -30,6 +30,8 @@ export type ComponentParts = {
   name: string;
   propsTypeName: string;
   propsType: string;
+  /** Types the props refer to by name (trees): `type CommentItem = …`. */
+  types: readonly string[];
   propNames: readonly string[];
   imports: readonly string[];
   helpers: readonly string[];
@@ -51,6 +53,7 @@ const react19: Emitter = (p) => {
     "",
     ...p.helpers,
     "",
+    ...p.types,
     `export type ${p.propsTypeName} = ${p.propsType};`,
     "",
     `export default function ${p.name}(props: ${p.propsTypeName}) {`,
@@ -126,10 +129,13 @@ export async function generateComponent(
     );
   }
 
+  const named: NamedTypes = new Map();
+  const propsType = printShape(props, "", named);
   const source = EMITTERS[options.reactVersion ?? "19"]({
     name: options.name,
     propsTypeName: `${options.name}Props`,
-    propsType: printShape(props),
+    propsType,
+    types: [...named].map(([name, type]) => `export type ${name} = ${type};\n`),
     // `const title = locals.title || "x"`: the page's own name wins
     propNames: Object.keys(props)
       .filter((name) => !declaredIn(statements).has(name))

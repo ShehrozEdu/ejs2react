@@ -305,6 +305,19 @@ describe("a partial that includes itself", () => {
     const node = r.value.files.find((f) => f.module === "Node");
     expect(node?.component.code).not.toContain("import Node");
     expect(node?.component.code).toContain("<Node {...props} node={child}");
+    expect(node?.component.code).toContain(
+      "export type NodeItem = {\n  name: string | number;\n  reports: NodeItem[];\n};",
+    );
+    // the page's own props know the whole tree, and so does the test data
+    expect(r.value.files[0]?.component.code).toContain("tree: NodeItem[];");
+    expect(r.value.datasets[2]?.data).toEqual({
+      tree: [
+        {
+          name: "name",
+          reports: [{ name: "name", reports: [{ name: "name", reports: [] }] }],
+        },
+      ],
+    });
     expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
   });
 });

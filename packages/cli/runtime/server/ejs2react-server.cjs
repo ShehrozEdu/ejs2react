@@ -199,22 +199,25 @@ function lookupView(app, name) {
  * never sends more than the old page showed: no password hashes on a user
  * object, no app settings. Dates become ISO strings; the browser revives them.
  */
-function pickFields(value, fields) {
+function pickFields(value, fields, trees = {}) {
   const out = {};
   if (value === null || typeof value !== "object") return out;
   for (const key of Object.keys(fields)) {
     const v = value[key];
-    if (v !== undefined) out[key] = pick(v, fields[key].type);
+    if (v !== undefined) out[key] = pick(v, fields[key].type, trees);
   }
   return out;
 }
 
-function pick(value, type) {
+function pick(value, type, trees) {
   if (value === null || value === undefined) return value;
   // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
   if (type.whole) return value;
   switch (type.kind) {
+    case "self": // a tree: the object around it with this id, again
+      return trees[type.id] ? pick(value, trees[type.id], trees) : plain(value);
     case "object":
+      if (type.id) trees = { ...trees, [type.id]: type };
       if (typeof value !== "object") return value; // string | object: a string
       // a lookup table read with a computed key (counts[c.slug]): the page
       // may read any key, so every key goes
@@ -224,13 +227,14 @@ function pick(value, type) {
           out[key] = pick(
             v,
             type.fields[key] ? type.fields[key].type : type.index,
+            trees,
           );
         return out;
       }
-      return pickFields(value, type.fields);
+      return pickFields(value, type.fields, trees);
     case "array":
       return Array.isArray(value)
-        ? value.map((v) => pick(v, type.of))
+        ? value.map((v) => pick(v, type.of, trees))
         : plain(value);
     case "date":
       return plain(value);

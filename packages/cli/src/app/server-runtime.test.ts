@@ -52,6 +52,7 @@ function project(options: { build?: boolean } = {}): {
   writeFileSync(join(root, "views", "users.ejs"), "");
   writeFileSync(join(root, "views", "posts", "index.ejs"), "");
   writeFileSync(join(root, "views", "404.ejs"), "");
+  writeFileSync(join(root, "views", "tree.ejs"), "");
   writeFileSync(
     join(root, "views", "untyped.ejs"),
     "<p><%= label %>: <%= Object.keys(groups).length %></p>",
@@ -116,6 +117,26 @@ function project(options: { build?: boolean } = {}): {
           props: props({
             groups: { type: { kind: "unknown" }, optional: false },
             label: { type: { kind: "printable" }, optional: false },
+          }),
+        },
+        // a tree (a partial that includes itself), and data printed whole
+        "views/tree.ejs": {
+          props: props({
+            root: {
+              optional: false,
+              type: {
+                kind: "object",
+                id: "Node",
+                fields: {
+                  name: { type: { kind: "printable" }, optional: false },
+                  kids: {
+                    type: { kind: "array", of: { kind: "self", id: "Node" } },
+                    optional: false,
+                  },
+                },
+              },
+            },
+            chart: { type: { kind: "unknown", whole: true }, optional: false },
           }),
         },
         "views/404.ejs": {
@@ -197,6 +218,13 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
       id: { label: { toJSON: () => "64ab" }, groups: new Date(0) },
     };
     res.render("untyped", cases[req.params.case ?? ""] ?? {});
+  });
+  app.get("/tree", (_req, res) => {
+    const node = (name: string, kids: object[]) => ({ name, kids, hash: "x" });
+    res.render("tree", {
+      root: node("a", [node("b", [node("c", [node("d", [])])])]),
+      chart: { any: { thing: 1 } },
+    });
   });
   app.get("/old", (_req, res) => {
     res.send("old page");
@@ -350,6 +378,27 @@ describe("ejs2react server runtime", () => {
       expect(html).not.toMatch(/hunter2|password/);
       expect(html).toMatch(/^<p>/); // the EJS page
     }
+  });
+
+  it("picks the same fields at every level of a tree; sends printed data whole", async () => {
+    const { root, middleware } = project();
+    const base = await start(exampleApp(root, middleware));
+    expect(await (await fetch(`${base}/api/tree`)).json()).toMatchObject({
+      data: {
+        root: {
+          name: "a",
+          kids: [
+            {
+              name: "b",
+              kids: [{ name: "c", kids: [{ name: "d", kids: [] }] }],
+            },
+          ],
+        },
+        chart: { any: { thing: 1 } },
+      },
+    });
+    const text = await (await fetch(`${base}/api/tree`)).text();
+    expect(text).not.toContain("hash");
   });
 
   it("a value of unknown type with no object in it is sent", async () => {

@@ -26,6 +26,8 @@ export type Inferred =
   | {
       kind: "object";
       fields: Shape;
+      /** Set when something inside it is the same type again (a tree). */
+      id?: string;
       whole?: boolean;
       orString?: boolean;
       /**
@@ -33,7 +35,12 @@ export type Inferred =
        * Printed as `Record<string, T>` (with the known fields, if any).
        */
       index?: Inferred;
-    };
+    }
+  /**
+   * The object around it with this `id`: a comment's replies are comments.
+   * Comes from a partial that includes itself. Printed as a named type.
+   */
+  | { kind: "self"; id: string };
 
 /** `nullable`: compared with null (`x !== null`), so `T | null`. */
 export type Field = { type: Inferred; optional: boolean; nullable?: boolean };
@@ -65,12 +72,16 @@ export function asWhole(t: Inferred): Inferred {
 function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
+  if (a.kind === "self") return a;
+  if (b.kind === "self") return b;
   if (a.kind === "object" && b.kind === "object") {
     const out: Inferred = {
       kind: "object",
       fields: mergeShapes(a.fields, b.fields),
     };
     if (a.orString || b.orString) out.orString = true;
+    const id = a.id ?? b.id;
+    if (id !== undefined) out.id = id;
     const index =
       a.index && b.index
         ? mergeInferred(a.index, b.index)
@@ -152,8 +163,27 @@ export function combineShapes(a: Shape, b: Shape): Shape {
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
-/** Inferred → TypeScript type source, e.g. `{ name: string }[]`. */
-export function printType(t: Inferred, indent = ""): string {
+/** Named types a printed type refers to: name → source (for trees). */
+export type NamedTypes = Map<string, string>;
+
+/**
+ * Inferred → TypeScript type source, e.g. `{ name: string }[]`. A tree needs
+ * a name to refer to itself: it goes into `named`.
+ */
+export function printType(
+  t: Inferred,
+  indent = "",
+  named: NamedTypes = new Map(),
+): string {
+  if (t.kind === "object" && t.id !== undefined) {
+    if (!named.has(t.id)) {
+      named.set(t.id, ""); // reserved while its own fields are printed
+      const { id, orString, ...rest } = t;
+      named.set(id, printType(rest, "", named));
+      if (orString) return `string | ${id}`;
+    }
+    return t.orString ? `string | ${t.id}` : t.id;
+  }
   switch (t.kind) {
     case "unknown":
       return "unknown";
@@ -169,16 +199,18 @@ export function printType(t: Inferred, indent = ""): string {
       // Helpers from app.locals: we only know they're called. `any` keeps the
       // generated code compiling until someone writes the real signature.
       return "(...args: any[]) => any";
+    case "self":
+      return t.id;
     case "array": {
-      const inner = printType(t.of, indent);
+      const inner = printType(t.of, indent, named);
       return /^[\w.]+$/.test(inner) || inner.startsWith("{")
         ? `${inner}[]`
         : `(${inner})[]`;
     }
     case "object": {
-      let shape = printShape(t.fields, indent);
+      let shape = printShape(t.fields, indent, named);
       if (t.index) {
-        const record = `Record<string, ${printType(t.index, indent)}>`;
+        const record = `Record<string, ${printType(t.index, indent, named)}>`;
         shape =
           Object.keys(t.fields).length === 0 ? record : `${shape} & ${record}`;
       }
@@ -191,7 +223,11 @@ export function printType(t: Inferred, indent = ""): string {
   }
 }
 
-export function printShape(shape: Shape, indent = ""): string {
+export function printShape(
+  shape: Shape,
+  indent = "",
+  named: NamedTypes = new Map(),
+): string {
   const keys = Object.keys(shape).sort();
   // No known fields: still accept extra keys, because includes spread the
   // parent's props into the partial (`<Nav {...props} />`).
@@ -200,7 +236,7 @@ export function printShape(shape: Shape, indent = ""): string {
   const lines = keys.map((key) => {
     const f = shape[key] ?? { type: UNKNOWN, optional: false };
     const name = IDENTIFIER.test(key) ? key : JSON.stringify(key);
-    const type = printType(f.type, inner);
+    const type = printType(f.type, inner, named);
     // `(() => any) | null`: a function type needs parentheses before `| null`
     const nullable = f.nullable
       ? `${type.includes("=>") ? `(${type})` : type} | null`

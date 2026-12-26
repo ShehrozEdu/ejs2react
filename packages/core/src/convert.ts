@@ -178,6 +178,10 @@ export async function convertTemplate(
     if (!file || visiting.has(path)) return {}; // recursive partials: already counted
     visiting.add(path);
     let shape = inferProps(file.nodes, {
+      selfInclude: (includePath) =>
+        file.includes.get(includePath) === path
+          ? componentName(path)
+          : undefined,
       includeShape: (includePath) => {
         const target = file.includes.get(includePath);
         return target ? propsOf(target, visiting) : undefined;
