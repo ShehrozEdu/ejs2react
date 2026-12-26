@@ -12,11 +12,28 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const API = process.env.EJS2REACT_API ?? "http://localhost:__SERVER_PORT__";
 
+/** Set here only: a visitor who sends it could choose what the page shows. */
+const ANSWER = "x-ejs2react-answer";
+
+/** What the app's own code may look at: who's asking, from where. */
+const PASSED = [
+  "accept-language",
+  "authorization",
+  "referer",
+  "user-agent",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+];
+
 /** Above this, the page asks the server itself (headers have a size limit). */
 const MAX_ANSWER = 64 * 1024;
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const headers = new Headers(request.headers);
+  headers.delete(ANSWER);
   const toServer =
     (request.method !== "GET" && request.method !== "HEAD") ||
     pathname === "/api" ||
@@ -29,10 +46,16 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/_next/") ||
     (/\.[a-z0-9]+$/i.test(pathname) && dest !== "document")
   )
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers } });
 
+  const passed: Record<string, string> = {};
+  for (const name of PASSED) {
+    const value = request.headers.get(name);
+    if (value !== null) passed[name] = value;
+  }
   const res = await fetch(`${API}/api${pathname}${search}`, {
     headers: {
+      ...passed,
       accept: "text/html",
       cookie: request.headers.get("cookie") ?? "",
     },
@@ -41,7 +64,8 @@ export async function proxy(request: NextRequest) {
   });
   const bytes = await res.arrayBuffer();
   const body = new TextDecoder().decode(bytes);
-  const json = parseRecord(body);
+  // Only our server code's answers: the app's own JSON could look like one
+  const json = res.headers.has("x-ejs2react") ? parseRecord(body) : undefined;
   const cookies = res.headers.getSetCookie();
   // The cookies the route set count for this request too
   const cookie = [
@@ -74,18 +98,19 @@ export async function proxy(request: NextRequest) {
     typeof json?.error !== "string"
   ) {
     // not a page: res.send(…), a file
-    const headers = new Headers();
+    const sent = new Headers();
     for (const name of [
       "content-type",
       "content-disposition",
       "cache-control",
+      "content-security-policy",
+      "x-content-type-options",
     ]) {
       const value = res.headers.get(name);
-      if (value !== null) headers.set(name, value);
+      if (value !== null) sent.set(name, value);
     }
-    out = new NextResponse(bytes, { status: res.status, headers });
+    out = new NextResponse(bytes, { status: res.status, headers: sent });
   } else {
-    const headers = new Headers(request.headers);
     headers.set("cookie", cookie);
     const answer = encodeURIComponent(
       JSON.stringify({
@@ -94,7 +119,7 @@ export async function proxy(request: NextRequest) {
         body,
       }),
     );
-    if (answer.length <= MAX_ANSWER) headers.set("x-ejs2react-answer", answer);
+    if (answer.length <= MAX_ANSWER) headers.set(ANSWER, answer);
     out = NextResponse.next({ request: { headers } });
   }
   for (const c of cookies) out.headers.append("set-cookie", c);
