@@ -63,6 +63,7 @@ function pageMode(req, res) {
     if (!file || !CONFIG.views[file])
       return render.call(res, view, options, callback); // still EJS
     const body = pageBody(req.app, res, view, own);
+    if (body.untyped) return render.call(res, view, options, callback);
     const html = indexHtml().replace(
       "</head>",
       `<script id="ejs2react-page" type="application/json">${safeJson({
@@ -114,7 +115,11 @@ function apiMode(req, res) {
       res.json(body);
     };
     const file = lookupView(req.app, view);
-    if (file && !CONFIG.views[file]) {
+    const body =
+      file && !CONFIG.views[file]
+        ? undefined
+        : pageBody(req.app, res, view, own);
+    if (!body || body.untyped) {
       // Still EJS: render it as before. The browser loads the page itself
       // (a link) or shows this HTML (a form's answer, so it isn't sent twice).
       render.call(res, view, own, (err, html) => {
@@ -126,7 +131,7 @@ function apiMode(req, res) {
       });
       return;
     }
-    answer(pageBody(req.app, res, view, own));
+    answer(body);
   };
 
   res.redirect = function redirect(a, b) {
@@ -147,7 +152,29 @@ function pageBody(app, res, view, own) {
     };
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
-  return { view: file, data: pickFields(data, entry.props) };
+  try {
+    return { view: file, data: pickFields(data, entry.props) };
+  } catch (e) {
+    if (!(e instanceof UntypedError)) throw e;
+    warnUntyped(file);
+    return { untyped: true };
+  }
+}
+
+/**
+ * A page's data holds an object where ejs2react doesn't know which fields
+ * the page reads. Sending it whole could send a password hash, so the page
+ * is served as EJS instead: right, and nothing extra leaves the server.
+ */
+class UntypedError extends Error {}
+
+const warned = new Set();
+function warnUntyped(file) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS: its data has an object whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
+  );
 }
 
 /** Express's own view lookup, so "users" finds users.ejs or users/index.ejs. */
@@ -184,6 +211,8 @@ function pickFields(value, fields) {
 
 function pick(value, type) {
   if (value === null || value === undefined) return value;
+  // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
+  if (type.whole) return value;
   switch (type.kind) {
     case "object":
       if (typeof value !== "object") return value; // string | object: a string
@@ -200,14 +229,30 @@ function pick(value, type) {
       }
       return pickFields(value, type.fields);
     case "array":
-      return Array.isArray(value) ? value.map((v) => pick(v, type.of)) : value;
+      return Array.isArray(value)
+        ? value.map((v) => pick(v, type.of))
+        : plain(value);
     case "date":
-      return value instanceof Date ? value.toISOString() : value;
+      return plain(value);
     case "function":
       return undefined; // helpers can't travel as JSON (see the report)
     default:
-      return value;
+      return plain(value);
   }
+}
+
+/** A value with no object in it, as JSON sends it (a Date, an ObjectId: text). */
+function plain(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (typeof value.toJSON === "function") {
+    const json = value.toJSON();
+    // toJSON that answers an object (a Mongoose document) has fields too
+    if (json !== null && typeof json === "object") throw new UntypedError();
+    return json;
+  }
+  if (Array.isArray(value)) return value.map(plain);
+  if (Object.keys(value).length === 0) return value;
+  throw new UntypedError();
 }
 
 /** A file from the React build, if there is one at this path (true: sent). */

@@ -16,7 +16,7 @@ import {
 } from "acorn";
 import { assertNever, type Node } from "../ir/types";
 import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
-import type { Field, Inferred, Shape } from "./types";
+import { asWhole, type Field, type Inferred, type Shape } from "./types";
 
 type Hint =
   | "string"
@@ -33,7 +33,11 @@ type Hint =
   /** `x !== null`: x may be null. */
   | "null"
   /** Passed to a helper (`formatPrice(x)`): string | number, if nothing else says. */
-  | "argument";
+  | "argument"
+  /** `x.includes(y)`: a list or a string; a list, if nothing else says. */
+  | "includes"
+  /** Printed whole: `<%- JSON.stringify(x) %>`. */
+  | "whole";
 
 /** Mutable evidence about one data path. */
 class Facts {
@@ -97,6 +101,8 @@ const GLOBALS = new Set([
   "Set",
   "Error",
   "Promise",
+  "URL",
+  "URLSearchParams",
   "include",
   "locals",
   "__item",
@@ -248,9 +254,12 @@ export class PropsInference {
   /**
    * `list.entries()` yields `[index, item]` pairs. A pair's facts map to
    * the list's element, so `for (const [i, item] of list.entries())` types
-   * `item` like an element of `list`.
+   * `item` like an element of `list`. `Object.entries(x)` yields
+   * `[key, value]` the same way.
    */
-  private readonly pairs = new WeakMap<Facts, Facts>();
+  private readonly pairs = new WeakMap<Facts, { key?: Facts; value: Facts }>();
+  /** Names that hold an object's key (`for (const k in x)`): x[k] reads any key. */
+  private readonly keys = new WeakSet<Facts>();
   /**
    * Values that hold the same kind of thing: `a === b`, `a ?? b`, `a || b`.
    * Before resolving, each side gets the other's scalar hints, so
@@ -388,6 +397,11 @@ export class PropsInference {
     }
     const sources = this.values(ast, scope);
     for (const f of sources) applyUsage(f, usage);
+    if (usage === "printed" || usage === "attribute") {
+      const shown = stringified(ast);
+      if (shown && !scope.lookup("JSON").found)
+        for (const f of this.values(shown, scope)) f.hints.add("whole");
+    }
     return sources[0];
   }
 
@@ -460,7 +474,12 @@ export class PropsInference {
         for (const f of left) f.tested = true;
         const right = this.values(n.right, scope);
         // `a ?? b`, `a || b`: either one is the value, so the same kind
-        for (const l of left) for (const r of right) this.same.push([l, r]);
+        for (const l of left) {
+          for (const r of right) this.same.push([l, r]);
+          // `size || 24`: a number
+          if (n.right.type === "Literal" && typeof n.right.value === "number")
+            l.hints.add("number");
+        }
         return [...left, ...right];
       }
       case "ConditionalExpression": {
@@ -549,9 +568,10 @@ export class PropsInference {
         return;
       case "ArrayPattern": {
         // `[i, item]` over `list.entries()`: item is a list element
-        const item = facts ? this.pairs.get(facts) : undefined;
+        const pair = facts ? this.pairs.get(facts) : undefined;
         p.elements.forEach((el, i) => {
-          if (el) this.bind(el, i === 1 && item ? item : null, scope);
+          const known = i === 0 ? pair?.key : i === 1 ? pair?.value : undefined;
+          if (el) this.bind(el, known ?? null, scope);
         });
         return;
       }
@@ -573,6 +593,50 @@ export class PropsInference {
       this.bind(p, known[i] ?? null, inner);
     });
     return this.use(f.body, inner);
+  }
+
+  /** The facts of a name that holds an object's key. */
+  private newKey(): Facts {
+    const key = new Facts();
+    this.keys.add(key);
+    return key;
+  }
+
+  /**
+   * `Object.entries(x)`, `Object.values(x)`, `Object.keys(x)`: a list of what
+   * they give, so what the template does with a value types x's values.
+   */
+  private objectTable(
+    object: AnyNode,
+    method: string,
+    call: Extract<AnyNode, { type: "CallExpression" }>,
+    scope: Scope,
+  ): Facts | undefined {
+    const [arg] = call.arguments;
+    if (
+      object.type !== "Identifier" ||
+      object.name !== "Object" ||
+      scope.lookup("Object").found ||
+      !["entries", "values", "keys"].includes(method) ||
+      !arg
+    )
+      return undefined;
+    const table = this.use(arg, scope);
+    const list = new Facts();
+    if (method === "keys") {
+      table?.anyKey();
+      list.element = this.newKey();
+      list.hints.add("array");
+    } else if (method === "values") {
+      list.hints.add("array");
+      if (table) list.element = table.anyKey();
+    } else if (table) {
+      this.pairs.set(list.items(), {
+        key: this.newKey(),
+        value: table.anyKey(),
+      });
+    }
+    return list;
   }
 
   /** The core walk: records facts and returns the facts for `n`'s value. */
@@ -621,6 +685,8 @@ export class PropsInference {
           key.type !== "PrivateIdentifier" ? this.use(key, scope) : undefined;
         if (key.type === "Literal" && typeof key.value === "number")
           return obj?.items();
+        // stats[key], key from Object.keys(stats) or for…in: any key
+        if (keyFacts && this.keys.has(keyFacts)) return obj?.anyKey();
         if (key.type === "Identifier" && scope.lookup(key.name).found)
           return obj?.items();
         if (!obj || obj.hints.has("array")) return undefined;
@@ -646,6 +712,8 @@ export class PropsInference {
               this.use(list, scope)?.items().hints.add("number");
             return undefined;
           }
+          const table = this.objectTable(callee.object, method, n, scope);
+          if (table) return table;
           const obj =
             callee.object.type === "Super"
               ? undefined
@@ -682,12 +750,24 @@ export class PropsInference {
           if (obj && STRING_METHODS.has(method)) obj.hints.add("string");
           if (obj && NUMBER_METHODS.has(method)) obj.hints.add("number");
           if (obj && DATE_METHODS.has(method)) obj.hints.add("date");
+          if (method === "repeat" && first)
+            for (const f of this.values(first, scope)) f.hints.add("number");
+          if (obj && method === "includes" && first) {
+            obj.hints.add("includes");
+            obj.element ??= new Facts();
+            const arg = this.use(first, scope);
+            if (arg) this.same.push([obj.element, arg]);
+            compareWith(obj.element, first);
+            return undefined;
+          }
           if (obj && method === "entries" && n.arguments.length === 0) {
             const pairs = new Facts();
-            this.pairs.set(pairs.items(), obj.items());
+            this.pairs.set(pairs.items(), { value: obj.items() });
             return pairs;
           }
           if (obj && ARRAY_METHODS.has(method)) obj.items();
+          // joined into text: what's in the list can be printed
+          if (obj && method === "join") obj.items().hints.add("argument");
           if (
             CALLBACK_METHODS.has(method) &&
             (first?.type === "ArrowFunctionExpression" ||
@@ -808,7 +888,9 @@ export class PropsInference {
         if (target)
           this.bind(
             target,
-            n.type === "ForOfStatement" && list ? list.items() : null,
+            n.type === "ForOfStatement"
+              ? (list?.items() ?? null)
+              : this.newKey(),
             inner,
           );
         this.use(n.body, inner);
@@ -838,6 +920,24 @@ export class PropsInference {
         return undefined;
     }
   }
+}
+
+/** `JSON.stringify(x)` (every field of it) → x. */
+function stringified(n: AnyNode): AnyNode | undefined {
+  if (
+    n.type !== "CallExpression" ||
+    n.callee.type !== "MemberExpression" ||
+    n.callee.computed ||
+    n.callee.object.type !== "Identifier" ||
+    n.callee.object.name !== "JSON" ||
+    n.callee.property.type !== "Identifier" ||
+    n.callee.property.name !== "stringify"
+  )
+    return undefined;
+  const [value, filter] = n.arguments;
+  // JSON.stringify(x, ["id"]) shows less than x; (x, null, 2) shows all of it
+  if (filter && !isNullish(filter)) return undefined;
+  return value;
 }
 
 /** Convenience: infer the props of one template. */
@@ -874,6 +974,7 @@ function applyUsage(f: Facts, usage: Usage): void {
 /** Record a known type (from a partial's props) as facts on a data path. */
 function applyInferred(f: Facts, t: Inferred, optional: boolean): void {
   if (optional) f.tested = true;
+  if ("whole" in t && t.whole) f.hints.add("whole");
   switch (t.kind) {
     case "unknown":
       return;
@@ -974,6 +1075,11 @@ function compareWith(
 }
 
 function resolve(f: Facts): Inferred {
+  const type = resolveKind(f);
+  return f.hints.has("whole") ? asWhole(type) : type;
+}
+
+function resolveKind(f: Facts): Inferred {
   const h = f.hints;
   if (h.has("function")) return { kind: "function" };
   const index = f.index && !h.has("array") && !h.has("lengthy");
@@ -1004,6 +1110,13 @@ function resolve(f: Facts): Inferred {
   if (h.has("number")) return { kind: "number" };
   if (h.has("string")) return { kind: "string" };
   if (h.has("boolean")) return { kind: "boolean" };
+  if (h.has("includes"))
+    return h.has("printable")
+      ? { kind: "string" }
+      : {
+          kind: "array",
+          of: f.element ? resolve(f.element) : { kind: "unknown" },
+        };
   if (h.has("printable") || h.has("argument")) return { kind: "printable" };
   if (f.tested) return { kind: "boolean" };
   return { kind: "unknown" };

@@ -18,6 +18,102 @@ function props(source: string): string {
 const lines = (...l: string[]): string =>
   `{\n${l.map((x) => `  ${x}`).join("\n")}\n}`;
 
+describe("lookup tables read by key (TeamHub's password leak)", () => {
+  it("Object.entries(x): the values have a type, whatever happens in between", () => {
+    expect(
+      props(
+        `<% Object.entries(byRole).sort(([a], [b]) => a.localeCompare(b)).forEach(([role, people]) => { %>
+<h2><%= role %> <%= people.length %></h2><%= people.map(p => p.name).join(', ') %><% }) %>`,
+      ),
+    ).toBe(
+      lines("byRole: Record<string, {", "  name: string | number;", "}[]>;"),
+    );
+  });
+
+  it("Object.values(x), and for…in / Object.keys(x) with x[key]", () => {
+    expect(
+      props("<% Object.values(m).forEach(v => { %><%= v.a %><% }) %>"),
+    ).toBe(lines("m: Record<string, {", "  a: string | number;", "}>;"));
+    const stats = "stats: Record<string, string | number>;";
+    expect(
+      props("<% for (const k in stats) { %><%= k %><%= stats[k] %><% } %>"),
+    ).toBe(lines(stats));
+    expect(
+      props("<% Object.keys(stats).forEach(k => { %><%= stats[k] %><% }) %>"),
+    ).toBe(lines(stats));
+  });
+
+  it("an index is still an index: xs[i] in a counted loop", () => {
+    expect(
+      props(
+        "<% for (let i = 0; i < xs.length; i++) { %><%= xs[i].name %><% } %>",
+      ),
+    ).toBe(lines("xs: {", "  name: string | number;", "}[];"));
+  });
+});
+
+describe("JSON.stringify(x) on the page: the old page showed all of x", () => {
+  const typeOf = (source: string): Inferred | undefined => {
+    const r = parseTemplate(source);
+    if (!r.ok) throw new Error(r.error.message);
+    return inferProps(r.value).x?.type;
+  };
+  it("printed: whole", () => {
+    expect(
+      typeOf("<script>const d = <%- JSON.stringify(x) %>;</script>"),
+    ).toEqual({ kind: "unknown", whole: true });
+    expect(
+      typeOf(`<a data-x='<%= JSON.stringify(x) %>'><%= x.name %></a>`),
+    ).toMatchObject({ kind: "object", whole: true });
+  });
+  it("not printed (a log line), or filtered: not whole", () => {
+    expect(typeOf("<% console.log(JSON.stringify(x)) %>")).toEqual({
+      kind: "unknown",
+    });
+    expect(typeOf("<%= JSON.stringify(x, ['id']) %>")).toEqual({
+      kind: "unknown",
+    });
+    expect(typeOf("<%= JSON.stringify(x).length %>")).toEqual({
+      kind: "unknown",
+    });
+  });
+});
+
+describe("small signs of a type (TeamHub)", () => {
+  it("x || 24 is a number; 'a'.repeat(n) needs a number", () => {
+    expect(props(`<i style="width: <%= size || 24 %>px"></i>`)).toBe(
+      lines("size?: number;"),
+    );
+    expect(props("<%= '!'.repeat(n) %>")).toBe(lines("n: number;"));
+  });
+
+  it("status.includes(key), and nothing else: a list", () => {
+    expect(
+      props(
+        `<% cols.forEach(({ key }) => { %><p class="<%= status.includes(key) ? 'on' : '' %>"><%= key %></p><% }) %>`,
+      ),
+    ).toBe(
+      lines(
+        "cols: {",
+        "  key: string | number;",
+        "}[];",
+        "status: (string | number)[];",
+      ),
+    );
+    expect(props("<%= s %><%= s.includes('x') ? 1 : 2 %>")).toBe(
+      lines("s: string;"),
+    );
+  });
+
+  it("URLSearchParams and URL are globals, not data", () => {
+    expect(
+      props(
+        "<%= new URLSearchParams({ q }).toString() %><%= new URL(u).host %>",
+      ),
+    ).not.toContain("URL");
+  });
+});
+
 describe("inferProps", () => {
   it("printed values are string | number", () => {
     expect(props("<h1><%= title %></h1>")).toBe(
@@ -63,7 +159,7 @@ describe("inferProps", () => {
         "cats: {",
         "  slug: string | number;",
         "}[];",
-        "counts: Record<string, string | number>;",
+        "counts: Record<string, number>;",
       ),
     );
   });
@@ -164,7 +260,7 @@ describe("inferProps", () => {
 
   it("method calls tell strings and arrays apart", () => {
     expect(props("<%= name.toUpperCase() %><%= tags.join(', ') %>")).toBe(
-      lines("name: string;", "tags: unknown[];"),
+      lines("name: string;", "tags: (string | number)[];"),
     );
   });
 

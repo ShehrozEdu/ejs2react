@@ -52,6 +52,10 @@ function project(options: { build?: boolean } = {}): {
   writeFileSync(join(root, "views", "users.ejs"), "");
   writeFileSync(join(root, "views", "posts", "index.ejs"), "");
   writeFileSync(join(root, "views", "404.ejs"), "");
+  writeFileSync(
+    join(root, "views", "untyped.ejs"),
+    "<p><%= label %>: <%= Object.keys(groups).length %></p>",
+  );
   // not in views.json: ejs2react couldn't convert it, so it stays EJS
   writeFileSync(
     join(root, "views", "legacy.ejs"),
@@ -107,6 +111,13 @@ function project(options: { build?: boolean } = {}): {
           }),
         },
         "views/posts/index.ejs": { props: {} },
+        // types ejs2react couldn't work out (TeamHub's password leak)
+        "views/untyped.ejs": {
+          props: props({
+            groups: { type: { kind: "unknown" }, optional: false },
+            label: { type: { kind: "printable" }, optional: false },
+          }),
+        },
         "views/404.ejs": {
           props: props({ url: { type: { kind: "string" }, optional: false } }),
         },
@@ -172,6 +183,20 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
   });
   app.get("/tricky", (_req, res) => {
     res.render("404", { url: "</script><script>alert(1)</script>" });
+  });
+  const people = [{ name: "Ann", password: "hunter2" }];
+  app.get("/untyped/:case", (req, res) => {
+    const cases: Record<string, object> = {
+      object: { label: "Team", groups: { admin: people } },
+      list: { label: "Team", groups: people },
+      // printed, but really an object (a mistake in the template, or a model)
+      printed: { label: people[0], groups: 1 },
+      toJSON: { label: { toJSON: () => people[0] }, groups: 1 },
+      // nothing hidden in these: sent as they are
+      plain: { label: "Team", groups: ["a", 1, null] },
+      id: { label: { toJSON: () => "64ab" }, groups: new Date(0) },
+    };
+    res.render("untyped", cases[req.params.case ?? ""] ?? {});
   });
   app.get("/old", (_req, res) => {
     res.send("old page");
@@ -311,6 +336,32 @@ describe("ejs2react server runtime", () => {
     const posted = await fetch(`${base}/api/legacy`, { method: "POST" });
     expect(await posted.json()).toMatchObject({
       html: "<p>Still EJS, posted & Example</p>",
+    });
+  });
+
+  it("never sends an object whose fields it doesn't know: the page is served as EJS", async () => {
+    const { root, middleware } = project({ build: true });
+    const base = await start(exampleApp(root, middleware));
+    for (const name of ["object", "list", "printed", "toJSON"]) {
+      const api = await (await fetch(`${base}/api/untyped/${name}`)).text();
+      expect(api).not.toMatch(/hunter2|password/);
+      expect(JSON.parse(api)).toMatchObject({ legacy: "views/untyped.ejs" });
+      const html = await (await fetch(`${base}/untyped/${name}`, page)).text();
+      expect(html).not.toMatch(/hunter2|password/);
+      expect(html).toMatch(/^<p>/); // the EJS page
+    }
+  });
+
+  it("a value of unknown type with no object in it is sent", async () => {
+    const { root, middleware } = project();
+    const base = await start(exampleApp(root, middleware));
+    const get = async (name: string): Promise<unknown> =>
+      (await fetch(`${base}/api/untyped/${name}`)).json();
+    expect(await get("plain")).toMatchObject({
+      data: { label: "Team", groups: ["a", 1, null] },
+    });
+    expect(await get("id")).toMatchObject({
+      data: { label: "64ab", groups: "1970-01-01T00:00:00.000Z" },
     });
   });
 

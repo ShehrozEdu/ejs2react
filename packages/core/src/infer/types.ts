@@ -1,8 +1,13 @@
 // Inferred types as plain data. `printType` turns them into TypeScript source.
 
-/** What we know about one value in the template's data. */
+/**
+ * What we know about one value in the template's data.
+ *
+ * `whole`: the page prints all of it (`<%- JSON.stringify(x) %>`), so the
+ * server may send all of it. Without it, the server only sends known fields.
+ */
 export type Inferred =
-  | { kind: "unknown" }
+  | { kind: "unknown"; whole?: boolean }
   | { kind: "string" }
   | { kind: "number" }
   | { kind: "boolean" }
@@ -12,7 +17,7 @@ export type Inferred =
   | { kind: "date" }
   /** Called like a helper: `formatDate(d)`. */
   | { kind: "function" }
-  | { kind: "array"; of: Inferred }
+  | { kind: "array"; of: Inferred; whole?: boolean }
   /**
    * `orString`: the value may also be a plain string, e.g. a list of
    * `'Name'` or `{ name, url }` that the template tells apart with
@@ -21,6 +26,7 @@ export type Inferred =
   | {
       kind: "object";
       fields: Shape;
+      whole?: boolean;
       orString?: boolean;
       /**
        * Read with a computed key (`counts[c.slug]`): the values of any key.
@@ -43,6 +49,20 @@ const UNKNOWN: Inferred = { kind: "unknown" };
  * field missing on one side becomes optional.
  */
 export function mergeInferred(a: Inferred, b: Inferred): Inferred {
+  const merged = mergeKinds(a, b);
+  return isWhole(a) || isWhole(b) ? asWhole(merged) : merged;
+}
+
+const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;
+
+/** Mark a value as printed whole; text and numbers always are. */
+export function asWhole(t: Inferred): Inferred {
+  return t.kind === "unknown" || t.kind === "array" || t.kind === "object"
+    ? { ...t, whole: true }
+    : t;
+}
+
+function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
   if (a.kind === "object" && b.kind === "object") {
