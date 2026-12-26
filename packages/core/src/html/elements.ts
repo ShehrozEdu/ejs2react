@@ -104,3 +104,19 @@ export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "reversed",
   "selected",
 ]);
+
+/** ARIA attributes that hold a number (React types them so). */
+export const NUMERIC_ARIA = new Set([
+  "aria-valuemax",
+  "aria-valuemin",
+  "aria-valuenow",
+  "aria-level",
+  "aria-colcount",
+  "aria-colindex",
+  "aria-colspan",
+  "aria-posinset",
+  "aria-rowcount",
+  "aria-rowindex",
+  "aria-rowspan",
+  "aria-setsize",
+]);

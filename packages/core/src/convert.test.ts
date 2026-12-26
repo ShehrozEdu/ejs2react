@@ -277,6 +277,21 @@ describe("a partial that ends with a line break", () => {
 });
 
 describe("types the page's own code needs", () => {
+  it("a progress bar, breadcrumbs in an array, and a limit that may be null", async () => {
+    const { code } = await converted(
+      {
+        "a.ejs": `<% const crumbs = [['Home', '/'], [project.name, '/p']]; %>
+<nav><% crumbs.forEach(c => { %><a href="<%= c[1] %>"><%= c[0] %></a><% }) %></nav>
+<div role="progressbar" aria-valuenow="<%= pct %>" aria-valuemin="0" aria-valuemax="100"></div>
+<% cols.forEach(col => { %><p class="<%= col.limit !== null && col.n >= col.limit ? 'full' : '' %>"><%= col.limit ? '/' + col.limit : '' %></p><% }) %>`,
+      },
+      "a.ejs",
+    );
+    expect(code("A")).toContain("aria-valuemax={100}");
+    expect(code("A")).toContain("limit: number | null;");
+    expect(code("A")).toContain("name: string | number;");
+  });
+
   it("parameters get a type, and an index read is asserted like the template assumes", async () => {
     const { code } = await converted(
       {

@@ -5,6 +5,7 @@ import { parseExpressionAt, type Expression } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
+import { NUMERIC_ARIA } from "../html/elements";
 import { BOOLEAN_ATTRIBUTES } from "../html/elements";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
@@ -129,7 +130,7 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
     lower === "style" && a.value !== null
       ? styleValue(a.value, ctx)
       : NUMERIC_PROPS.has(name)
-        ? numericValue(value)
+        ? numericValue(name, value)
         : printValue(value);
   // Only there when the condition holds: React leaves out `undefined` props.
   if (a.when !== undefined)
@@ -184,9 +185,10 @@ const NUMERIC_PROPS = new Set([
   "high",
   "low",
   "optimum",
+  ...NUMERIC_ARIA,
 ]);
 
-function numericValue(parts: readonly AttrPart[]): string {
+function numericValue(name: string, parts: readonly AttrPart[]): string {
   const [only] = parts;
   if (
     parts.length === 1 &&
@@ -195,6 +197,8 @@ function numericValue(parts: readonly AttrPart[]): string {
   ) {
     return `{${only.value.trim()}}`;
   }
+  // inferred as a number already, or a helper's result: as it is
+  if (NUMERIC_ARIA.has(name)) return printValue(parts);
   if (parts.length === 1 && only?.kind === "expr")
     return `{Number(${only.code})}`;
   return printValue(parts);
@@ -208,7 +212,9 @@ function printValue(parts: readonly AttrPart[]): string {
     // JSX attribute strings decode entities but can't hold a raw `"`.
     return `"${only.value.replace(/"/g, "&quot;")}"`;
   }
-  if (parts.length === 1 && only?.kind === "expr") return `{${only.code}}`;
+  // `c[1]` may be missing or a number: as text, like EJS prints it
+  if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
+    return `{${only.code}}`;
   return `{${templateLiteral(parts)}}`;
 }
 

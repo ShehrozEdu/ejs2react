@@ -14,6 +14,7 @@ import {
   type Pattern,
   type VariableDeclarator,
 } from "acorn";
+import { NUMERIC_ARIA } from "../html/elements";
 import { assertNever, type Node } from "../ir/types";
 import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
 import { asWhole, type Field, type Inferred, type Shape } from "./types";
@@ -32,6 +33,8 @@ type Hint =
   | "orString"
   /** `x !== null`: x may be null. */
   | "null"
+  /** `x !== null`, not `!=`: no value is null, never undefined. */
+  | "strictNull"
   /** Passed to a helper (`formatPrice(x)`): string | number, if nothing else says. */
   | "argument"
   /** `x.includes(y)`: a list or a string; a list, if nothing else says. */
@@ -325,7 +328,11 @@ export class PropsInference {
         for (const a of n.attrs) {
           if (a.when !== undefined) this.expression(a.when, scope, "tested");
           for (const p of a.value ?? [])
-            if (p.kind === "expr") this.expression(p.code, scope, "attribute");
+            if (p.kind === "expr") {
+              const facts = this.expression(p.code, scope, "attribute");
+              if (NUMERIC_ARIA.has(a.name.toLowerCase()))
+                facts?.hints.add("number");
+            }
         }
         this.addNodes(n.children, scope);
         return;
@@ -936,6 +943,11 @@ export class PropsInference {
       }
       case "ReturnStatement":
         return n.argument ? this.use(n.argument, scope) : undefined;
+      case "ArrayExpression":
+        // [['Home', '/'], [project.name, url]]: shown as text, most likely
+        for (const e of n.elements)
+          if (e) this.use(e, scope)?.hints.add("argument");
+        return undefined;
       case "Property":
         if (n.computed) this.use(n.key, scope);
         this.use(n.value, scope);
@@ -1174,6 +1186,7 @@ function compareWith(
   if (other.value === null) {
     f.hints.add("null");
     if (loose) f.tested = true;
+    else f.hints.add("strictNull");
   } else if (typeof other.value === "string") f.hints.add("string");
   else if (typeof other.value === "number") f.hints.add("number");
   else if (typeof other.value === "boolean") f.hints.add("boolean");
@@ -1263,7 +1276,11 @@ function resolveFields(map: ReadonlyMap<string, Facts>): Shape {
     const field: Field = {
       type,
       // tested somewhere, but read unguarded elsewhere: it must be there
-      optional: f.tested && !f.unguarded && type.kind !== "boolean",
+      optional:
+        f.tested &&
+        !f.unguarded &&
+        type.kind !== "boolean" &&
+        !f.hints.has("strictNull"),
     };
     if (f.hints.has("null")) field.nullable = true;
     shape[name] = field;
