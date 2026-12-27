@@ -202,11 +202,18 @@ export function renderReact(
       if (text.includes("useLayoutEffect does nothing on the server")) return;
       warnings.push(text);
     };
-    const html = withoutEval(() =>
-      runtime.renderToStaticMarkup(
-        runtime.createElement(component, props) as never,
-      ),
-    );
+    const draw = (): string =>
+      withoutEval(() =>
+        runtime.renderToStaticMarkup(
+          runtime.createElement(component, props) as never,
+        ),
+      );
+    const html = draw();
+    // React may draw a page again with the same props (always, in development)
+    if (draw() !== html)
+      throw new Error(
+        "drawn a second time with the same props, it shows something else. It probably changes its props (a sort, a push): change a copy.",
+      );
     return ok({ html, warnings });
   } catch (e: unknown) {
     return err({

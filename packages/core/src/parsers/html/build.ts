@@ -192,6 +192,7 @@ function buildSequence(
           loc: f.loc,
         };
         if (f.index !== undefined) node.index = f.index;
+        if (f.iterates) node.iterates = true;
         b.append(node);
         break;
       }

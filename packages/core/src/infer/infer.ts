@@ -14,7 +14,7 @@ import {
   type Pattern,
   type VariableDeclarator,
 } from "acorn";
-import { NUMERIC_ARIA } from "../html/elements";
+import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
 import { assertNever, type Node } from "../ir/types";
 import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
 import {
@@ -428,9 +428,13 @@ export class PropsInference {
           if (a.when !== undefined) this.expression(a.when, scope, "tested");
           for (const p of a.value ?? [])
             if (p.kind === "expr") {
+              const name = a.name.toLowerCase();
+              if (TRUE_OR_FALSE.has(name) && a.value?.length === 1) {
+                this.expression(p.code, scope, "none")?.hints.add("boolean");
+                continue;
+              }
               const facts = this.expression(p.code, scope, "attribute");
-              if (NUMERIC_ARIA.has(a.name.toLowerCase()))
-                facts?.hints.add("number");
+              if (NUMERIC_ARIA.has(name)) facts?.hints.add("number");
             }
         }
         this.addNodes(n.children, scope);

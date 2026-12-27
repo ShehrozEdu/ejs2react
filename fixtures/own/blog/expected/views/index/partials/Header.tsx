@@ -25,7 +25,7 @@ export default function Header(props: HeaderProps) {
           <Fragment key={index}>
             {" "}
             <a
-              href={item.href}
+              href={item.href ?? ""}
               className={item.href === current ? "active" : ""}
             >
               {item.label}

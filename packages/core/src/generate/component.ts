@@ -7,6 +7,7 @@ import ts from "typescript";
 import type { ShellAttribute } from "../ir/document";
 import type { Node } from "../ir/types";
 import { inferProps } from "../infer/infer";
+import { changesItsData, OWN_COPY_SOURCE } from "./changes";
 import { printShape, type NamedTypes, type Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import { err, ok, type Result } from "../result";
@@ -44,6 +45,8 @@ export type ComponentParts = {
   statements: readonly string[];
   jsx: string;
   usesLocals: boolean;
+  /** The template changes its data: work on a copy (see changes.ts). */
+  changesData: boolean;
 };
 
 /** Writes a component file for one React version. */
@@ -63,6 +66,7 @@ const react19: Emitter = (p) => {
     `export type ${p.propsTypeName} = ${p.propsType};`,
     "",
     `export default function ${p.name}(props: ${p.propsTypeName}) {`,
+    p.changesData ? "props = ownCopy(props);" : "",
     destructure,
     p.usesLocals ? "const locals = props;" : "",
     ...p.statements,
@@ -144,6 +148,7 @@ export async function generateComponent(
     );
   }
 
+  const changesData = changesItsData(statements, jsx);
   const named: NamedTypes = new Map();
   const propsType = printShape(props, "", named);
   const source = EMITTERS[options.reactVersion ?? "19"]({
@@ -159,9 +164,11 @@ export async function generateComponent(
     helpers: [
       ...[...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
       ...(shell ? [DOCUMENT_ATTRIBUTES_SOURCE] : []),
+      ...(changesData ? [OWN_COPY_SOURCE] : []),
     ],
     statements,
     jsx,
+    changesData,
     usesLocals: usesLocals(nodes) || /\blocals\b/.test(shell),
   });
 

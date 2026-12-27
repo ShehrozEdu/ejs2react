@@ -588,3 +588,111 @@ describe("<%= %> of something that isn't text (ADR-056)", () => {
     expect(r.value.report?.verified).toBe(false);
   });
 });
+
+describe("found by a second review of 0.1.1 (ADR-057)", () => {
+  const convert = async (source: string) => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const file = r.value.files[0];
+    if (!file) throw new Error("no file");
+    return { ...file, report: r.value.report };
+  };
+  const draw = (
+    file: { module: string; component: { code: string } },
+    data: object,
+  ) => {
+    const r = renderReact(
+      file.module,
+      { [file.module]: file.component.code },
+      { ...data },
+    );
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value.html;
+  };
+
+  it.each([
+    ["reverse", "posts.reverse()"],
+    ["sort down", "posts.sort((a, b) => (a.t < b.t ? 1 : -1))"],
+    ["sort up", "posts.sort((a, b) => (a.t < b.t ? -1 : 1))"],
+  ])("%s after the first item was printed: not verified", async (_, code) => {
+    const { report } = await convert(
+      `<p><%= posts[0].t %></p><% ${code} %><% posts.forEach(p => { %><i><%= p.t %></i><% }) %>`,
+    );
+    expect(report?.verified).toBe(false);
+  });
+
+  it.each([
+    [
+      "reverse()",
+      "<% posts.reverse().forEach(p => { %><i><%= p.t %></i><% }) %>",
+    ],
+    [
+      "push()",
+      "<% posts.push({ t: 'x' }) %><% posts.forEach(p => { %><i><%= p.t %></i><% }) %>",
+    ],
+    [
+      "a field",
+      "<% posts.forEach(p => { %><% p.t = p.t + '!' %><i><%= p.t %></i><% }) %>",
+    ],
+  ])(
+    "%s: the props stay as they are, so a second drawing is the same",
+    async (_, source) => {
+      const page = await convert(source);
+      expect(page.report?.verified, explain(page.report)).toBe(true);
+      const data = { posts: [{ t: "a" }, { t: "b" }] };
+      const before = JSON.stringify(data);
+      expect(draw(page, data)).toBe(draw(page, data));
+      expect(JSON.stringify(data)).toBe(before);
+    },
+  );
+
+  it("a page that sorts a list of its own needs no copy", async () => {
+    const { component, report } = await convert(
+      "<% const top = posts.filter(p => p.t); top.reverse(); %><% top.forEach(p => { %><i><%= p.t %></i><% }) %>",
+    );
+    expect(component.code).not.toContain("ownCopy");
+    expect(report?.verified, explain(report)).toBe(true);
+  });
+
+  it("for…of a string, letter by letter", async () => {
+    const page = await convert(
+      "<% for (const c of word) { %><i><%= c %></i><% } %>",
+    );
+    expect(draw(page, { word: "ab" })).toBe("<i>a</i><i>b</i>");
+    const users = await convert(
+      "<% for (const u of users) { %><i><%= u.name %></i><% } %>",
+    );
+    expect(users.component.code).toContain("users.map(");
+  });
+
+  it('an attribute that is null: title=""', async () => {
+    const page = await convert('<a title="<%= x %>" data-id="<%= id %>">a</a>');
+    expect(draw(page, { x: null, id: null })).toBe(
+      '<a title="" data-id="">a</a>',
+    );
+  });
+
+  it("aria-expanded takes true and false", async () => {
+    const page = await convert(
+      '<button aria-expanded="<%= open %>">a</button><% if (open) { %>b<% } %>',
+    );
+    expect(page.component.code).toContain("open: boolean");
+    expect(page.report?.verified, explain(page.report)).toBe(true);
+  });
+});
+
+describe("a component that changes its props", () => {
+  it("isn't verified, whoever wrote it", () => {
+    const r = renderReact(
+      "A",
+      {
+        A: "export default function A({ xs }: { xs: string[] }) { return <p>{xs.reverse().join()}</p>; }",
+      },
+      { xs: ["a", "b"] },
+    );
+    expect(r.ok ? "" : r.error.message).toContain("drawn a second time");
+  });
+});

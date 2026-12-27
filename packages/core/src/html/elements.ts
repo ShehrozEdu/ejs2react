@@ -105,6 +105,26 @@ export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "selected",
 ]);
 
+/** Attributes that say "true" or "false" (React types them as booleans). */
+export const TRUE_OR_FALSE = new Set([
+  "aria-atomic",
+  "aria-busy",
+  "aria-checked",
+  "aria-disabled",
+  "aria-expanded",
+  "aria-hidden",
+  "aria-modal",
+  "aria-multiline",
+  "aria-multiselectable",
+  "aria-pressed",
+  "aria-readonly",
+  "aria-required",
+  "aria-selected",
+  "contenteditable",
+  "draggable",
+  "spellcheck",
+]);
+
 /** ARIA attributes that hold a number (React types them so). */
 export const NUMERIC_ARIA = new Set([
   "aria-valuemax",

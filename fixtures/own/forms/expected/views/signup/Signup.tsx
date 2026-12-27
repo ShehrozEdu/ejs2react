@@ -32,14 +32,14 @@ export default function Signup(props: SignupProps) {
         type="email"
         id="email"
         name="email"
-        defaultValue={form.email}
+        defaultValue={form.email ?? ""}
         required
         autoFocus
       />{" "}
       <label htmlFor="plan">Plan</label>{" "}
       <select id="plan" name="plan">
         {plans.map((p, index) => (
-          <option key={index} value={p.id}>
+          <option key={index} value={p.id ?? ""}>
             {p.name} ({p.price})
           </option>
         ))}

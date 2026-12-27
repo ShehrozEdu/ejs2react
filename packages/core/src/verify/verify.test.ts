@@ -201,7 +201,8 @@ describe("makeDatasets", () => {
     expect(sets[0]?.data).toEqual({
       title: TRICKY_STRING,
       user: { name: TRICKY_STRING },
-      tags: [TRICKY_STRING, TRICKY_STRING],
+      // all different, and in no order
+      tags: [TRICKY_STRING, `A ${TRICKY_STRING}`, `Z ${TRICKY_STRING}`],
     });
     expect(sets[1]?.data).toEqual({ title: "", user: undefined, tags: [] });
   });

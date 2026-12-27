@@ -5,7 +5,7 @@ import { parseExpressionAt, type Expression } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
-import { NUMERIC_ARIA } from "../html/elements";
+import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
 import { BOOLEAN_ATTRIBUTES } from "../html/elements";
 import { printed } from "./printed";
 
@@ -199,14 +199,25 @@ function numericValue(name: string, parts: readonly AttrPart[]): string {
     return `{${only.value.trim()}}`;
   }
   // inferred as a number already, or a helper's result: as it is
-  if (NUMERIC_ARIA.has(name)) return printValue(parts, name);
+  if (NUMERIC_ARIA.has(name))
+    return only?.kind === "expr" && parts.length === 1
+      ? `{${only.code}}`
+      : printValue(parts, name);
   if (parts.length === 1 && only?.kind === "expr")
     return `{Number(${only.code})}`;
   return printValue(parts, name);
 }
 
-/** React prints true and false here like EJS does (and types them so). */
-const TAKES_BOOLEAN = /^(aria-|data-|contentEditable$|draggable$|spellCheck$)/;
+/**
+ * `title="<%= x %>"`: EJS prints `title=""` for null and undefined, React
+ * leaves the attribute out. In aria-* and data-*, React prints true and
+ * false like EJS does.
+ */
+function wholeValue(code: string, name: string): string {
+  if (TRUE_OR_FALSE.has(name.toLowerCase())) return code;
+  const text = /^(aria|data)-/.test(name) ? code : printed(code);
+  return text === code ? orEmpty(code) : text;
+}
 
 /** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
 function printValue(parts: readonly AttrPart[], name: string): string {
@@ -218,7 +229,7 @@ function printValue(parts: readonly AttrPart[], name: string): string {
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
-    return `{${TAKES_BOOLEAN.test(name) ? only.code : printed(only.code)}}`;
+    return `{${wholeValue(only.code, name)}}`;
   return `{${templateLiteral(parts)}}`;
 }
 

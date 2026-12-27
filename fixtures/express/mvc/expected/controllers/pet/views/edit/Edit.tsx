@@ -20,7 +20,8 @@ export default function Edit(props: EditProps) {
         <h1>{pet.name}</h1>
         <form action={`/pet/${pet.id ?? ""}?_method=put`} method="post">
           <label>
-            Name: <input type="text" name="pet[name]" defaultValue={pet.name} />
+            Name:{" "}
+            <input type="text" name="pet[name]" defaultValue={pet.name ?? ""} />
           </label>{" "}
           <input type="submit" value="Update" />
         </form>

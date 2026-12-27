@@ -14,7 +14,8 @@ const APP: Record<string, string> = {
   "package.json": JSON.stringify({ name: "gate", main: "app.js" }),
   "app.js": `const express = require("express");
 const db = require("./db");
-const app = express();
+const app = express(); app.use(requireLogin);
+function requireLogin(req, res, next) { next(); }
 app.set("view engine", "ejs");
 app.locals.countAll = () => db.count();
 app.locals.describe = require("describe-user");
@@ -56,6 +57,13 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("the line added to the server", () => {
+  it("leaves the code after express() on the same line alone", () => {
+    const line = read("apps/server/app.js").split("\n");
+    expect(line).toContain(" app.use(requireLogin);");
+  });
 });
 
 describe("only good pages go into the React app (ADR-049)", () => {
