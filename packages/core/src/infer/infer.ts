@@ -62,6 +62,8 @@ class Facts {
   /** Given to a function that can't be read: its name. */
   opaque: string | undefined;
   tested = false;
+  /** Compared with another value (`a === b`), or either of them is printed. */
+  compared = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
 
@@ -404,6 +406,7 @@ export class PropsInference {
     for (let changed = true, rounds = 0; changed && rounds < 10; rounds++) {
       changed = false;
       for (const [a, b] of this.same) {
+        a.compared = b.compared = true;
         for (const h of SCALAR_HINTS) {
           if (a.hints.has(h) && !b.hints.has(h)) {
             b.hints.add(h);
@@ -1214,6 +1217,7 @@ function applyInferred(
     case "function":
     case "date":
       f.hints.add(t.kind);
+      if (t.kind === "printable" && t.used) f.compared = true;
       if (t.kind === "string" && t.oneOf) f.oneOf ??= t.oneOf;
       return;
     case "self":
@@ -1411,7 +1415,10 @@ function resolveKind(f: Facts): Inferred {
           kind: "array",
           of: f.element ? resolve(f.element) : { kind: "unknown" },
         };
-  if (h.has("printable") || h.has("argument")) return { kind: "printable" };
+  if (h.has("printable") || h.has("argument"))
+    return f.tested || f.compared || h.has("argument")
+      ? { kind: "printable", used: true }
+      : { kind: "printable" };
   if (f.tested) return { kind: "boolean" };
   return { kind: "unknown" };
 }

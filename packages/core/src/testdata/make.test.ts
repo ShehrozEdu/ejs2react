@@ -1,12 +1,36 @@
 import { describe, expect, it } from "vitest";
+import { inferProps } from "../infer/infer";
 import type { Shape } from "../infer/types";
+import { parseTemplate } from "../parsers/parse";
 import { makeDatasets } from "./make";
+
+function inferOf(source: string): Shape {
+  const nodes = parseTemplate(source);
+  if (!nodes.ok) throw new Error(nodes.error.message);
+  return inferProps(nodes.value);
+}
 
 const item = {
   kind: "object",
   fields: { name: { type: { kind: "string" }, optional: false } },
   orString: true,
 } as const;
+
+describe("makeDatasets: inside an object", () => {
+  const shape = inferOf(
+    "<% if (order.paid) { %>a<% } else { %>b<% } %><% order.items.forEach(i => { %><%= i.done ? 1 : 2 %><% }) %>",
+  );
+  it("a boolean is false and a list is empty in some dataset", () => {
+    const orders = makeDatasets(shape).map((d) => JSON.stringify(d.data.order));
+    expect(orders).toContain('{"paid":false,"items":[{"done":false}]}');
+    expect(orders).toContain('{"paid":true,"items":[]}');
+  });
+
+  it("a dataset that repeats another is left out", () => {
+    const names = makeDatasets(inferOf("<%= title %>")).map((d) => d.name);
+    expect(names).toEqual(["full", "empty", "single"]);
+  });
+});
 
 describe("makeDatasets: nullable", () => {
   it("a field compared with null is null in the empty data", () => {

@@ -42,7 +42,7 @@ app.listen(3000);
 </html>
 `,
   // EJS prints `true`/`false`; React prints nothing for a boolean
-  "views/done.ejs": `<p><%= count > 0 %></p>\n`,
+  "views/done.ejs": `<% const some = count > 0; %><p><%= some %></p>\n`,
 };
 
 /** What the person's AI tool writes for orders.ejs. */

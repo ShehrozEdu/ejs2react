@@ -97,6 +97,16 @@ describe("ejs2react file", () => {
     expect(code).toBe(1);
   });
 
+  it("says which fields it took to be text, when the proof used its own data", async () => {
+    write("page.ejs", "<p><%= flag %> <%= n + 1 %></p>");
+    const own = await run("page.ejs");
+    expect(own.output).toContain("only prints them: flag");
+    write("data.json", JSON.stringify({ flag: "a", n: 1 }));
+    const given = await run("page.ejs", { data: "data.json" });
+    expect(given.output).toContain("✔ Verified");
+    expect(given.output).not.toContain("only prints them");
+  });
+
   it("prints parse errors with file and line", async () => {
     write("bad.ejs", "<main>\n<% if (a) { %><div><% } %>\n</div></main>");
     const { code, output } = await run("bad.ejs");

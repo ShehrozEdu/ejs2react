@@ -518,3 +518,13 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision:** publish `0.1.0`. The package holds the bundled CLI, the runtime templates and the types of the public API: `defineConfig`, `Ejs2ReactConfig`, `CLI_VERSION`. `createProgram` is internal now. `prepack` builds first, so an old build can't be published.
 - **Found by installing the packed file in an empty project:** the types didn't load with `"module": "nodenext"` (imports without `.js`), and most of the 919 kB was source maps and unused types. It's 323 kB now.
 - **Alternatives:** publish from CI with npm's trusted publishing (better later: it needs a first version to exist).
+
+## ADR-056: Test data reaches inside objects, and `<%= %>` prints like EJS
+
+- **Context:** a review of 0.1.0 got "Verified" for `<%= order.gift && order.note %>`, which shows `false` in EJS and nothing in React. The cause was bigger than that line: in every dataset an object's booleans were true and its lists had items. The else branch of `<% if (order.paid) %>` was never compared.
+- **Decision (data):** two more datasets, "all false" (everything is there, booleans false, numbers 0) and "empty lists" (lists inside objects are empty). One that repeats another is left out.
+- **Decision (code):** an expression that can be a boolean or a list by its form (`&&`, a comparison, `!`, `includes()`, `map()`) becomes `String(x ?? "")`. A plain `{user.name}` stays as it is.
+- **Decision (plain values):** `<%= active %>` says nothing about its type, so the type stays `string | number`. `file` names these fields under "Verified". In a converted app the server sends a boolean, a list or a date as the text EJS prints. Not when the value is also tested or given to a function: the text "false" would count as true.
+- **Alternatives:** `String(x ?? "")` around every value (right for everything, but every generated page gets hard to read); a boolean in the test data for every printed value (no page would pass).
+- **Checked:** 175 templates from combined expressions, each "Verified" one compared again with 25 random datasets its types allow. The only differences: raw `<%- %>` output given HTML that isn't closed.
+- **Limit:** combinations of values aren't all tried, only each value's kinds. In a converted app a printed value that is also tested and is `false` shows nothing where EJS prints "false".

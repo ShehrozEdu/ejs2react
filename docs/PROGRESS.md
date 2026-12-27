@@ -102,6 +102,18 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-27: "Verified" on a page that was wrong
+
+- **Done:** ADR-056. 0.1.0 is on npm (0.7); a review of it found `<%= order.gift && order.note %>` marked "Verified" although it differs when `gift` is false. No generated dataset had a false boolean or an empty list inside an object. Fixed in the test data, the generator, the server and `file`'s output.
+- **Results in Chrome:** 137 of 137 URLs the same: TeamHub (11, still 12 of 17 pages React) and the marketplace (20), each on Vite and Next.js, and five practice apps (15 each, Vite). The 16 logged-in TeamHub steps: all the same on both, no password in any answer. One run under heavy load captured the login step too early; three more on an idle machine were clean.
+- **Lessons:**
+  - The report said "`&&` prints wrong". The cause was that a whole kind of branch was never tested. Look for the cause before fixing the example.
+  - Two test pages that were "wrong on purpose" relied on this bug. They convert correctly now, so they needed a new mistake.
+- **TS concepts:** `(typeof MODES)[number]` for the dataset names, `ReturnType<typeof notText>`.
+- **Tests:** 544, `npm run check` green.
+- **Open questions:** none new.
+- **Next task:** release 0.1.1 (the developer publishes), then the walkthrough from the book.
+
 ### 2026-12-26: 0.7 the 0.1.0 release, ready to publish
 
 - **Done:** version 0.1.0, CHANGELOG, README with `npx` commands, ADR-055. The packed file was installed in an empty project: `file`, `convert --check` (Vite and Next.js) and the types all work, no audit findings.

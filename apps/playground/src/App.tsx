@@ -2,6 +2,7 @@ import {
   convertTemplate,
   dirname,
   formatDiff,
+  printedFields,
   type ConvertResult,
   type Dataset,
   type DatasetResult,
@@ -86,6 +87,9 @@ export function App() {
 
   const result = outcome?.status === "converted" ? outcome.result : undefined;
   const report = result?.report;
+  // your own test data shows what the values are; ours assumes text
+  const assumed =
+    result && dataText.trim() === "" ? printedFields(result.props) : [];
   // Indexes into lists that can shrink while editing (a partial removed…)
   const shownModule = result?.files[module] ? module : 0;
   const shownDataset = report?.results[dataset] ? dataset : 0;
@@ -218,6 +222,13 @@ export function App() {
                   ? "✔ Verified: the React output renders the same DOM as the EJS output."
                   : "✘ Not verified: see the differences above."}
               </p>
+              {report?.verified && assumed.length > 0 && (
+                <p>
+                  Taken to be text or numbers, because the template only prints
+                  them: {assumed.join(", ")}. React shows a boolean, a list or a
+                  date differently.
+                </p>
+              )}
               <details>
                 <summary>Test data used</summary>
                 <pre className="code out">

@@ -253,11 +253,27 @@ function pick(value, type, reads, trees) {
       return Array.isArray(value)
         ? items(value, reads, (v) => pick(v, type.of, reads, trees))
         : plain(value, reads);
+    case "printable":
+      // The page only prints it, so the text EJS prints is all it needs. As
+      // JSON, React would show `true` as nothing, ["a", "b"] as "ab" and a
+      // date as 2024-03-09T14:05:00.000Z.
+      return !type.used && type.opaque === undefined && printsDifferently(value)
+        ? String(value)
+        : plain(value, reads);
     case "function":
       return undefined; // helpers can't travel as JSON (see the report)
     default:
       return plain(value, reads);
   }
+}
+
+function printsDifferently(value) {
+  return (
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    value instanceof Date ||
+    Array.isArray(value)
+  );
 }
 
 /** Every item keeps its place; one that wasn't read is only a placeholder. */

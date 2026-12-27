@@ -8,6 +8,7 @@ import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
 import { BLOCK_ELEMENTS, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, printAttribute, templateLiteral } from "./attributes";
+import { printed } from "./printed";
 
 export type Helper = "styleToObject" | "escapeHtml" | "inlineHandlers";
 
@@ -142,7 +143,7 @@ export class JsxPrinter {
           ? `{${JSON.stringify(decodeHTML(n.value))}}`
           : escapeJsxText(n.value);
       case "expr":
-        return n.escaped ? `{${n.code}}` : this.rawWrapper(n);
+        return n.escaped ? `{${printed(n.code)}}` : this.rawWrapper(n);
       case "if":
         return `{${this.ternary(n, ctx, edges)}}`;
       case "loop":
