@@ -27,7 +27,7 @@ export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
 }
 
 /**
- * - full: two of everything, with characters that break naive escaping
+ * - full: three of everything, all different, with characters that break naive escaping
  * - empty: nothing at the top level: `[]`, `false`, 0, missing optionals
  * - single: one of each
  * - all false: everything is there, but every boolean is false and number 0
@@ -92,8 +92,21 @@ function makeShape(
   return out;
 }
 
-function makeText(mode: Mode, key: string): string {
-  return mode === "empty" ? "" : mode === "full" ? TRICKY_STRING : key;
+function makeText(mode: Mode, key: string, nth: number): string {
+  return mode === "empty"
+    ? ""
+    : mode === "full"
+      ? `${pick(["", "A ", "Z "], nth)}${TRICKY_STRING}`
+      : key;
+}
+
+/**
+ * Items of a full list differ, and the first is neither the lowest nor the
+ * highest: a page that sorts or reverses at the wrong moment looks wrong.
+ */
+const FULL_LIST = 3;
+function pick<T>(values: readonly [T, T, T], nth: number): T {
+  return values[nth % FULL_LIST] ?? values[0];
 }
 
 /** How many partials an item of this list can name (at least one item each). */
@@ -124,15 +137,15 @@ function makeValue(
     case "string":
       // each list item names the next partial, so all of them are rendered
       if (t.oneOf) return t.oneOf[around.nth % t.oneOf.length];
-      return makeText(mode, key);
+      return makeText(mode, key, around.nth);
     case "printable":
     case "unknown":
-      return makeText(mode, key);
+      return makeText(mode, key, around.nth);
     case "number":
       return mode === "empty" || mode === "all false"
         ? 0
         : mode === "full"
-          ? 42
+          ? pick([42, 7, 99], around.nth)
           : 1;
     case "boolean":
       return mode !== "empty" && mode !== "all false";
@@ -141,7 +154,7 @@ function makeValue(
         mode === "empty"
           ? 0
           : mode === "full"
-            ? Date.UTC(2024, 2, 9, 14, 5)
+            ? Date.UTC(2024, 2, pick([9, 2, 20], around.nth), 14, 5)
             : Date.UTC(2023, 11, 31),
       );
     case "function":
@@ -164,7 +177,7 @@ function makeValue(
         mode === "empty" || (mode === "empty lists" && around.inside)
           ? 0
           : mode === "full"
-            ? Math.max(2, choices(t.of))
+            ? Math.max(FULL_LIST, choices(t.of))
             : 1;
       const items = Array.from({ length: count }, (_, i) =>
         makeValue(t.of, mode, `${key}${i + 1}`, { ...around, nth: i }),

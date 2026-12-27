@@ -528,3 +528,14 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** `String(x ?? "")` around every value (right for everything, but every generated page gets hard to read); a boolean in the test data for every printed value (no page would pass).
 - **Checked:** 175 templates from combined expressions, each "Verified" one compared again with 25 random datasets its types allow. The only differences: raw `<%- %>` output given HTML that isn't closed.
 - **Limit:** combinations of values aren't all tried, only each value's kinds. In a converted app a printed value that is also tested and is `false` shows nothing where EJS prints "false".
+
+## ADR-057: A second review: order, changed data, and routes that ran twice
+
+- **Context:** a review of 0.1.1 with 91 templates and a harder app found six bugs. The worst: our own `// comment` swallowed the code after `express();` on the same line, a login check in the example.
+- **Decision (server line):** a newline after it, unless the line ends there.
+- **Decision (test data):** a full list has three different items, the first neither the lowest nor the highest. Any sort or reverse then changes the order.
+- **Decision (changed data):** a component that may change its props starts with `props = ownCopy(props)`. Whether it may is read from its code; lists it made itself (`filter`, `[...x]`) don't count. The proof gives EJS and React their own data and draws React twice.
+- **Decision (one run per link):** `/api` has to run the route to learn that the view is still EJS. The server keeps that HTML for the page load that follows: 10 seconds, one use, the same address, under a random id in an HttpOnly cookie. At most 50 pages of 512 KB.
+- **Decision (attributes):** `title={x ?? ""}`. A `for…of` whose items could be letters goes through `Array.from`.
+- **Alternatives:** refuse every template that calls `sort()` (many real pages do); write the kept HTML into the open document (no second request, but Back stops working); have `/api` answer without running the route (which view it renders is only known by running it).
+- **Limit:** with several server processes, the page load may reach another one: the route runs again, like before.

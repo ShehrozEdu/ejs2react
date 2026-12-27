@@ -82,6 +82,16 @@ export type VerifyReport = {
   results: DatasetResult[];
 };
 
+/** Each render gets its own data: a template may change it (`list.sort()`). */
+function copyData<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v: unknown) => copyData(v)) as T;
+  if (value && Object.getPrototypeOf(value) === Object.prototype)
+    return Object.fromEntries(
+      Object.entries(value).map(([key, v]) => [key, copyData(v)]),
+    ) as T;
+  return value;
+}
+
 export function verify(input: VerifyInput): VerifyReport {
   const hbs = isHandlebars(input.ejs.entry);
   const one = (d: Dataset): DatasetResult => {
@@ -91,12 +101,12 @@ export function verify(input: VerifyInput): VerifyReport {
       ? renderHandlebars(
           input.ejs.entry,
           input.ejs.files,
-          d.data,
+          copyData(d.data),
           input.ejs.layout,
         )
-      : renderEjs(input.ejs.entry, input.ejs.files, d.data);
+      : renderEjs(input.ejs.entry, input.ejs.files, copyData(d.data));
     if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
-    let data = d.data;
+    let data = copyData(d.data);
     if (input.send && !hbs) {
       const failed = (message: string): DatasetResult => ({
         name: d.name,
@@ -160,8 +170,10 @@ export function verify(input: VerifyInput): VerifyReport {
       if (!real) continue;
       // a helper may not take this made-up data, or answer differently each
       // time (a random id): then it proves nothing, either way
-      const a = renderEjs(input.ejs.entry, input.ejs.files, real.data);
-      const b = renderEjs(input.ejs.entry, input.ejs.files, real.data);
+      const again = () =>
+        renderEjs(input.ejs.entry, input.ejs.files, copyData(real.data));
+      const a = again();
+      const b = again();
       if (a.ok && b.ok && a.value === b.value) results.push(one(real));
     }
   const compared = results.filter((r) => r.status !== "skipped");

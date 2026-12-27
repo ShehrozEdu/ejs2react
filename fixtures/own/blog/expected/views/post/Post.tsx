@@ -19,7 +19,7 @@ export default function Post(props: PostProps) {
       <h1>{post.title}</h1>
       {post.tags.length > 0 ? (
         <ul className="tags">
-          {post.tags.map((tag, index) => (
+          {Array.from(post.tags).map((tag, index) => (
             <li key={index}>
               <a href={`/tags/${tag ?? ""}`}>#{tag}</a>
             </li>

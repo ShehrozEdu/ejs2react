@@ -23,13 +23,17 @@ export default function Edit(props: EditProps) {
           <form action="?_method=put" method="post">
             <p>
               Name:{" "}
-              <input type="text" defaultValue={user.name} name="user[name]" />
+              <input
+                type="text"
+                defaultValue={user.name ?? ""}
+                name="user[name]"
+              />
             </p>
             <p>
               Email:{" "}
               <input
                 type="email"
-                defaultValue={user.email}
+                defaultValue={user.email ?? ""}
                 name="user[email]"
               />
             </p>

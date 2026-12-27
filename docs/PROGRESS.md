@@ -102,6 +102,19 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-28: a second review of 0.1.1, six bugs
+
+- **Done:** ADR-057, all six fixed with tests. 0.1.1 is on npm.
+- **Results in Chrome:** 137 of 137 URLs the same on the seven larger apps, TeamHub still 12 of 17 pages React, its 16 logged-in steps the same on Vite and Next.js. A small login app with an EJS page behind it: "Welcome!" is there, one run of the route per link.
+- **Lessons:**
+  - Generated text must be safe wherever it lands: a line comment needs its own line end.
+  - Test data that is all the same can't show a wrong order.
+  - The proof shared one data object between EJS and React. A template that changed it hid its own bug.
+- **TS concepts:** `iterates?: true` (only there when true), a type predicate for two node types (`e is ts.PropertyAccessExpression | ts.ElementAccessExpression`), the compiler API to read code (`ts.createSourceFile` and a visitor), a tuple parameter `readonly [T, T, T]`.
+- **Tests:** 557, `npm run check` green.
+- **Open questions:** none new.
+- **Next task:** the developer publishes 0.1.2, then the walkthrough.
+
 ### 2026-12-27: "Verified" on a page that was wrong
 
 - **Done:** ADR-056. 0.1.0 is on npm (0.7); a review of it found `<%= order.gift && order.note %>` marked "Verified" although it differs when `gift` is false. No generated dataset had a false boolean or an empty list inside an object. Fixed in the test data, the generator, the server and `file`'s output.

@@ -62,6 +62,8 @@ export type Node =
       item: string;
       /** The index variable, when the template has one. */
       index?: string;
+      /** A `for…of`: the list may be anything it can go through, like a string. */
+      iterates?: true;
       body: Node[];
       loc: Loc;
     }

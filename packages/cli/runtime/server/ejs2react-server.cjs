@@ -18,6 +18,7 @@
 //
 // See MIGRATION_REPORT.html for what was converted.
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { readBy, pickFields, UntypedError } = require("./reads.cjs");
@@ -45,8 +46,11 @@ module.exports = function ejs2react(app) {
     if (HAS_BUILD) {
       const read = req.method === "GET" || req.method === "HEAD";
       if (read && serveFile(req, res)) return;
-      // Also a form a page posts for real (its own scripts have run)
-      if (isPageLoad(req)) pageMode(req, res);
+      if (isPageLoad(req)) {
+        if (req.method === "GET" && sendKept(req, res)) return;
+        // Also a form a page posts for real (its own scripts have run)
+        pageMode(req, res);
+      }
     }
     next();
   });
@@ -109,6 +113,68 @@ function isApi(url) {
   return url === "/api" || url.startsWith("/api/") || url.startsWith("/api?");
 }
 
+// A link to a page that's still EJS (ADR-057): the browser asks /api, hears
+// it's EJS, and loads the page for real. The route must run only once: a
+// "Welcome!" message, or a counter, is used up by the first run. So its HTML
+// waits here for that load: one use, a few seconds, for that browser only.
+const KEPT = new Map();
+const KEPT_COOKIE = "ejs2react-page";
+const KEPT_MS = 10_000;
+const KEPT_MAX = 50;
+const KEPT_LENGTH = 512 * 1024;
+/** About our answer, or added anew to each one. */
+const NOT_KEPT = new Set([
+  "connection",
+  "content-length",
+  "date",
+  "etag",
+  "set-cookie",
+  "transfer-encoding",
+  "x-ejs2react",
+]);
+
+function keep(req, res, html) {
+  if (!HAS_BUILD || req.method !== "GET" || html.length > KEPT_LENGTH) return;
+  const now = Date.now();
+  for (const [id, page] of KEPT)
+    if (page.until < now || KEPT.size >= KEPT_MAX) KEPT.delete(id);
+  const id = crypto.randomBytes(16).toString("hex");
+  KEPT.set(id, {
+    url: req.originalUrl,
+    html,
+    status: res.statusCode,
+    headers: Object.entries(res.getHeaders()).filter(
+      ([name]) => !NOT_KEPT.has(name),
+    ),
+    until: now + KEPT_MS,
+  });
+  keptCookie(req, res, id, KEPT_MS / 1000);
+}
+
+function keptCookie(req, res, id, seconds) {
+  res.append(
+    "Set-Cookie",
+    `${KEPT_COOKIE}=${id}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Strict${req.secure ? "; Secure" : ""}`,
+  );
+}
+
+/** Answer with the page the last /api request left here, if it's this one. */
+function sendKept(req, res) {
+  const id = /(?:^|;\s*)ejs2react-page=([0-9a-f]{32})/.exec(
+    req.headers.cookie || "",
+  )?.[1];
+  const page = id && KEPT.get(id);
+  if (!page) return false; // another server process has it: the route runs
+  KEPT.delete(id);
+  if (page.url !== req.originalUrl || page.until < Date.now()) return false;
+  for (const [name, value] of page.headers) res.setHeader(name, value);
+  keptCookie(req, res, "", 0);
+  res.status(page.status);
+  if (!res.get("Content-Type")) res.type("html");
+  res.send(page.html);
+  return true;
+}
+
 /** Strip /api and make render/redirect answer JSON for this request. */
 function apiMode(req, res) {
   const rest = req.url.slice("/api".length);
@@ -121,12 +187,14 @@ function apiMode(req, res) {
   // visitor's text in it.
   const ours = () => res.set("X-Ejs2react", "1");
 
+  let handed = false; // the route got our JSON, and sends it itself
   const render = res.render;
   res.render = function apiRender(view, options, callback) {
     const done = typeof options === "function" ? options : callback;
     const own = typeof options === "function" || !options ? {} : options;
     const answer = (body) => {
       if (typeof done === "function") {
+        handed = true;
         done(null, JSON.stringify(body));
         return;
       }
@@ -146,11 +214,29 @@ function apiMode(req, res) {
         // like Express: the app's error handler answers, not our message
         if (err && typeof done === "function") done(err);
         else if (err) req.next(err);
-        else answer({ legacy: file, html });
+        else {
+          if (typeof done !== "function") keep(req, res, html);
+          answer({ legacy: file, html });
+        }
       });
       return;
     }
     answer(body);
+  };
+
+  // res.send("<h1>…"): not a page of ours either, so it's loaded for real too
+  const send = res.send;
+  res.send = function apiSend(body) {
+    const type = String(res.get("Content-Type") || "text/html");
+    if (
+      typeof body === "string" &&
+      type.startsWith("text/html") &&
+      !res.get("X-Ejs2react") &&
+      !res.get("Content-Disposition") &&
+      !handed
+    )
+      keep(req, res, body);
+    return send.call(this, body);
   };
 
   res.redirect = function redirect(a, b) {

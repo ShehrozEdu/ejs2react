@@ -238,7 +238,9 @@ export class JsxPrinter {
       statements.length === 0
         ? `(${value})`
         : `{ ${statements.join("\n")}\nreturn (${value}); }`;
-    return `${paren(n.list)}.map(${params} => ${body})`;
+    // a string has no .map, and EJS's for…of goes through one
+    const list = mayBeString(n) ? `Array.from(${n.list})` : paren(n.list);
+    return `${list}.map(${params} => ${body})`;
   }
 
   // ── elements ─────────────────────────────────────────────────────────────
@@ -589,6 +591,20 @@ function spaced(attrs: readonly string[]): string {
 function paren(code: string): string {
   const c = code.trim();
   return /^[\w$.]+$/.test(c) ? c : `(${c})`;
+}
+
+/**
+ * Can a `for…of` get a string here? Not when a field is read from its items
+ * (`user.name`), or when the list is made in place (`xs.filter(…)`).
+ */
+function mayBeString(n: NodeOf<"loop">): boolean {
+  if (!n.iterates || !/^[\w$.?]+$/.test(n.list) || !/^[\w$]+$/.test(n.item))
+    return false;
+  const item = n.item.replace(/\$/g, "\\$");
+  const fields = JSON.stringify(n.body).matchAll(
+    new RegExp(`(?<![\\w$.])${item}\\s*\\??\\.\\s*([\\w$]+)`, "g"),
+  );
+  return [...fields].every(([, name]) => name && name in String.prototype);
 }
 
 /** `index`, `index2`, … — a name the loop body doesn't use itself. */

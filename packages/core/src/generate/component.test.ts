@@ -148,7 +148,7 @@ describe("generateComponent", () => {
             </label>
             <input
               id="q"
-              defaultValue={q}
+              defaultValue={q ?? ""}
               disabled
               style={{ fontSize: "12px", color: "red" }}
               data-id="7"
@@ -167,7 +167,7 @@ describe("generateComponent", () => {
     );
     expect(out).toContain('<input type="submit" value="Save" />');
     expect(out).toContain('<input type="RESET" value="Undo" />');
-    expect(out).toContain('<input type="hidden" name="id" value={id} />');
+    expect(out).toContain('<input type="hidden" name="id" value={id ?? ""} />');
     expect(out).toContain('<input name="q" defaultValue="x" />');
   });
 

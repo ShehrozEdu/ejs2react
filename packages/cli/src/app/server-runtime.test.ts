@@ -2,7 +2,7 @@
 // ejs2react middleware added, called over HTTP.
 
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
+import { get, type Server } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -309,6 +309,65 @@ describe("ejs2react server runtime", () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
     expect(await (await fetch(`${base}/old`)).text()).toBe("old page");
+  });
+
+  it("a link to a page that's still EJS runs its route once", async () => {
+    const { root, middleware } = project({ build: true });
+    const app = express();
+    middleware(app);
+    app.set("views", join(root, "views"));
+    app.set("view engine", "ejs");
+    app.locals.site = "Example";
+    app.get("/old", (_req, res) => {
+      res.send("old page");
+    });
+    let runs = 0;
+    app.get("/flash", (_req, res) => {
+      runs++;
+      res.status(203);
+      res.render("legacy", { name: runs === 1 ? "Welcome!" : "nothing" });
+    });
+    app.get("/sent", (_req, res) => {
+      runs++;
+      res.send(`<p>run ${String(runs)}</p>`);
+    });
+    const base = await start(app);
+    const open = (path: string, cookie: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const headers = {
+          Accept: "text/html",
+          "Sec-Fetch-Mode": "navigate",
+          cookie,
+        };
+        get(base + path, { headers }, (res) => {
+          let body = "";
+          res.on("data", (c: Buffer) => (body += c.toString()));
+          res.on("end", () => {
+            resolve({ status: res.statusCode ?? 0, body });
+          });
+        }).on("error", reject);
+      });
+    const ask = async (path: string) =>
+      (await fetch(`${base}/api${path}`, page)).headers
+        .getSetCookie()
+        .find((c) => c.startsWith("ejs2react-page="))
+        ?.split(";")[0] ?? "";
+
+    const id = await ask("/flash");
+    const first = await open("/flash", id);
+    expect(first).toMatchObject({ status: 203 });
+    expect(first.body).toContain("Welcome!");
+    expect(runs).toBe(1);
+    // used once; and a guess, or none, gets the route
+    expect((await open("/flash", id)).body).toContain("nothing");
+    expect(
+      (await open("/flash", "ejs2react-page=" + "0".repeat(32))).body,
+    ).toContain("nothing");
+    // only for its own address
+    expect((await open("/old", await ask("/flash"))).body).toBe("old page");
+
+    runs = 0;
+    expect((await open("/sent", await ask("/sent"))).body).toBe("<p>run 1</p>");
   });
 
   it("with a build: a converted page is the React app with its data inside; files from dist, nothing outside it", async () => {

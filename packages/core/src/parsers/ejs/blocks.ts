@@ -29,6 +29,8 @@ export type Flow =
       list: string;
       item: string;
       index?: string;
+      /** A `for…of`: the list may be anything it can go through, like a string. */
+      iterates?: true;
       body: Flow[];
       loc: Loc;
     }
@@ -333,6 +335,7 @@ class BlockWalker {
       loc: this.loc(s),
     };
     if (index !== undefined) node.index = index;
+    if (s.type === "ForOfStatement") node.iterates = true;
     return ok([node]);
   }
 
