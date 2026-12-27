@@ -135,8 +135,13 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   const runtimePath = relativeImport(scan.entry, "ejs2react/server.cjs");
   const comment =
     "// ejs2react: /api + the React build (see MIGRATION_REPORT.html)";
+  const source = text(input.files.get(scan.entry));
+  // Code after `express();` on the same line (a login check, say) must not
+  // become part of our comment.
+  const restOfLine = /^[^\S\r\n]*(\r?\n|$)/.test(source.slice(scan.insertAt))
+    ? ""
+    : "\n";
   if (scan.moduleType === "module") {
-    const source = text(input.files.get(scan.entry));
     const top = source.startsWith("#!") ? source.indexOf("\n") + 1 : 0;
     edit(scan.entry, {
       start: top,
@@ -146,13 +151,13 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     edit(scan.entry, {
       start: scan.insertAt,
       end: scan.insertAt,
-      text: `\nejs2react(${scan.app}); ${comment}`,
+      text: `\nejs2react(${scan.app}); ${comment}${restOfLine}`,
     });
   } else {
     edit(scan.entry, {
       start: scan.insertAt,
       end: scan.insertAt,
-      text: `\nrequire(${JSON.stringify(runtimePath)})(${scan.app}); ${comment}`,
+      text: `\nrequire(${JSON.stringify(runtimePath)})(${scan.app}); ${comment}${restOfLine}`,
     });
   }
   for (const [path, bytes] of input.files) {
