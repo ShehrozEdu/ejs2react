@@ -102,6 +102,13 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-26: 0.7 the 0.1.0 release, ready to publish
+
+- **Done:** version 0.1.0, CHANGELOG, README with `npx` commands, ADR-055. The packed file was installed in an empty project: `file`, `convert --check` (Vite and Next.js) and the types all work, no audit findings.
+- **Lesson:** the types worked everywhere in the repo and failed in a stranger's project. Test the packed file, not the folder.
+- **TS concepts:** `nodenext` module resolution needs `.js` in relative imports, also in `.d.ts` files.
+- **Next task:** `npm login` and `npm publish` in `packages/cli` (the developer), then a check of the published version.
+
 ### 2026-12-26: Phase 9: a page's own scripts
 
 - **Done:** ADR-054. Menus, counters and charts work in the converted app.

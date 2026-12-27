@@ -1,5 +1,6 @@
 // Public library API of the `ejs2react` package (for `import ... from "ejs2react"`).
-export { CLI_VERSION } from "./version";
-export { createProgram } from "./program";
-export { defineConfig } from "./config";
-export type { Ejs2ReactConfig } from "./config";
+// ".js": the published types must also load in projects with Node's own module
+// resolution (`"module": "nodenext"`), which needs the extension.
+export { CLI_VERSION } from "./version.js";
+export { defineConfig } from "./config.js";
+export type { Ejs2ReactConfig } from "./config.js";

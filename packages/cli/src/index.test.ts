@@ -1,6 +1,7 @@
 import { CommanderError } from "commander";
 import { describe, expect, it } from "vitest";
-import { CLI_VERSION, createProgram } from "./index";
+import { CLI_VERSION } from "./index";
+import { createProgram } from "./program";
 
 /** Runs the program in-process and captures what it prints. */
 function run(args: string[]): {

@@ -511,3 +511,10 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Alternatives:** run the scripts again after every in-app link (`const` twice is an error, and `document` listeners pile up); rewrite them into `useEffect` (right in the long run, but it can't be proven automatically).
 - **Cost:** an app with a script in its layout has no in-app links. Moving that script into React brings them back.
 - **Limit:** an inline `type="module"` script isn't waited for.
+
+## ADR-055: The first npm version is 0.1.0, and ships only what's used
+
+- **Context:** ADR-010 planned an almost empty 0.0.1 to hold the name. The name is still free and the tool works, so that step has no use any more.
+- **Decision:** publish `0.1.0`. The package holds the bundled CLI, the runtime templates and the types of the public API: `defineConfig`, `Ejs2ReactConfig`, `CLI_VERSION`. `createProgram` is internal now. `prepack` builds first, so an old build can't be published.
+- **Found by installing the packed file in an empty project:** the types didn't load with `"module": "nodenext"` (imports without `.js`), and most of the 919 kB was source maps and unused types. It's 323 kB now.
+- **Alternatives:** publish from CI with npm's trusted publishing (better later: it needs a first version to exist).
