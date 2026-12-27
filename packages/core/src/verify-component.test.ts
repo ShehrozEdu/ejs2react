@@ -112,6 +112,7 @@ describe("verifyComponent", () => {
       "full",
       "empty",
       "single",
+      "all false",
     ]);
     expect(r.value.report.verified).toBe(true);
   });

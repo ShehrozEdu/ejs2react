@@ -7,6 +7,7 @@ import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA } from "../html/elements";
 import { BOOLEAN_ATTRIBUTES } from "../html/elements";
+import { printed } from "./printed";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
 const RENAMED: Readonly<Record<string, string>> = {
@@ -131,7 +132,7 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
       ? styleValue(a.value, ctx)
       : NUMERIC_PROPS.has(name)
         ? numericValue(name, value)
-        : printValue(value);
+        : printValue(value, name);
   // Only there when the condition holds: React leaves out `undefined` props.
   if (a.when !== undefined)
     printed = `{${a.when} ? ${unbrace(printed)} : undefined}`;
@@ -198,14 +199,17 @@ function numericValue(name: string, parts: readonly AttrPart[]): string {
     return `{${only.value.trim()}}`;
   }
   // inferred as a number already, or a helper's result: as it is
-  if (NUMERIC_ARIA.has(name)) return printValue(parts);
+  if (NUMERIC_ARIA.has(name)) return printValue(parts, name);
   if (parts.length === 1 && only?.kind === "expr")
     return `{Number(${only.code})}`;
-  return printValue(parts);
+  return printValue(parts, name);
 }
 
+/** React prints true and false here like EJS does (and types them so). */
+const TAKES_BOOLEAN = /^(aria-|data-|contentEditable$|draggable$|spellCheck$)/;
+
 /** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
-function printValue(parts: readonly AttrPart[]): string {
+function printValue(parts: readonly AttrPart[], name: string): string {
   const [only] = parts;
   if (parts.length === 0) return '""';
   if (parts.length === 1 && only?.kind === "text") {
@@ -214,7 +218,7 @@ function printValue(parts: readonly AttrPart[]): string {
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
-    return `{${only.code}}`;
+    return `{${TAKES_BOOLEAN.test(name) ? only.code : printed(only.code)}}`;
   return `{${templateLiteral(parts)}}`;
 }
 

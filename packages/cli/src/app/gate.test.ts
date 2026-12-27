@@ -29,7 +29,7 @@ app.listen(3000);`,
   // a helper that needs the server's database
   "views/count.ejs": "<p><%= countAll() %></p>",
   // EJS prints true/false, React prints nothing: not the same page
-  "views/bool.ejs": "<p><%= n > 0 %></p>",
+  "views/bool.ejs": "<% const some = n > 0; %><p><%= some %></p>",
   // the package may read any field of user, and the page only names one
   "views/who.ejs": "<p><%= user.name %> <%= describe(user) %></p>",
   // the same page, but the code isn't valid TypeScript

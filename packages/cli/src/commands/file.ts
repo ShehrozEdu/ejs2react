@@ -15,6 +15,7 @@ import {
   convertTemplate,
   datasetsFromJson,
   formatDiff,
+  printedFields,
   type AiProvider,
   type Dataset,
   type Issue,
@@ -281,6 +282,8 @@ export async function runFile(
     io,
     typeErrorCount,
   );
+  if (report.verified && !datasets)
+    printAssumed(printedFields(result.value.props), io);
   // same DOM: done, unless the code doesn't type-check (exit 1 so scripts see it)
   if (report.verified) return typeErrorCount > 0 ? 1 : 0;
 
@@ -372,6 +375,20 @@ function handOff(fix: Fix, io: Io): void {
  * The per-dataset results, React's warnings, and the verdict. Type errors in
  * the generated code (printed before) turn a same-DOM result into "not done".
  */
+/** The proof used text for these: say so, a boolean would look different. */
+function printAssumed(fields: readonly string[], io: Io): void {
+  if (fields.length === 0) return;
+  const more = fields.length - MAX_ASSUMED;
+  const names = fields.slice(0, MAX_ASSUMED).join(", ");
+  io.print(
+    `  Taken to be text or numbers, because the template only prints them: ${names}${more > 0 ? ` and ${String(more)} more` : ""}.`,
+  );
+  io.print(
+    "  React shows a boolean, a list or a date differently. If one of them can be that, prove it with --data.",
+  );
+}
+const MAX_ASSUMED = 8;
+
 export function printVerification(
   report: VerifyReport,
   source: string,

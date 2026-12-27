@@ -210,10 +210,9 @@ const PATTERNS: Record<string, string> = {
 
 /** Proven with every dataset: none was skipped because EJS itself failed. */
 function expectProven(report: VerifyReport | undefined): void {
-  expect(
-    report?.results.map((r) => r.status),
-    explain(report),
-  ).toEqual(["equal", "equal", "equal"]);
+  const statuses = report?.results.map((r) => r.status) ?? [];
+  expect(statuses.length, explain(report)).toBeGreaterThanOrEqual(3);
+  expect(new Set(statuses), explain(report)).toEqual(new Set(["equal"]));
 }
 
 async function converted(
@@ -474,11 +473,8 @@ describe("real-world patterns convert and verify", () => {
         load: loader({ "views/t.ejs": source }),
       });
       if (!r.ok) throw new Error(`${r.error.code}: ${r.error.message}`);
-      const compared = r.value.report?.results.filter(
-        (x) => x.status !== "skipped",
-      );
-      expect(compared?.length, explain(r.value.report)).toBe(3);
-      expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+      expectProven(r.value.report);
+      expect(r.value.report?.verified).toBe(true);
     });
   }
 });
@@ -515,5 +511,80 @@ describe("React 18 (ADR-030)", () => {
     expect(REACT_18.version).toMatch(/^18\./);
     expect(html18.ok && html18.value.html).toBe("<p>x</p><title>T</title>");
     expect(html19.ok && html19.value.html).not.toBe("<p>x</p><title>T</title>");
+  });
+});
+
+describe("<%= %> of something that isn't text (ADR-056)", () => {
+  it.each([
+    [
+      "a && b",
+      "<%= order.gift && order.note %>",
+      'String((order.gift && order.note) ?? "")',
+    ],
+    [
+      "a && b that is missing",
+      "<%= user && user.name %>",
+      'String((user && user.name) ?? "")',
+    ],
+    ["a comparison", "<%= n > 1 %>", "String(n > 1)"],
+    ["!a", "<% if (z) { %>z<% } %><%= !z %>", "String(!z)"],
+    [
+      "a condition with a boolean in it",
+      "<%= ok ? x : !y %>",
+      'String((ok ? x : !y) ?? "")',
+    ],
+    [
+      "includes()",
+      "<%= tags.includes('a') %><% tags.forEach(t => { %><i><%= t %></i><% }) %>",
+      "String(",
+    ],
+    ["a mapped list", "<%= tags.map(t => t.toUpperCase()) %>", "String("],
+  ])("%s prints like EJS", async (_, source, code) => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": `<p>Shows ${source}</p>` }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toContain(code);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
+  it("a whole attribute too; aria-* and data-* take booleans as they are", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          '<a title="<%= o.g && o.n %>" data-on="<%= n > 1 %>" aria-hidden="<%= !o.g %>">x</a>',
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const code = r.value.files[0]?.component.code;
+    expect(code).toContain('title={String((o.g && o.n) ?? "")}');
+    expect(code).toContain("data-on={n > 1}");
+    expect(code).toContain("aria-hidden={!o.g}");
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
+  it("plain values, defaults and lengths stay as they are", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": `<p><%= a %> <%= b || "none" %> <%= c ? "x" : "y" %> <%= d.length %></p>`,
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).not.toContain("String(");
+  });
+
+  it("a branch that only a false value inside an object reaches is compared", async () => {
+    // a boolean kept in a variable: EJS prints "false", React nothing
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": "<% const g = order.gift && order.note; %><p><%= g %></p>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified).toBe(false);
   });
 });

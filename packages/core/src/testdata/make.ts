@@ -26,12 +26,26 @@ export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
   return datasets.length > 0 ? datasets : undefined;
 }
 
-type Mode = "full" | "empty" | "single";
+/**
+ * - full: two of everything, with characters that break naive escaping
+ * - empty: nothing at the top level: `[]`, `false`, 0, missing optionals
+ * - single: one of each
+ * - all false: everything is there, but every boolean is false and number 0
+ * - empty lists: everything is there, but lists inside objects have no items
+ *
+ * "empty" can't reach inside an object: `order.paid` was true in the first
+ * three, so `<% if (order.paid) %>` never took its else branch.
+ */
+const MODES = ["full", "empty", "single", "all false", "empty lists"] as const;
+type Mode = (typeof MODES)[number];
 
 /** The trees around a value: the type each name stands for, and how deep we are. */
 type Trees = ReadonlyMap<string, { type: Inferred; depth: number }>;
-/** What's around a value: its trees, and which item of a list it's in. */
-type Around = { trees: Trees; nth: number };
+/**
+ * What's around a value: its trees, which item of a list it's in, and
+ * whether it's inside an object (not a prop of the page itself).
+ */
+type Around = { trees: Trees; nth: number; inside?: boolean };
 const NOTHING: Around = { trees: new Map(), nth: 0 };
 /** A tree in the test data: the root, its children and theirs. */
 const TREE_DEPTH = 3;
@@ -39,12 +53,18 @@ const TREE_DEPTH = 3;
 /** A string that breaks naive escaping: `&`, `<`, `>`, `'` and `"`. */
 export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
 
-/** Three datasets: everything filled, everything empty, one of each. */
+/** One dataset per mode; one that says nothing new is left out. */
 export function makeDatasets(shape: Shape): Dataset[] {
-  return (["full", "empty", "single"] as const).map((mode) => ({
-    name: mode,
-    data: makeShape(shape, mode),
-  }));
+  const seen = new Set<string>();
+  return MODES.flatMap((mode, i) => {
+    const data = makeShape(shape, mode);
+    const text = JSON.stringify(data, (_, v: unknown) =>
+      v === undefined ? "(undefined)" : typeof v === "function" ? "(f)" : v,
+    );
+    if (i >= 3 && seen.has(text)) return [];
+    seen.add(text);
+    return [{ name: mode, data }];
+  });
 }
 
 function makeShape(
@@ -63,7 +83,7 @@ function makeShape(
     // path. The key stays present, because EJS evaluates templates inside
     // `with (locals)`, where an absent key is a ReferenceError (Express apps
     // pass `user: undefined` the same way).
-    if (field.optional && mode !== "full") {
+    if (field.optional && (mode === "empty" || mode === "single")) {
       out[key] = undefined;
       continue;
     }
@@ -109,9 +129,13 @@ function makeValue(
     case "unknown":
       return makeText(mode, key);
     case "number":
-      return mode === "empty" ? 0 : mode === "full" ? 42 : 1;
+      return mode === "empty" || mode === "all false"
+        ? 0
+        : mode === "full"
+          ? 42
+          : 1;
     case "boolean":
-      return mode !== "empty";
+      return mode !== "empty" && mode !== "all false";
     case "date":
       return new Date(
         mode === "empty"
@@ -137,7 +161,11 @@ function makeValue(
       const tree = t.of.kind === "self" ? around.trees.get(t.of.id) : undefined;
       if (tree && tree.depth >= TREE_DEPTH) return [];
       const count =
-        mode === "empty" ? 0 : mode === "full" ? Math.max(2, choices(t.of)) : 1;
+        mode === "empty" || (mode === "empty lists" && around.inside)
+          ? 0
+          : mode === "full"
+            ? Math.max(2, choices(t.of))
+            : 1;
       const items = Array.from({ length: count }, (_, i) =>
         makeValue(t.of, mode, `${key}${i + 1}`, { ...around, nth: i }),
       );
@@ -153,9 +181,10 @@ function makeValue(
         t.fields,
         mode === "empty" ? "single" : mode,
         t.id === undefined
-          ? around
+          ? { ...around, inside: true }
           : {
               ...around,
+              inside: true,
               trees: new Map(around.trees).set(t.id, {
                 type: t,
                 depth: (around.trees.get(t.id)?.depth ?? 0) + 1,

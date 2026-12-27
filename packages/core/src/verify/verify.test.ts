@@ -191,7 +191,13 @@ describe("makeDatasets", () => {
         optional: false,
       },
     });
-    expect(sets.map((s) => s.name)).toEqual(["full", "empty", "single"]);
+    // no boolean, number or list inside an object: "empty lists" adds nothing
+    expect(sets.map((s) => s.name)).toEqual([
+      "full",
+      "empty",
+      "single",
+      "all false",
+    ]);
     expect(sets[0]?.data).toEqual({
       title: TRICKY_STRING,
       user: { name: TRICKY_STRING },

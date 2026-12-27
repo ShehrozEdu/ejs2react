@@ -15,8 +15,12 @@ export type Inferred =
   | { kind: "string"; oneOf?: readonly string[] }
   | { kind: "number" }
   | { kind: "boolean" }
-  /** Only ever printed (`<%= x %>`): string or number, we can't tell which. */
-  | { kind: "printable"; opaque?: string }
+  /**
+   * Only ever printed (`<%= x %>`): string or number, we can't tell which.
+   * `used`: also tested, compared or given to a function, so the server must
+   * send the value itself and not the text EJS prints for it.
+   */
+  | { kind: "printable"; opaque?: string; used?: boolean }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
   /** Called like a helper: `formatDate(d)`. */
@@ -107,6 +111,21 @@ export function opaqueFields(
 
 const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;
 
+/**
+ * Fields taken to be text or numbers because the template only prints them:
+ * a boolean, a list or a date would look different in React.
+ */
+export function printedFields(shape: Shape, prefix = ""): string[] {
+  const visit = (t: Inferred, path: string): string[] => {
+    if (t.kind === "printable") return [path];
+    if (t.kind === "array") return visit(t.of, `${path}[]`);
+    return t.kind === "object" ? printedFields(t.fields, `${path}.`) : [];
+  };
+  return Object.entries(shape).flatMap(([key, field]) =>
+    visit(field.type, prefix + key),
+  );
+}
+
 /** Mark a value as printed whole; text and numbers always are. */
 export function asWhole(t: Inferred): Inferred {
   return t.kind === "unknown" || t.kind === "array" || t.kind === "object"
@@ -117,6 +136,8 @@ export function asWhole(t: Inferred): Inferred {
 function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
+  if (a.kind === "printable" && b.kind === "printable")
+    return b.used ? { ...a, used: true } : a;
   if (a.kind === "self") return a;
   if (b.kind === "self") return b;
   if (a.kind === "object" && b.kind === "object") {
