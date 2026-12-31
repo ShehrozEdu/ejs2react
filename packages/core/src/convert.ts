@@ -11,6 +11,8 @@ import {
 import {
   edgeSpaces,
   layoutEdges,
+  mayBeEmpty,
+  type IncludeEdges,
   type IncludeTarget,
   type RawHtml,
 } from "./generate/jsx";
@@ -308,6 +310,21 @@ export async function convertTemplate(
     const dir = dirname(rel);
     return joinPath(dir, componentName(rel));
   };
+  /** A partial's edges, through the partials at its own edges (ADR-020). */
+  const edgesOf = (
+    template: string,
+    inside: readonly string[] = [],
+  ): ReturnType<IncludeEdges> => {
+    const partial = parsed.get(template);
+    if (!partial || inside.includes(template)) return undefined;
+    const inner: IncludeEdges = (path) =>
+      edgesOf(partial.includes.get(path) ?? "", [...inside, template]);
+    return {
+      edges: layoutEdges(partial.nodes, inner),
+      spaces: edgeSpaces(partial.nodes),
+      mayBeEmpty: mayBeEmpty(partial.nodes, inner),
+    };
+  };
   const files: ConvertedFile[] = [];
   const warnings: Issue[] = [...graph.repairs];
   for (const file of parsed.values()) {
@@ -321,17 +338,10 @@ export async function convertTemplate(
         name = `${componentName(template)}${i}`;
       usedNames.add(name);
       const rel = relativePath(dirname(self), module);
-      const partial = parsed.get(template);
       targets.set(includePath, {
         name,
         importPath: rel.startsWith(".") ? rel : `./${rel}`,
-        // an inline partial keeps the space after it (ADR-020)
-        ...(partial
-          ? {
-              edges: layoutEdges(partial.nodes),
-              spaces: edgeSpaces(partial.nodes),
-            }
-          : {}),
+        ...edgesOf(template),
       });
     }
     let nodes = file.nodes;

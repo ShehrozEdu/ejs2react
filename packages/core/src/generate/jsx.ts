@@ -27,6 +27,8 @@ export type IncludeTarget = {
   edges?: Edges;
   /** The partial's source starts / ends with whitespace (a last line break). */
   spaces?: Edges;
+  /** It may show nothing (a message that isn't always there). */
+  mayBeEmpty?: boolean;
 };
 
 /** Does a template start / end with whitespace? For `IncludeTarget.spaces`. */
@@ -36,18 +38,49 @@ export function edgeSpaces(nodes: readonly Node[]): Edges {
   return { start: blank(nodes[0], /^\s/), end: blank(nodes.at(-1), /\s$/) };
 }
 
+/** Can it render to nothing you'd see? For `IncludeTarget.mayBeEmpty`. */
+export function mayBeEmpty(
+  nodes: readonly Node[],
+  includes?: IncludeEdges,
+): boolean {
+  const empty = (list: readonly Node[]): boolean => mayBeEmpty(list, includes);
+  return nodes.every((n) => {
+    switch (n.kind) {
+      case "element":
+        return isUndrawn(n);
+      case "text":
+        return /^\s*$/.test(n.value);
+      case "expr":
+        return false;
+      case "if":
+        return empty(n.then) || empty(n.else ?? []);
+      case "loop":
+      case "code":
+        return true;
+      case "include":
+        return includes?.(n.path)?.mayBeEmpty ?? false;
+      default:
+        return assertNever(n);
+    }
+  });
+}
+
 /** A template's own edges, for `IncludeTarget.edges`. */
-export function layoutEdges(nodes: readonly Node[]): Edges {
+export function layoutEdges(
+  nodes: readonly Node[],
+  /** The same for the partials in it. */
+  includes?: IncludeEdges,
+): Edges {
   return {
-    start: edgeIsLayout(nodes, "start"),
-    end: edgeIsLayout(nodes, "end"),
+    start: edgeIsLayout(nodes, "start", includes),
+    end: edgeIsLayout(nodes, "end", includes),
   };
 }
 
 /** The edges of an included partial, when known. */
-type IncludeEdges = (
+export type IncludeEdges = (
   path: string,
-) => { edges?: Edges; spaces?: Edges } | undefined;
+) => Pick<IncludeTarget, "edges" | "spaces" | "mayBeEmpty"> | undefined;
 
 type Ctx = { inSvg: boolean; preserve: boolean };
 const ROOT: Ctx = { inSvg: false, preserve: false };
@@ -113,11 +146,15 @@ export class JsxPrinter {
 
   /** The component body: statements to hoist, plus the JSX to return. */
   body(nodes: readonly Node[]): { statements: string[]; jsx: string } {
-    const cleaned = clean(nodes, ROOT, ELEMENT_EDGES, this.includeEdges);
+    // It may be a partial, and only the page knows what's next to it: every
+    // space that could show stays. Those at its very edges are the page's
+    // (`withPartialSpaces`).
+    const inner = withoutEdgeSpaces(nodes);
+    const cleaned = clean(inner, ROOT, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
     return {
       statements,
-      jsx: this.single(cleaned, ROOT, ELEMENT_EDGES) ?? "null",
+      jsx: this.single(cleaned, ROOT, LOOP_EDGES) ?? "null",
     };
   }
 
@@ -128,33 +165,23 @@ export class JsxPrinter {
     return nodes
       .map((n, i) => {
         const prev = nodes[i - 1];
-        const next = nodes[i + 1];
-        if (n.kind === "element")
-          return this.element(n, ctx, undefined, {
-            start:
-              (prev?.kind === "text" && /\s$/.test(prev.value)) ||
-              touchesLayout(
-                nodes.slice(0, i).reverse(),
-                "end",
-                edges.start,
-                this.includeEdges,
-              ),
-            end: touchesLayout(
-              nodes.slice(i + 1),
-              "start",
-              edges.end,
-              this.includeEdges,
-            ),
-          });
+        // (after a space, another one wouldn't show)
+        const afterSpace = prev?.kind === "text" && /\s$/.test(prev.value);
         return this.child(n, ctx, {
           start:
-            prev === undefined
-              ? edges.start
-              : isLayout(prev, "end", this.includeEdges),
-          end:
-            next === undefined
-              ? edges.end
-              : isLayout(next, "start", this.includeEdges),
+            afterSpace ||
+            touchesLayout(
+              nodes.slice(0, i).reverse(),
+              "end",
+              edges.start,
+              this.includeEdges,
+            ),
+          end: touchesLayout(
+            nodes.slice(i + 1),
+            "start",
+            edges.end,
+            this.includeEdges,
+          ),
         });
       })
       .join("");
@@ -600,6 +627,7 @@ function touchesLayout(
     if (!isLayout(n, side, includes)) return false;
     // a list may be empty: then it's what comes after it
     if (n.kind === "code" || n.kind === "loop" || isUndrawn(n)) continue;
+    if (n.kind === "include" && includes?.(n.path)?.mayBeEmpty) continue;
     if (n.kind !== "if" || (n.then.length > 0 && n.else?.some(shown)))
       return true;
   }
@@ -675,6 +703,18 @@ function clean(
     out.push({ ...n, value: value.replace(/\s+/g, " ") });
   });
   return out;
+}
+
+/** Without the line breaks before the first and after the last node. */
+function withoutEdgeSpaces(nodes: readonly Node[]): Node[] {
+  const trim = (n: Node, spaces: RegExp): Node =>
+    n.kind === "text" && spaces.exec(n.value)?.[0].includes("\n")
+      ? { ...n, value: n.value.replace(spaces, "") }
+      : n;
+  return nodes
+    .map((n, i) => (i === 0 ? trim(n, /^\s+/) : n))
+    .map((n, i) => (i === nodes.length - 1 ? trim(n, /\s+$/) : n))
+    .filter((n) => n.kind !== "text" || n.value !== "");
 }
 
 /**

@@ -59,6 +59,22 @@ describe("the component keeps the spaces that show", () => {
     expect(r.verified).toBe(true);
   });
 
+  it("through partials, also one that shows nothing", async () => {
+    const files: Record<string, string> = {
+      "page.ejs":
+        "<p>a\n<%- include('flash') %>\nb <%- include('one') %><b>c</b>\n<%- include('one') %> d</p>",
+      "flash.ejs": "<% if (msg) { %>\n<div><%= msg %></div>\n<% } %>\n",
+      "one.ejs": "\n<%- include('two') %>\n",
+      "two.ejs": "<a>\n  <%= x %>\n</a>",
+    };
+    const r = await convertTemplate({
+      entry: "page.ejs",
+      load: (p) => files[p],
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, JSON.stringify(r.value.report)).toBe(true);
+  });
+
   it("next to a list or an if that may show nothing", async () => {
     const r = await convert(
       "<p>a\n<% xs.forEach(x => { %>\n<div><%= x %></div>\n<% }) %>\n<b>b</b><% if (on) { %>\n<i>c</i><% } %></p>",
@@ -66,3 +82,64 @@ describe("the component keeps the spaces that show", () => {
     expect(r.verified).toBe(true);
   });
 });
+
+/** Random pages, the same ones every time. */
+function randomPages(seed: number) {
+  const below = (n: number): number => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return (seed >> 8) % n;
+  };
+  const pick = (from: readonly string[]): string =>
+    from[below(from.length)] ?? "";
+  const space = () => pick(["", "", " ", "\n  ", "\n"]);
+  let files: Record<string, string> = {};
+  let words = 0;
+  const inside = (depth: number): string => {
+    let out = space();
+    for (let i = below(3) + 1; i > 0; i--) out += node(depth - 1) + space();
+    return out;
+  };
+  const node = (depth: number): string => {
+    const kids = () => inside(depth);
+    const leaf = [
+      () => `w${++words}`,
+      () => "<%= a %>",
+      () => pick(["<br>", "<img alt=x>", "<script>var q</script>", "<input>"]),
+    ];
+    const nested = [
+      () => `<b>${kids()}</b>`,
+      () => `<span>${kids()}</span>`,
+      () => `<div>${kids()}</div>`,
+      () => `<button>${space()}x${space()}</button>`,
+      () => `<i class="inline-block">${kids()}</i>`,
+      () => `<% if (on) { %>${kids()}<% } %>`,
+      () => `<% if (on) { %>${kids()}<% } else { %>${kids()}<% } %>`,
+      () => `<% xs.forEach(x => { %>${kids()}<% }) %>`,
+      () => {
+        const name = `p${++words}.ejs`;
+        files[name] = kids();
+        return `<%- include('${name}') %>`;
+      },
+    ];
+    const all = depth > 0 ? [...leaf, ...nested] : leaf;
+    return all[below(all.length)]?.() ?? "";
+  };
+  return (): Record<string, string> => {
+    files = {};
+    words = 0;
+    const page = `<div>${space()}${node(3)}${space()}${node(2)}${space()}</div>`;
+    return { ...files, "page.ejs": page };
+  };
+}
+
+it("150 random pages: every space that shows, and no other", async () => {
+  const next = randomPages(7);
+  for (let i = 0; i < 150; i++) {
+    const files = next();
+    const r = await convertTemplate({
+      entry: "page.ejs",
+      load: (p) => files[p],
+    });
+    expect(r.ok && r.value.report?.verified, JSON.stringify(files)).toBe(true);
+  }
+}, 30_000);
