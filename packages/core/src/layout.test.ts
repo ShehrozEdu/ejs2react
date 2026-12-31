@@ -1,5 +1,5 @@
 import ejsLayouts from "express-ejs-layouts";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { convertTemplate, type ConvertInput } from "./convert";
 import type { Taken } from "./parsers/layout";
 import { renderEjs } from "./verify/render-ejs";
@@ -64,4 +64,26 @@ it("the proof renders what the package itself renders", () => {
   ejsLayouts({ app: { get: (name) => settings[name] } }, res, () => undefined);
   res.render("home", data);
   expect(sent).toEqual([mine.value]);
+});
+
+describe("a page that closes an element of its layout (TradeByte)", () => {
+  it("is read together with the layout, as the browser gets it", async () => {
+    const files: Record<string, string> = {
+      "views/layouts/main.ejs": `<html><head><title>T</title></head><body><div class="row"><%- include('../partials/nav') %> <%- body %></div><script src="/a.js"></script></body></html>`,
+      "views/partials/nav.ejs": `<nav><%= user %></nav>`,
+      "views/market.ejs": `<section><p><%= price %></p></section></div><aside>x</aside>`,
+    };
+    const r = await convertTemplate({
+      entry: "views/market.ejs",
+      load: (p) => files[p],
+      layout: "views/layouts/main.ejs",
+      shell: "fragment",
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.results.filter((x) => x.status !== "equal")).toEqual(
+      [],
+    );
+    expect(r.value.report?.verified).toBe(true);
+    expect(r.value.warnings.map((w) => w.code)).toContain("REPAIRED_HTML");
+  });
 });

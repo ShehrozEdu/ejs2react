@@ -154,12 +154,18 @@ export async function convertTemplate(
   //    header that opens <body>, a footer that closes it) can't stand alone
   //    as components, so they're spliced into their parents (ADR-021).
   const layouts = findLayoutPartials(entry, input.load);
-  const attempt = parseGraph(
+  const alone = parseGraph(
     entry,
     input.load,
     new Set(layouts.keys()),
     input.list,
   );
+  // One `</div>` too many in a page closes its layout's: read them together
+  const unsure = alone.ok
+    ? alone.value.repairs.length > 0
+    : alone.error.code === "UNBALANCED_HTML";
+  const together = unsure ? pageInLayout(input, entry) : undefined;
+  const attempt = together ?? alone;
   if (!attempt.ok) {
     // Splicing didn't balance the page. The same mistake in a partial alone:
     // it's made there. Else (a footer that closes <body>) it's in the page.
@@ -187,7 +193,7 @@ export async function convertTemplate(
       ? input.layout
       : (findLayout(entry, frameName, (p) => input.load(p) !== undefined) ??
         `${frameName}.ejs`);
-  if (frameFile !== undefined) {
+  if (frameFile !== undefined && !together) {
     const layoutPath = normalizePath(frameFile);
     const wrapped = parseGraph(
       layoutPath,
@@ -490,6 +496,60 @@ function rawAttributes({ path, nodes }: Parsed): Issue[] {
 }
 
 /** Parse the page and, transitively, its partials (layout partials inlined). */
+/**
+ * A page and its layout read as the one document a browser gets, for a page
+ * that closes (or leaves open) an element of its layout. Undefined when that
+ * doesn't help, or when the layout prints parts of the page elsewhere.
+ */
+function pageInLayout(
+  input: ConvertInput,
+  entry: string,
+): Result<Graph, Issue> | undefined {
+  const page = input.load(entry) ?? "";
+  if (isHandlebars(entry) || /\bcontentFor\b/.test(page)) return undefined;
+  if (input.layoutTakes?.length) return undefined;
+  const name = layoutName(page);
+  const found =
+    name === undefined
+      ? input.layout
+      : findLayout(entry, name, (p) => input.load(p) !== undefined);
+  if (found === undefined) return undefined;
+  const layoutPath = normalizePath(found);
+  const layout = input.load(layoutPath);
+  if (layout === undefined || layoutName(layout) !== undefined)
+    return undefined;
+  // the layout's own includes, as seen from the page's folder
+  const moved = layout.replace(
+    /(\binclude\(\s*)(['"`])([^'"`$]+)\2/g,
+    (_, call: string, quote: string, path: string) => {
+      const to = relativePath(
+        dirname(entry),
+        resolveIncludePath(layoutPath, path),
+      );
+      return `${call}${quote}${to.startsWith(".") ? to : `./${to}`}${quote}`;
+    },
+  );
+  const body = /<%-\s*body\s*-?%>/g;
+  if (moved.match(body)?.length !== 1) return undefined;
+  const whole = moved.replace(body, () => page);
+  const load: LoadTemplate = (p) => (p === entry ? whole : input.load(p));
+  const graph = parseGraph(
+    entry,
+    load,
+    new Set(findLayoutPartials(entry, load).keys()),
+    input.list,
+  );
+  if (!graph.ok) return undefined;
+  // The proof renders the two files as they are. Lines in the joined text
+  // mean nothing to a person: the messages keep only what they say.
+  Object.assign(graph.value.sources, { [entry]: page, [layoutPath]: layout });
+  graph.value.repairs = graph.value.repairs.map((issue): Issue => ({
+    ...issue,
+    loc: undefined,
+  }));
+  return graph;
+}
+
 function parseGraph(
   entry: string,
   load: LoadTemplate,

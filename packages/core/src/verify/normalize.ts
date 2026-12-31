@@ -377,15 +377,23 @@ function headKind(n: NormNode): string {
  * <meta>s, <title> and <link>s like an icon before stylesheets and scripts,
  * whatever order the JSX used. Head order doesn't change the page, except stylesheet/script
  * order, which a *stable* sort keeps. An async script runs whenever it has
- * loaded, so its place says nothing.
+ * loaded, so its place says nothing. Neither does the order of preloads:
+ * they only say what to fetch early.
  */
 function orderHead(children: NormNode[]): NormNode[] {
   const rank = (n: NormNode): number => {
     const i = HEAD_ORDER.indexOf(headKind(n));
     return i < 0 ? HEAD_ORDER.length : i;
   };
+  const hint = (n: NormNode): string =>
+    headKind(n).endsWith("preload") ? JSON.stringify(n) : "";
   return children
-    .map((n, i) => ({ n, i }))
-    .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)
+    .map((n, i) => ({ n, i, hint: hint(n) }))
+    .sort(
+      (a, b) =>
+        rank(a.n) - rank(b.n) ||
+        (a.hint < b.hint ? -1 : a.hint > b.hint ? 1 : 0) ||
+        a.i - b.i,
+    )
     .map(({ n }) => n);
 }
