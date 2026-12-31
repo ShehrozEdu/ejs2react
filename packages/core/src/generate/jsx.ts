@@ -9,6 +9,7 @@ import type { Issue } from "../issue";
 import { isBlock, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
+import { asExpression, changesAfterUse } from "./order";
 import { printed } from "./printed";
 
 export type Helper =
@@ -101,6 +102,12 @@ export class JsxPrinter {
     private readonly rawHtml: RawHtml = "trust",
   ) {}
 
+  /** Scriptlets that must run where they are in the page (order.ts). */
+  private readonly inPlace = new Set<Node>();
+  /** Does this node leave something in the JSX? */
+  private readonly shows = (n: Node): boolean =>
+    n.kind !== "code" || this.inPlace.has(n);
+
   private readonly includeEdges: IncludeEdges = (path) =>
     this.resolveInclude(path);
 
@@ -153,7 +160,8 @@ export class JsxPrinter {
       case "include":
         return this.include(n);
       case "code":
-        return ""; // hoisted into the enclosing function (see `hoisted`)
+        // hoisted into the enclosing function (see `hoisted`)
+        return this.inPlace.has(n) ? `{void (${asExpression(n.code)})}` : "";
       default:
         return assertNever(n);
     }
@@ -168,7 +176,7 @@ export class JsxPrinter {
     ctx: Ctx,
     edges: Edges,
   ): string | undefined {
-    const visible = nodes.filter((n) => n.kind !== "code");
+    const visible = nodes.filter(this.shows);
     const [only] = visible;
     if (only === undefined) return undefined;
     if (visible.length === 1) {
@@ -182,9 +190,15 @@ export class JsxPrinter {
 
   /** Code nodes reachable through elements (not through if/loop) in `nodes`. */
   private hoisted(nodes: readonly Node[]): string[] {
+    for (const n of changesAfterUse(nodes)) this.inPlace.add(n);
+    return this.hoistedIn(nodes);
+  }
+
+  private hoistedIn(nodes: readonly Node[]): string[] {
     const out: string[] = [];
     for (const n of nodes) {
       if (n.kind === "code") {
+        if (this.inPlace.has(n)) continue;
         out.push(typedLookup(n.code.trim().replace(/;?$/, ";")));
         if (!/^(const|let|var)\s/.test(n.code.trim())) {
           this.warnings.push({
@@ -194,7 +208,7 @@ export class JsxPrinter {
           });
         }
       } else if (n.kind === "element") {
-        out.push(...this.hoisted(n.children));
+        out.push(...this.hoistedIn(n.children));
       }
     }
     return out;
@@ -223,7 +237,7 @@ export class JsxPrinter {
     const index = n.index ?? freeName("index", n);
     const cleaned = clean(n.body, ctx, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
-    const visible = cleaned.filter((c) => c.kind !== "code");
+    const visible = cleaned.filter(this.shows);
     const [only] = visible;
 
     let value: string;
@@ -321,7 +335,7 @@ export class JsxPrinter {
     }
 
     const cleaned = clean(children, ctx, ELEMENT_EDGES, this.includeEdges);
-    const visible = cleaned.filter((c) => c.kind !== "code");
+    const visible = cleaned.filter(this.shows);
     // A lone raw output becomes this element's innerHTML.
     const [only] = visible;
     if (visible.length === 1 && only?.kind === "expr" && !only.escaped) {
@@ -422,7 +436,8 @@ export class JsxPrinter {
           const body = code === "" ? value : `{ ${code}\nreturn ${value}; }`;
           return `\${${listOf(n)}.map(${params} => ${body}).join("")}`;
         }
-        case "code": // hoisted
+        case "code": // hoisted, mostly
+          return this.inPlace.has(n) ? `\${(${asExpression(n.code)}, "")}` : "";
         case "element":
         case "include":
           return "";
@@ -540,6 +555,29 @@ function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   }
 }
 
+/**
+ * Is what a text touches on one side layout, whatever the page shows? An
+ * `if` without an else may show nothing: then it's what comes after it.
+ */
+function touchesLayout(
+  neighbors: readonly Node[],
+  side: Side,
+  edge: boolean,
+  includes?: IncludeEdges,
+): boolean {
+  for (const [i, n] of neighbors.entries()) {
+    if (i > 0 && n.kind === "text" && /^\s*$/.test(n.value)) continue;
+    if (!isLayout(n, side, includes)) return false;
+    if (n.kind === "code") continue;
+    if (n.kind !== "if" || (n.then.length > 0 && n.else?.some(shown)))
+      return true;
+  }
+  return edge;
+}
+
+const shown = (n: Node): boolean =>
+  n.kind !== "code" && !(n.kind === "text" && /^\s*$/.test(n.value));
+
 /** The first (or last) node that renders something decides; nothing is layout. */
 function edgeIsLayout(
   nodes: readonly Node[],
@@ -574,13 +612,15 @@ function clean(
       out.push(n);
       return;
     }
-    const prev = nodes[i - 1];
-    const next = nodes[i + 1];
     // the previous node touches this text with its end, the next with its start
-    const dropStart =
-      prev === undefined ? edges.start : isLayout(prev, "end", includes);
-    const dropEnd =
-      next === undefined ? edges.end : isLayout(next, "start", includes);
+    const before = nodes.slice(0, i).reverse();
+    const dropStart = touchesLayout(before, "end", edges.start, includes);
+    const dropEnd = touchesLayout(
+      nodes.slice(i + 1),
+      "start",
+      edges.end,
+      includes,
+    );
     let value = n.value;
     if (/^\s*$/.test(value)) {
       if (!(value.includes("\n") && (dropStart || dropEnd)))

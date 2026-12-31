@@ -21,7 +21,7 @@ import {
 import { shapeOfData, verifyComponent, type Shape } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
 import { serverFunctions } from "../app/answers";
-import { addView, untypedFields } from "../app/register";
+import { addView, forApp, untypedFields } from "../app/register";
 import { withoutPageScripts, withPageScripts } from "../app/page-script";
 import { sendPage } from "../app/sent";
 import { loadConfig, type ResolvedConfig } from "../config";
@@ -226,7 +226,7 @@ function addToApp(
   }
   config.views[page.template] = { props: page.props };
   writeFileSync(resolve(cwd, viewsFile), added.source);
-  writeFileSync(jsonPath, `${JSON.stringify(config, null, 2)}\n`);
+  writeFileSync(jsonPath, `${JSON.stringify(config, forApp, 2)}\n`);
   io.print("");
   io.print(
     `✔ Added to the app: ${viewsFile} renders ${added.name} for ${page.template}, and the server sends it these fields: ${Object.keys(page.props).sort().join(", ") || "(none)"}.`,
