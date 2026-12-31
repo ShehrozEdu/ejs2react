@@ -53,6 +53,8 @@ function neverNullish(e: Expression): boolean {
     case "UpdateExpression":
     case "BinaryExpression":
       return true;
+    case "LogicalExpression": // x ?? 5
+      return e.operator === "??" && neverNullish(e.right);
     case "ConditionalExpression":
       return neverNullish(e.consequent) && neverNullish(e.alternate);
     case "ParenthesizedExpression":

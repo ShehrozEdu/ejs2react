@@ -1,8 +1,11 @@
 // What a template's own JavaScript needs to pass strict TypeScript. Only
-// types change: the code runs exactly as before.
+// types change (or a `+` JavaScript does by itself): the code runs exactly as
+// before.
 //
 // - `xs.find(…).name`, `name[0].length`: EJS assumes there is something
 //   there (and throws if not), so the TSX says so: `xs.find(…)!.name`.
+// - `new Date() - new Date(x)`: a date in arithmetic becomes a number by
+//   itself; TypeScript wants to see it: `+new Date() - +new Date(x)`.
 // - `const cap = (s) => …`: a parameter nobody typed is `any`.
 
 import ts from "typescript";
@@ -19,6 +22,7 @@ export function satisfyStrict(source: string): string {
     true, // set each node's parent
     ts.ScriptKind.TSX,
   );
+  const parsed = parsedNames(file);
   const inserts: { at: number; text: string }[] = [];
   const visit = (node: ts.Node): void => {
     if (
@@ -29,7 +33,9 @@ export function satisfyStrict(source: string): string {
     ) {
       inserts.push({ at: node.expression.getEnd(), text: "!" });
     }
-    if (isUntypedFunction(node))
+    if (isDateInArithmetic(node))
+      inserts.push({ at: node.getStart(file), text: "+" });
+    if (isUntypedFunction(node, parsed))
       for (const p of node.parameters) inserts.push(...typeAny(p, node, file));
     ts.forEachChild(node, visit);
   };
@@ -39,6 +45,22 @@ export function satisfyStrict(source: string): string {
   for (const { at, text } of inserts.sort((a, b) => b.at - a.at))
     out = `${out.slice(0, at)}${text}${out.slice(at)}`;
   return out;
+}
+
+/** The `new Date(…)`s of `new Date() - new Date(x)`. */
+function isDateInArithmetic(n: ts.Node): boolean {
+  return (
+    ts.isNewExpression(n) &&
+    ts.isIdentifier(n.expression) &&
+    n.expression.text === "Date" &&
+    ts.isBinaryExpression(n.parent) &&
+    [
+      ts.SyntaxKind.MinusToken,
+      ts.SyntaxKind.AsteriskToken,
+      ts.SyntaxKind.SlashToken,
+      ts.SyntaxKind.PercentToken,
+    ].includes(n.parent.operatorToken.kind)
+  );
 }
 
 /** `xs.find(…)`, `xs[0]`, and `(xs.find(…) || xs[0])`. */
@@ -64,12 +86,65 @@ function isIndexed(e: ts.Expression): boolean {
   );
 }
 
+/** `JSON.parse(x).filter(…).map`: what it starts with is `any`. */
+function startsWithJsonParse(
+  e: ts.Expression,
+  parsed: ReadonlySet<string>,
+): boolean {
+  if (ts.isIdentifier(e)) return parsed.has(e.text);
+  if (ts.isCallExpression(e))
+    return isJsonParse(e) || startsWithJsonParse(e.expression, parsed);
+  return (
+    ts.isPropertyAccessExpression(e) &&
+    startsWithJsonParse(e.expression, parsed)
+  );
+}
+
+function isJsonParse(e: ts.Expression): boolean {
+  return ts.isCallExpression(e) && e.expression.getText() === "JSON.parse";
+}
+
+/** `let xs = []; … xs = JSON.parse(s)`: names that hold such a value. */
+function parsedNames(file: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer &&
+      isJsonParse(n.initializer)
+    )
+      names.add(n.name.text);
+    if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(n.left) &&
+      isJsonParse(n.right)
+    )
+      names.add(n.left.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(file);
+  return names;
+}
+
 type UntypedFunction =
   ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
 
 /** A function no call or variable type tells the parameters of. */
-function isUntypedFunction(n: ts.Node): n is UntypedFunction {
+function isUntypedFunction(
+  n: ts.Node,
+  parsed: ReadonlySet<string>,
+): n is UntypedFunction {
   if (ts.isFunctionDeclaration(n)) return true;
+  // JSON.parse(x).filter((p) => …): the list is `any`, so p has no type
+  if (
+    (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
+    ts.isCallExpression(n.parent) &&
+    n.parent.expression !== n &&
+    startsWithJsonParse(n.parent.expression, parsed)
+  )
+    return true;
   return (
     (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) &&
     ts.isVariableDeclaration(n.parent) &&

@@ -17,6 +17,11 @@ export type ParseOptions = {
   file?: string;
   /** Layout partials to splice in instead of keeping as include nodes. */
   inline?: InlineSource;
+  /**
+   * A whole page: a `</div>` too many or too few is read as browsers do it,
+   * and reported here. (A partial may close what its page opened.)
+   */
+  repair?: (issue: Issue) => void;
 };
 
 export function parseTemplate(
@@ -50,7 +55,12 @@ export function parseTemplate(
   normalized = plainLocals(normalized);
   const flows = buildBlocks(source, normalized);
   if (!flows.ok) return flows;
-  const tree = buildTree(flows.value, normalized, createLocator(source));
+  const tree = buildTree(
+    flows.value,
+    normalized,
+    createLocator(source),
+    options.repair,
+  );
   if (!tree.ok) return tree;
   return ok(tree.value);
 }

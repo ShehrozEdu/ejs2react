@@ -11,8 +11,11 @@
  */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
-  /** `oneOf`: it names a partial, so test data must use one of these. */
-  | { kind: "string"; oneOf?: readonly string[] }
+  /**
+   * `oneOf`: it names a partial, so test data must use one of these.
+   * `json`: read with `JSON.parse(x)`, so it holds this, as JSON.
+   */
+  | { kind: "string"; oneOf?: readonly string[]; json?: Inferred }
   | { kind: "number" }
   | { kind: "boolean" }
   /**
@@ -69,8 +72,13 @@ const UNKNOWN: Inferred = { kind: "unknown" };
  * and its partial both reading `user`). Objects merge field by field; a
  * field missing on one side becomes optional.
  */
-export function mergeInferred(a: Inferred, b: Inferred): Inferred {
-  const merged = mergeKinds(a, b);
+export function mergeInferred(
+  a: Inferred,
+  b: Inferred,
+  /** How two objects' fields merge: `combineShapes` for the same data. */
+  fields: (a: Shape, b: Shape) => Shape = mergeShapes,
+): Inferred {
+  const merged = mergeKinds(a, b, fields);
   const by = opaqueBy(a) ?? opaqueBy(b);
   const out = by === undefined ? merged : asOpaque(merged, by);
   return isWhole(a) || isWhole(b) ? asWhole(out) : out;
@@ -147,14 +155,18 @@ export function asWhole(t: Inferred): Inferred {
     : t;
 }
 
-function mergeKinds(a: Inferred, b: Inferred): Inferred {
+function mergeKinds(
+  a: Inferred,
+  b: Inferred,
+  merge: (a: Shape, b: Shape) => Shape,
+): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
   if (a.kind === "function" && b.kind === "function") {
     const out: Inferred = { kind: "function" };
     const result =
       a.result && b.result
-        ? mergeInferred(a.result, b.result)
+        ? mergeInferred(a.result, b.result, merge)
         : (a.result ?? b.result);
     if (result) out.result = result;
     if (a.takesData || b.takesData) out.takesData = true;
@@ -167,14 +179,14 @@ function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "object" && b.kind === "object") {
     const out: Inferred = {
       kind: "object",
-      fields: mergeShapes(a.fields, b.fields),
+      fields: merge(a.fields, b.fields),
     };
     if (a.orString || b.orString) out.orString = true;
     const id = a.id ?? b.id;
     if (id !== undefined) out.id = id;
     const index =
       a.index && b.index
-        ? mergeInferred(a.index, b.index)
+        ? mergeInferred(a.index, b.index, merge)
         : (a.index ?? b.index);
     if (index) out.index = index;
     return out;
@@ -183,7 +195,7 @@ function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "object" && isText(b)) return { ...a, orString: true };
   if (b.kind === "object" && isText(a)) return { ...b, orString: true };
   if (a.kind === "array" && b.kind === "array") {
-    return { kind: "array", of: mergeInferred(a.of, b.of) };
+    return { kind: "array", of: mergeInferred(a.of, b.of, merge) };
   }
   if (a.kind === "printable" && (b.kind === "string" || b.kind === "number"))
     return b;
@@ -191,7 +203,11 @@ function mergeKinds(a: Inferred, b: Inferred): Inferred {
     return a;
   // `new Date(created)` and `<%= created %>`: an ISO string, most likely
   if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
-  if (a.kind === "string" && b.kind === "string") return a.oneOf ? a : b;
+  if (a.kind === "string" && b.kind === "string") {
+    const out = { ...b, ...a };
+    if (a.json && b.json) out.json = mergeInferred(a.json, b.json, merge);
+    return out;
+  }
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
 }
@@ -232,7 +248,8 @@ function withNullable(f: Field, x: Field, y: Field): Field {
 /**
  * Combine the data needs of several templates that get the SAME data (a page
  * and its partials). Unlike `mergeShapes`, a key missing on one side is not
- * made optional: that side just doesn't use it.
+ * made optional: that side just doesn't use it. Nor is one inside an object:
+ * the page reads `user.id` and its menu `user.cart`, of the same user.
  */
 export function combineShapes(a: Shape, b: Shape): Shape {
   const out: Shape = { ...a };
@@ -241,7 +258,7 @@ export function combineShapes(a: Shape, b: Shape): Shape {
     out[key] = x
       ? withNullable(
           {
-            type: mergeInferred(x.type, y.type),
+            type: mergeInferred(x.type, y.type, combineShapes),
             optional: x.optional && y.optional,
           },
           x,
@@ -289,7 +306,10 @@ export function printType(
     case "function":
       // Helpers from app.locals: we only know they're called. `any` keeps the
       // generated code compiling until someone writes the real signature.
-      return "(...args: any[]) => any";
+      // A list or an object it gives: what the page reads of it is known.
+      return t.result?.kind === "array" || t.result?.kind === "object"
+        ? `(...args: any[]) => ${printType(t.result, indent, named)}`
+        : "(...args: any[]) => any";
     case "self":
       return t.id;
     case "array": {

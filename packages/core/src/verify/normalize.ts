@@ -49,7 +49,10 @@ export function normalizeHtml(
   options: NormalizeOptions = {},
 ): NormNode[] {
   const root = asDocument ? parse(html) : parseFragment(html);
-  const converted = convert(root.childNodes);
+  const parsed = convert(root.childNodes);
+  const converted = options.ignoreShellAttributes
+    ? parsed.map(startToHead)
+    : parsed;
   const tree = cleanChildren(
     options.dropTags ? dropTags(converted, options.dropTags) : converted,
     false,
@@ -78,6 +81,47 @@ function withoutShellAttributes(nodes: NormNode[]): NormNode[] {
       ? { ...n, attrs: [], children: withoutShellAttributes(n.children) }
       : n,
   );
+}
+
+/** What the parser puts in <head> when a page has no <head> or <body> tag. */
+const HEAD_CONTENT = new Set([
+  "base",
+  "link",
+  "meta",
+  "noscript",
+  "script",
+  "style",
+  "title",
+]);
+
+/**
+ * App mode renders a page without <head> and <body>, so for the parser a
+ * script at the very start of the body is still in the head. In the app it's
+ * one place either way: put it there on both sides, in the same order.
+ */
+function startToHead(html: NormNode): NormNode {
+  if (html.type !== "element" || html.tag !== "html") return html;
+  const isBlank = (n: NormNode) => n.type === "text" && n.value.trim() === "";
+  const body = html.children.find(
+    (n) => n.type === "element" && n.tag === "body",
+  );
+  if (body?.type !== "element") return html;
+  const visible = body.children.findIndex(
+    (n) => !isBlank(n) && !(n.type === "element" && HEAD_CONTENT.has(n.tag)),
+  );
+  const end = visible < 0 ? body.children.length : visible;
+  const start = body.children.slice(0, end).filter((n) => !isBlank(n));
+  if (start.length === 0) return html;
+  return {
+    ...html,
+    children: html.children.map((n) =>
+      n === body
+        ? { ...body, children: body.children.slice(end) }
+        : n.type === "element" && n.tag === "head"
+          ? { ...n, children: [...n.children, ...start] }
+          : n,
+    ),
+  };
 }
 
 /** parse5 tree → NormNode, dropping comments/doctypes, unwrapping raw wrappers. */

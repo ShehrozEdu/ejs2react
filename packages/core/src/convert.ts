@@ -118,7 +118,12 @@ export type ConvertResult = {
   templates: string[];
 };
 
-type Graph = { parsed: Map<string, Parsed>; sources: Record<string, string> };
+type Graph = {
+  parsed: Map<string, Parsed>;
+  sources: Record<string, string>;
+  /** HTML mistakes in the page, read as browsers do. */
+  repairs: Issue[];
+};
 
 type Parsed = {
   path: string;
@@ -146,13 +151,16 @@ export async function convertTemplate(
     input.list,
   );
   if (!attempt.ok) {
-    // If splicing didn't balance the page, a partial's own error explains it best.
-    const own = [...layouts.values()].find((e) => e !== undefined);
-    if (own && attempt.error.code === "UNBALANCED_HTML") {
-      return err({
-        ...own,
-        message: `${own.message} (ejs2react also tried splicing this partial into the page as a layout partial; the page is still unbalanced.)`,
-      });
+    // Splicing didn't balance the page. The same mistake in a partial alone:
+    // it's made there. Else (a footer that closes <body>) it's in the page.
+    if (attempt.error.code === "UNBALANCED_HTML") {
+      const mistake = (e: Issue): string => e.message.replace(/line \d+/, "");
+      for (const own of layouts.values())
+        if (own && mistake(own) === mistake(attempt.error))
+          return err({
+            ...own,
+            message: `${own.message} (ejs2react also tried splicing this partial into the page as a layout partial; the page is still unbalanced.)`,
+          });
     }
     return attempt;
   }
@@ -265,7 +273,7 @@ export async function convertTemplate(
     return joinPath(dir, componentName(rel));
   };
   const files: ConvertedFile[] = [];
-  const warnings: Issue[] = [];
+  const warnings: Issue[] = [...graph.repairs];
   for (const file of parsed.values()) {
     const self = moduleOf(file.path);
     const usedNames = new Set<string>([componentName(file.path)]);
@@ -440,6 +448,7 @@ function parseGraph(
     return source;
   };
 
+  const repairs: Issue[] = [];
   const queue = [entry];
   for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
     if (parsed.has(path)) continue;
@@ -452,7 +461,13 @@ function parseGraph(
       });
     }
     sources[path] = source;
-    const own = parseTemplate(source, { file: path, inline });
+    const own = parseTemplate(source, {
+      file: path,
+      inline,
+      ...(path === entry
+        ? { repair: (i: Issue) => repairs.push({ ...i, file: path }) }
+        : {}),
+    });
     const nodes = own.ok ? expandDynamicIncludes(own.value, path, list) : own;
     if (!nodes.ok)
       return err({ ...nodes.error, file: nodes.error.file ?? path });
@@ -482,7 +497,7 @@ function parseGraph(
     if (missing) return err(missing);
     parsed.set(path, { path, nodes: nodes.value, includes });
   }
-  return ok({ parsed, sources });
+  return ok({ parsed, sources, repairs });
 }
 
 /**

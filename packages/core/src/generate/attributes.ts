@@ -8,6 +8,7 @@ import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
 import { BOOLEAN_ATTRIBUTES } from "../html/elements";
+import { isTypedAttribute } from "./known-attributes";
 import { printed } from "./printed";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
@@ -170,11 +171,15 @@ export function printAttribute(
 
   const name = propName(a.name, ctx);
 
+  const direct = ctx.inSvg || isTypedAttribute(ctx.tag, name);
+
   // Boolean attributes: presence means true, whatever the value says.
-  if (BOOLEAN_ATTRIBUTES.has(lower))
-    return group.some((x) => x.when === undefined)
-      ? name
-      : `${name}={${group.map((x) => asBoolean(x.when ?? "true")).join(" || ")}}`;
+  if (BOOLEAN_ATTRIBUTES.has(lower)) {
+    const always = group.some((x) => x.when === undefined);
+    const there = group.map((x) => asBoolean(x.when ?? "true")).join(" || ");
+    if (!direct) return spread(name, always ? "true" : there);
+    return always ? name : `${name}={${there}}`;
+  }
 
   const print = ({ value }: Attr): string =>
     lower === "style" && value !== null
@@ -187,9 +192,14 @@ export function printAttribute(
     a.when === undefined
       ? print(a)
       : `{${firstThere(group, (x) => inExpression(print(x)))}}`;
-  return JSX_NAME.test(name)
+  return JSX_NAME.test(name) && direct
     ? `${name}=${printed}`
-    : `{...{ ${JSON.stringify(name)}: ${unbrace(printed)} }}`;
+    : spread(name, unbrace(printed));
+}
+
+/** A name JSX or React's types don't take: `{...{ "@click": "…" }}`. */
+function spread(name: string, value: string): string {
+  return `{...{ ${JSON.stringify(name)}: ${value} }}`;
 }
 
 /**

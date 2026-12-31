@@ -23,6 +23,8 @@ export type IssueCode =
   | "RAW_HTML"
   /** An inline `onclick="…"` handler was dropped (React can't take strings). */
   | "INLINE_EVENT_HANDLER"
+  /** An element closed once too often, or not at all: done as a browser does it. */
+  | "REPAIRED_HTML"
   /** A `key` or `ref` attribute: React uses those names itself and never renders them. */
   | "RESERVED_ATTRIBUTE"
   /** A scriptlet with no HTML inside was kept as plain code. */

@@ -1,3 +1,4 @@
+import { printShape } from "./infer/types";
 import { REACT_18 } from "@ejs2react/react18";
 import { describe, expect, it } from "vitest";
 import { convertTemplate, type LoadTemplate } from "./convert";
@@ -230,6 +231,44 @@ async function converted(
 }
 
 const ATTRIBUTES = `<input name="q" autocorrect="off"><a href="/de" hreflang="de" itemref="p">x</a><img src="/a.png" fetchpriority="high"><button popovertarget="p" popovertargetaction="show">b</button><div id="p" itemid="urn:1">p</div><video src="/v.mp4" controlslist="nodownload" disablepictureinpicture disableremoteplayback></video>`;
+
+it("a page and its partial read different fields of one object: both are there", async () => {
+  const r = await convertTemplate({
+    entry: "a.ejs",
+    load: loader({
+      "a.ejs":
+        "<%- include('nav') %><p id='<%= user._id %>'><%= list.map(x => x.a).join() %></p>",
+      "nav.ejs":
+        "<% if (user.cart.length) { %><b><%= user.cart.length %></b><% } %>",
+    }),
+  });
+  if (!r.ok) throw new Error(r.error.message);
+  expectProven(r.value.report);
+  expect(printShape(r.value.props)).toMatch(/_id: string;\n\s*cart: /);
+});
+
+it("app mode: a script at the start of <body> isn't a difference, its order is", async () => {
+  const r = await convertTemplate({
+    entry: "a.ejs",
+    load: loader({
+      "a.ejs":
+        "<html><head><script>a()</script></head><body>\n<!-- x --><script>b()</script><h1><%= t %></h1><script>c()</script></body></html>",
+    }),
+    shell: "fragment",
+  });
+  if (!r.ok) throw new Error(r.error.message);
+  expectProven(r.value.report);
+  const shell = { ignoreShellAttributes: true };
+  const page = (head: string, body: string) =>
+    normalizeHtml(
+      `<html><head>${head}</head><body>${body}<p>x</p></body></html>`,
+      true,
+      shell,
+    );
+  const [a, b] = ["<script>a()</script>", "<script>b()</script>"];
+  expect(diffTrees(page(a, b), page(a + b, ""))).toEqual([]);
+  expect(diffTrees(page(a, b), page(b, a))).not.toEqual([]);
+});
 
 describe("locals.x", () => {
   it("is x, so TypeScript knows it's there after the check", async () => {
@@ -1030,7 +1069,7 @@ describe("types of what a page uses (ADR-059)", () => {
       entry: "a.ejs",
       load: loader({
         "a.ejs":
-          "<% xs.forEach(x => { %><b><%= x.t %></b><% }) %><script>go(<%- JSON.stringify(xs || []) %>)</script>",
+          "<% xs.forEach(x => { %><b><%= x.t %></b><% }) %><script>go(<%- JSON.stringify(xs || []) %>, <%- JSON.stringify(ys.zs) || '[]' %>)</script><i><%= ys.zs.map(z => z.q) %></i>",
       }),
     });
     if (!r.ok) throw new Error(r.error.message);
@@ -1047,5 +1086,97 @@ describe("types of what a page uses (ADR-059)", () => {
     });
     if (!r.ok) throw new Error(r.error.message);
     expect(r.value.files[0]?.component.code).toMatch(/\|\| xs\[0\]\)!\s*\.id/);
+  });
+});
+
+describe("what React's types don't know", () => {
+  const code = async (source: string): Promise<string> => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value.files[0]?.component.code ?? "";
+  };
+
+  it("an attribute of the page's own goes in through a spread", async () => {
+    const out = await code(
+      '<a href="/x" searchdata="a b" title="t">x</a><p disabled>y</p><td-x foo="1"></td-x>',
+    );
+    expect(out).toMatch(
+      /href="\/x"\s+{\.\.\.{ searchdata: "a b" }}\s+title="t"/,
+    );
+    expect(out).toContain("<p {...{ disabled: true }}>");
+  });
+
+  it("what JSON.parse gives has no type, and neither has a callback's item", async () => {
+    const out = await code(
+      "<% let xs = []; try { xs = JSON.parse(s); } catch {} %><% xs.forEach(function (x) { %><i><%= x.t %></i><% }) %><%= JSON.parse(p).filter(q => q.on).length %>",
+    );
+    expect(out).toContain("(q: any) =>");
+    expect(out).toMatch(/xs\.map\(\(x: any\b/);
+  });
+
+  it("a date minus a date is a number, like in JavaScript", async () => {
+    expect(
+      await code(
+        "<b><%= new Date() - new Date(at) > 10 ? 'old' : 'new' %></b>",
+      ),
+    ).toContain("+new Date() - +new Date(at)");
+  });
+});
+
+describe("HTML mistakes browsers forgive (ADR-065)", () => {
+  const run = async (
+    files: Record<string, string>,
+  ): Promise<{ verified: boolean | undefined; repairs: string[] }> => {
+    const r = await convertTemplate({ entry: "a.ejs", load: loader(files) });
+    if (!r.ok) throw new Error(r.error.message);
+    return {
+      verified: r.value.report?.verified,
+      repairs: r.value.warnings
+        .filter((w) => w.code === "REPAIRED_HTML")
+        .map((w) => w.message),
+    };
+  };
+
+  it.each([
+    ["one </div> too many", "<main><div><%= x %></div></div></main><p>y</p>"],
+    ["one too few", "<section><div><b><%= x %></b></section><p>y</p>"],
+    ["never closed", "<div><section><%= x %></section>"],
+    [
+      "too few, several deep",
+      "<main><div><ul><li><%= x %></ul></main><i>y</i>",
+    ],
+  ])("%s: the same page as in the browser", async (_, source) => {
+    const { verified, repairs } = await run({ "a.ejs": source });
+    expect(verified).toBe(true);
+    expect(repairs).toHaveLength(1);
+  });
+
+  it("with a header and a footer that open and close the page", async () => {
+    const { verified, repairs } = await run({
+      "a.ejs":
+        "<%- include('h') %><main><%= x %></div></main><%- include('f') %>",
+      "h.ejs": "<!DOCTYPE html><html><body>",
+      "f.ejs": "</body></html>",
+    });
+    expect(verified).toBe(true);
+    expect(repairs).toHaveLength(1);
+  });
+
+  it("not in an if, not in a partial, not for <p>, <b> or a table", async () => {
+    for (const source of [
+      "<div><% if (x) { %></div><% } %>",
+      "<i>a</i></p>",
+      "<div><b>a</div>",
+      "<table><tr><td><div>a</td></tr></table>",
+    ]) {
+      const r = await convertTemplate({
+        entry: "a.ejs",
+        load: loader({ "a.ejs": source }),
+      });
+      expect(r.ok ? source : r.error.code).toBe("UNBALANCED_HTML");
+    }
   });
 });

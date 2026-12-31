@@ -101,6 +101,33 @@ const CLOSES_P = new Set([
   "ul",
 ]);
 
+/**
+ * Block elements browsers treat alike when one is closed too often (ignored)
+ * or not at all (closed with the element around it). Others have rules of
+ * their own (`</p>` alone makes a paragraph, a `<b>` goes on in the next
+ * element): those stay an error.
+ */
+const PLAIN_BLOCKS = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "center",
+  "details",
+  "div",
+  "dl",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "header",
+  "main",
+  "nav",
+  "ol",
+  "section",
+  "ul",
+]);
+
 type State =
   | "data"
   | "tagName"
@@ -125,12 +152,16 @@ const isLetter = (c: string | undefined): boolean =>
   c !== undefined && /[A-Za-z]/.test(c);
 const isSpace = (c: string): boolean => /\s/.test(c);
 
+/** Told about each mistake that was read as a browser reads it. */
+type Repair = (issue: Issue) => void;
+
 export function buildTree(
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
   locate: Locator,
+  repair?: Repair,
 ): Result<Node[], Issue> {
-  return buildSequence(flows, tokens, locate, false, true);
+  return buildSequence(flows, tokens, locate, false, true, repair);
 }
 
 function buildSequence(
@@ -139,8 +170,10 @@ function buildSequence(
   locate: Locator,
   inSvg: boolean,
   isRoot: boolean,
+  /** Only for the top level: elsewhere the end tag may belong outside. */
+  repair?: Repair,
 ): Result<Node[], Issue> {
-  const b = new SequenceBuilder(tokens, locate, inSvg);
+  const b = new SequenceBuilder(tokens, locate, inSvg, repair);
   const fed = feed(b, flows, tokens);
   return fed.ok ? b.finish(isRoot) : fed;
 }
@@ -241,6 +274,7 @@ class SequenceBuilder {
     private readonly tokens: readonly EjsToken[],
     private readonly locate: Locator,
     private readonly svgBase: boolean,
+    private readonly repair?: Repair,
   ) {}
 
   inSvg(): boolean {
@@ -723,6 +757,14 @@ class SequenceBuilder {
     while (this.stack.length > 0) {
       const top = this.stack.pop();
       if (top && !OPTIONAL_END.has(top.tag)) {
+        if (
+          this.repaired(
+            top.tag,
+            `<${top.tag}> is never closed: browsers close it at the end of the page.`,
+            top.loc,
+          )
+        )
+          continue;
         return err({
           code: "UNBALANCED_HTML",
           message: isRoot
@@ -793,6 +835,14 @@ class SequenceBuilder {
     let i = this.stack.length - 1;
     while (i >= 0 && this.stack[i]?.tag !== tag) i--;
     if (i < 0) {
+      if (
+        this.repaired(
+          tag,
+          `</${tag}> closes nothing: there is one too many, or an opening <${tag}> is missing. Browsers ignore it, and so does the React page.`,
+          loc,
+        )
+      )
+        return;
       this.fail(
         "UNBALANCED_HTML",
         `</${tag}> has no matching <${tag}> in the same block. JSX needs each element to open and close in the same if/loop block (or the same file).`,
@@ -802,16 +852,37 @@ class SequenceBuilder {
     }
     const stillOpen = this.stack
       .slice(i + 1)
-      .find((e) => !OPTIONAL_END.has(e.tag));
-    if (stillOpen) {
+      .filter((e) => !OPTIONAL_END.has(e.tag));
+    const [first] = stillOpen;
+    if (
+      first &&
+      (PLAIN_BLOCKS.has(tag) || tag === "body") &&
+      stillOpen.every((e) => PLAIN_BLOCKS.has(e.tag)) &&
+      this.repaired(
+        first.tag,
+        `<${first.tag}> is never closed: browsers close it at the </${tag}> on line ${loc.line}, and so does the React page.`,
+        first.loc,
+      )
+    ) {
+      this.stack.length = i;
+      return;
+    }
+    if (first) {
       this.fail(
         "UNBALANCED_HTML",
-        `</${tag}> closes <${tag}>, but <${stillOpen.tag}> (line ${stillOpen.loc.line}) is still open.`,
+        `</${tag}> closes <${tag}>, but <${first.tag}> (line ${first.loc.line}) is still open.`,
         loc,
       );
       return;
     }
     this.stack.length = i;
+  }
+
+  /** Whether this mistake is one browsers have a simple rule for. */
+  private repaired(tag: string, message: string, loc: Loc): boolean {
+    if (!this.repair || !PLAIN_BLOCKS.has(tag)) return false;
+    this.repair({ code: "REPAIRED_HTML", message, loc });
+    return true;
   }
 
   // ── attributes ───────────────────────────────────────────────────────────

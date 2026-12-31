@@ -137,6 +137,11 @@ function makeValue(
     case "string":
       // each list item names the next partial, so all of them are rendered
       if (t.oneOf) return t.oneOf[around.nth % t.oneOf.length];
+      if (t.json)
+        return JSON.stringify(
+          // most JSON kept as text is a list
+          t.json.kind === "unknown" ? [] : makeValue(t.json, mode, key, around),
+        );
       return makeText(mode, key, around.nth);
     case "printable":
     case "unknown":
@@ -157,12 +162,16 @@ function makeValue(
             ? Date.UTC(2024, 2, pick([9, 2, 20], around.nth), 14, 5)
             : Date.UTC(2023, 11, 31),
       );
-    case "function":
+    case "function": {
       // `if (can("edit"))`, `price("a") > 5`: both ways
       if (t.result?.kind === "boolean" || t.result?.kind === "number") {
         const result = makeValue(t.result, mode, key, around);
         return () => result;
       }
+      // a list, an object, a date: a new one each time, like most functions
+      const { result } = t;
+      if (result && ["array", "object", "date"].includes(result.kind))
+        return () => makeValue(result, mode, key, around);
       // Helpers: echo the arguments so their output shows up in the HTML.
       return (...args: unknown[]) =>
         args
@@ -174,6 +183,7 @@ function makeValue(
               : JSON.stringify(a),
           )
           .join(" ");
+    }
     case "array": {
       // a tree ends somewhere: its leaves have no children
       const tree = t.of.kind === "self" ? around.trees.get(t.of.id) : undefined;

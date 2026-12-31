@@ -73,6 +73,7 @@ describe("Issue", () => {
       | "UNDETECTED_FIELD"
       | "RAW_HTML"
       | "INLINE_EVENT_HANDLER"
+      | "REPAIRED_HTML"
       | "RESERVED_ATTRIBUTE"
       | "KEPT_CODE"
       | "DOCUMENT_ATTRIBUTES"
