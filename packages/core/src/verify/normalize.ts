@@ -261,16 +261,38 @@ function isImagePreload(n: Extract<NormNode, { type: "element" }>): boolean {
 }
 
 /** Rank of each <head> child kind, in the order React 19 emits them. */
-const HEAD_ORDER = ["meta", "title", "base", "link", "style", "script"];
+const HEAD_ORDER = [
+  "charset",
+  "viewport",
+  "meta",
+  "title",
+  "base",
+  "link",
+  "style",
+  "script",
+  "async script",
+];
+
+function headKind(n: NormNode): string {
+  if (n.type !== "element") return "";
+  const attr = (name: string) => n.attrs.find(([k]) => k === name)?.[1];
+  if (n.tag === "meta" && attr("charset") !== undefined) return "charset";
+  if (n.tag === "meta" && attr("name") === "viewport") return "viewport";
+  if (n.tag === "script" && attr("async") !== undefined && attr("src"))
+    return "async script";
+  return n.tag;
+}
 
 /**
- * React 19 manages <head> itself: it emits <meta>/<title> before stylesheet
- * <link>s and scripts, whatever order the JSX used. Head order doesn't change
- * the page, except stylesheet/script order, which a *stable* sort keeps.
+ * React 19 manages <head> itself: it emits the charset, the viewport, other
+ * <meta>s and <title> before stylesheet <link>s and scripts, whatever order
+ * the JSX used. Head order doesn't change the page, except stylesheet/script
+ * order, which a *stable* sort keeps. An async script runs whenever it has
+ * loaded, so its place says nothing.
  */
 function orderHead(children: NormNode[]): NormNode[] {
   const rank = (n: NormNode): number => {
-    const i = n.type === "element" ? HEAD_ORDER.indexOf(n.tag) : -1;
+    const i = HEAD_ORDER.indexOf(headKind(n));
     return i < 0 ? HEAD_ORDER.length : i;
   };
   return children

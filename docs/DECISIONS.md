@@ -539,3 +539,31 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision (attributes):** `title={x ?? ""}`. A `for…of` whose items could be letters goes through `Array.from`.
 - **Alternatives:** refuse every template that calls `sort()` (many real pages do); write the kept HTML into the open document (no second request, but Back stops working); have `/api` answer without running the route (which view it renders is only known by running it).
 - **Limit:** with several server processes, the page load may reach another one: the route runs again, like before.
+
+## ADR-058: An `if` inside a tag, and blocks inside a script
+
+- **Context:** the first real apps we didn't write (StreamFlow, DVinyl, a small shop; 198 templates). 0.1.2 refused 68 of them, 50 for an `if` in a tag that prints a value: `<div <% if (x) { %>data-id="<%= id %>"<% } %>>`.
+- **Decision (attributes):** each attribute gets its condition: `data-id={x ? (id ?? "") : undefined}`. The two sides of an if/else can name the same attribute; they become one, because JSX allows a name once.
+- **Decision (raw text):** `if` and loops inside `<script>`, `<style>`, `<title>` and `<textarea>` become one template literal.
+- **Decision (names):** a page called `date.ejs` or `error.ejs` doesn't hide a global the code needs (`DateView`). The proof compares `<head>` in the order React writes it.
+- **Alternatives:** two copies of the element, one per branch (its children twice, and 2ⁿ copies for n conditions).
+- **Limit:** a tag name printed by EJS, and half a tag inside an `if`, are still refused.
+
+## ADR-059: ejs-mate layouts, and helpers grouped in an object
+
+- **Context:** `<% layout('main') %>` is common in Express apps, and so is `app.locals.helpers = { money, date }`.
+- **Decision (layouts):** the page is put into its layout where the layout prints `body`, before converting. The proof renders the original in the same way. A layout with its own layout is refused.
+- **Decision (server):** the engine is ejs-mate or ejs-locals, so the server looks up the EJS inside it to watch what a page reads (ADR-052).
+- **Decision (helpers):** `helpers.money(x)` is a known call, named with a dot. The whole group is imported in the browser, under the same rules as single helpers.
+- **Alternatives:** a layout as a React component with `children` (nicer, but `body` can be in an attribute or a script, and the proof would compare two different trees).
+
+## ADR-060: Works in a browser, not only in the proof: StreamFlow
+
+- **Context:** 11 of StreamFlow's 12 pages were proven, and only 3 of 25 steps were the same in Chrome. The proof compares HTML. These four bugs are about what happens after it.
+- **Found (`/api`):** StreamFlow has 73 routes of its own under `/api`. Our server took them for page requests, so its clock, stats and donor list got a 404.
+- **Decision (`/api`):** a request is ours only with `X-Ejs2react: 1`, which the converted pages send. Everything else under `/api` reaches the app's own route. Another site can't send that header with a visitor's cookies without asking first, so this is also stricter than before.
+- **Alternatives:** another prefix, `/__ejs2react` (safe too, but proxies and docs already know `/api`); look for `/api` routes in the scan (wrong when they're added in a way we don't see).
+- **Found (Tailwind's CDN script):** it keeps the list of classes in one variable. A change to the page while it works replaces that list, and most of the CSS is never made: hidden messages were visible. **Decision:** after a script that starts Tailwind or changes its config, the next one waits for its `<style>` (at most 3 seconds).
+- **Found (stylesheets):** React leaves `<link rel="stylesheet">` inside the page, after the styles a script adds to `<head>`, so another rule won. **Decision:** before the scripts run, copies go in `<head>` and React's own are switched off. The scripts wait for them, like in a browser (at most 5 seconds).
+- **Found (`onerror`):** React leaves out `src=""`, so an image's fallback never came. **Decision:** `imageHandlers` asks the image once whether it has already failed.
+- **Limit:** a page without scripts of its own keeps its stylesheets where React puts them; nothing else adds styles there.

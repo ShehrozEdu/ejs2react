@@ -26,6 +26,24 @@ var b = document.getElementById("button");
 b.addEventListener("click", function () { b.textContent = "clicked"; });`,
   "/broken.js": `document.addEventListener("DOMContentLoaded", function () { throw new Error("mine"); });`,
   "/index-lib.js": `log("lib");`,
+  // Like Tailwind's CDN script: it lists the classes, makes the CSS a moment
+  // later (from one shared list), and a change to the page replaces that list
+  "/tailwind.js": `
+var seen = new Set(), made = new Set(), list = [], style, config = {};
+window.tailwind = { get config() { return config; }, set config(c) { config = c; build(true); } };
+async function build(all) {
+  if (all) { seen.clear(); made.clear(); }
+  var found = [];
+  document.querySelectorAll("[class]").forEach(function (e) { if (!seen.has(e.className)) found.push(e.className); });
+  if (!all && found.length === 0 && style) return;
+  found.forEach(function (c) { seen.add(c); });
+  list = found;
+  await new Promise(function (done) { setTimeout(done, 50); });
+  list.forEach(function (c) { made.add(c); });
+  if (!style) { style = document.createElement("style"); document.head.append(style); }
+  style.textContent = "/* " + (config.name || "") + ": " + [...made].join(" ") + " */ .box { color: rgb(1, 2, 3); }";
+}
+new MutationObserver(function () { build(false); }).observe(document.documentElement, { childList: true, subtree: true });`,
 };
 
 const APP = `import { StrictMode } from "react";
@@ -50,7 +68,16 @@ const Scripted = ({ n }) => <>
   <i id="end" />
 </>;
 const Plain = ({ n }) => <><h1>plain {n}</h1><a href="/scripted">scripted</a><a href="/plain?2" id="p2">p2</a></>;
-const VIEWS = { scripted: { component: Scripted, props: {} }, plain: { component: Plain, props: {} } };
+const Styled = () => <>
+  <link rel="stylesheet" href="/page.css" />
+  <style dangerouslySetInnerHTML={{ __html: ".box { color: rgb(8, 8, 8); font-weight: 700; }" }} />
+  <script src="/tailwind.js" />
+  {inline("tailwind.config = { name: 'mine' }")}
+  {inline("document.documentElement.className = 'late'; log('css ' + getComputedStyle(document.querySelector('.box')).marginLeft)")}
+  <h1 className="box">styled</h1>
+  <style id="later" dangerouslySetInnerHTML={{ __html: ".x {}" }} />
+</>;
+const VIEWS = { styled: { component: Styled, props: {} }, scripted: { component: Scripted, props: {} }, plain: { component: Plain, props: {} } };
 createRoot(document.getElementById("root")).render(<StrictMode><Ejs2ReactApp views={VIEWS} helpers={{}} /></StrictMode>);`;
 
 let server: Server;
@@ -71,7 +98,11 @@ beforeAll(async () => {
   const script = bundle.outputFiles[0]?.text ?? "";
   // the pages, like the converted server: /api, or the app with its data in it
   const page = (url: string) => ({
-    view: /scripted|save/.test(url) ? "scripted" : "plain",
+    view: /scripted|save/.test(url)
+      ? "scripted"
+      : url === "/styled"
+        ? "styled"
+        : "plain",
     data: { n: url },
   });
   server = createServer((req, res) => {
@@ -80,7 +111,13 @@ beforeAll(async () => {
     if (file !== undefined) {
       res.setHeader("Content-Type", "text/javascript");
       setTimeout(() => res.end(file), url === "/slow.js" ? 150 : 0);
-    } else if (url.startsWith("/api/")) {
+    } else if (url === "/page.css") {
+      res.setHeader("Content-Type", "text/css");
+      setTimeout(
+        () => res.end(".box { color: rgb(9, 9, 9); margin-left: 7px; }"),
+        100,
+      );
+    } else if (url.startsWith("/api/") && req.headers["x-ejs2react"] === "1") {
       res.setHeader("Content-Type", "application/json");
       res.setHeader("X-Ejs2react", "1");
       res.end(JSON.stringify(page(url.slice(4))));
@@ -191,6 +228,31 @@ describe("a page's own scripts", () => {
     await page.waitForSelector("text=plain /plain");
     expect(await doc(page)).not.toBe(before);
     expect(await logged(page)).toEqual(["lib"]);
+    await page.close();
+  });
+
+  it("stylesheets are in <head>, before a script's own; Tailwind sees every class", async (ctx) => {
+    await open("/styled", ctx.skip);
+    await page.waitForFunction(
+      "[...document.head.querySelectorAll('style')].some((s) => /mine:.*late/.test(s.textContent))",
+    );
+    // the script waited for the stylesheet, like in a browser
+    expect(await logged(page)).toEqual(["lib", "css 7px"]);
+    expect(
+      await page.evaluate(
+        `[...document.styleSheets].map((s) => s.href ? new URL(s.href).pathname : s.ownerNode.parentElement.tagName + " " + s.ownerNode.textContent)`,
+      ),
+    ).toEqual([
+      "/page.css",
+      "HEAD .box { color: rgb(8, 8, 8); font-weight: 700; }",
+      "HEAD /* mine: box late */ .box { color: rgb(1, 2, 3); }",
+      "DIV .x {}", // it was in the page, and stays there
+    ]);
+    expect(
+      await page.evaluate(
+        "getComputedStyle(document.querySelector('.box')).color",
+      ),
+    ).toBe("rgb(1, 2, 3)");
     await page.close();
   });
 

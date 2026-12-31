@@ -98,8 +98,10 @@ export function opaqueFields(
 ): { path: string; by: string }[] {
   const out: { path: string; by: string }[] = [];
   const visit = (t: Inferred, path: string): void => {
+    // printed whole (JSON.stringify): all of it is sent, so nothing is missing
+    if (isWhole(t)) return;
     if (t.kind === "array") visit(t.of, `${path}[]`);
-    if (t.kind !== "object" || t.whole) return;
+    if (t.kind !== "object") return;
     if (t.opaque !== undefined) out.push({ path, by: t.opaque });
     if (t.index) visit(t.index, `${path}[key]`);
     out.push(...opaqueFields(t.fields, `${path}.`));
@@ -107,6 +109,13 @@ export function opaqueFields(
   for (const [key, field] of Object.entries(shape))
     visit(field.type, prefix + key);
   return out;
+}
+
+/** An object of functions only (`app.locals.helpers`): it can't be sent. */
+export function isHelperGroup(t: Inferred): boolean {
+  if (t.kind !== "object" || t.index) return false;
+  const fields = Object.values(t.fields);
+  return fields.length > 0 && fields.every((f) => f.type.kind === "function");
 }
 
 const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;

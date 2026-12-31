@@ -84,8 +84,9 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
     res = await fetch(`/api${url}`, {
       ...init,
       credentials: "same-origin",
-      // "text/html": routes that use res.format() pick their page branch
-      headers: { Accept: "text/html", ...init?.headers },
+      // "text/html": routes that use res.format() pick their page branch.
+      // X-Ejs2react: this is us, not the app's own /api
+      headers: { Accept: "text/html", "X-Ejs2react": "1", ...init?.headers },
     });
   } catch (e: unknown) {
     return {

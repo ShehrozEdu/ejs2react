@@ -25,7 +25,7 @@ export function satisfyStrict(source: string): string {
       (ts.isPropertyAccessExpression(node) ||
         ts.isElementAccessExpression(node)) &&
       !node.questionDotToken &&
-      (isFindCall(node.expression) || isIndexed(node.expression))
+      mayFindNothing(node.expression)
     ) {
       inserts.push({ at: node.expression.getEnd(), text: "!" });
     }
@@ -39,6 +39,20 @@ export function satisfyStrict(source: string): string {
   for (const { at, text } of inserts.sort((a, b) => b.at - a.at))
     out = `${out.slice(0, at)}${text}${out.slice(at)}`;
   return out;
+}
+
+/** `xs.find(…)`, `xs[0]`, and `(xs.find(…) || xs[0])`. */
+function mayFindNothing(e: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(e)) {
+    const inner = e.expression;
+    return (
+      ts.isBinaryExpression(inner) &&
+      (inner.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        inner.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) &&
+      mayFindNothing(inner.right)
+    );
+  }
+  return isFindCall(e) || isIndexed(e);
 }
 
 /** `name[0]`, `rows[i]` (not `user["name"]`, a field). */

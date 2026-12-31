@@ -10,7 +10,7 @@
 
 import { isBuiltin } from "node:module";
 import { posix } from "node:path";
-import type { Shape } from "@ejs2react/core";
+import { isHelperGroup, type Shape } from "@ejs2react/core";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
 import { packageName, renderHelpersModule } from "./helpers";
 import {
@@ -171,7 +171,8 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   const viewProps: Record<string, { props: Shape }> = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
-    if (output) viewProps[page.template] = { props: output.props };
+    if (output)
+      viewProps[page.template] = { props: withoutHelpers(output.props) };
   }
   out.set(
     "apps/server/ejs2react/server.cjs",
@@ -462,6 +463,13 @@ export function startPaths(scan: AppScan): string[] {
     )
       paths.add(r.path);
   return [...paths];
+}
+
+/** The browser has its own `helpers` object: the server doesn't send one. */
+function withoutHelpers(props: Shape): Shape {
+  return Object.fromEntries(
+    Object.entries(props).filter(([, field]) => !isHelperGroup(field.type)),
+  );
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

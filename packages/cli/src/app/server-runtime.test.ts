@@ -258,7 +258,7 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
   return app;
 }
 
-const page = { headers: { Accept: "text/html" } };
+const page = { headers: { Accept: "text/html", "X-Ejs2react": "1" } };
 
 describe("ejs2react server runtime", () => {
   it("res.render answers the view and only the fields the template reads", async () => {
@@ -290,7 +290,10 @@ describe("ejs2react server runtime", () => {
   it("res.redirect answers { redirect }", async () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
-    const res = await fetch(`${base}/api/login`, { method: "POST" });
+    const res = await fetch(`${base}/api/login`, {
+      method: "POST",
+      headers: { "X-Ejs2react": "1" },
+    });
     expect(await res.json()).toEqual({ redirect: "/users" });
   });
 
@@ -446,7 +449,10 @@ describe("ejs2react server runtime", () => {
       legacy: "views/legacy.ejs",
       html: "<p>Still EJS, &lt;Ann&gt; & Example</p>",
     });
-    const posted = await fetch(`${base}/api/legacy`, { method: "POST" });
+    const posted = await fetch(`${base}/api/legacy`, {
+      method: "POST",
+      headers: { "X-Ejs2react": "1" },
+    });
     expect(await posted.json()).toMatchObject({
       html: "<p>Still EJS, posted & Example</p>",
     });
@@ -456,7 +462,9 @@ describe("ejs2react server runtime", () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));
     for (const name of ["object", "printed", "toJSON"]) {
-      const api = await (await fetch(`${base}/api/untyped/${name}`)).text();
+      const api = await (
+        await fetch(`${base}/api/untyped/${name}`, page)
+      ).text();
       expect(api).not.toMatch(/hunter2|password/);
       expect(JSON.parse(api)).toMatchObject({ legacy: "views/untyped.ejs" });
       const html = await (await openPage(`${base}/untyped/${name}`)).text();
@@ -465,14 +473,14 @@ describe("ejs2react server runtime", () => {
     }
     // only counted by the page: how many there are, nothing in them
     expect(
-      await (await fetch(`${base}/api/untyped/list`)).json(),
+      await (await fetch(`${base}/api/untyped/list`, page)).json(),
     ).toMatchObject({ data: { label: "Team", groups: [{}] } });
   });
 
   it("picks the same fields at every level of a tree; sends printed data whole", async () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
-    expect(await (await fetch(`${base}/api/tree`)).json()).toMatchObject({
+    expect(await (await fetch(`${base}/api/tree`, page)).json()).toMatchObject({
       data: {
         root: {
           name: "a",
@@ -486,7 +494,7 @@ describe("ejs2react server runtime", () => {
         chart: { any: { thing: 1 } },
       },
     });
-    const text = await (await fetch(`${base}/api/tree`)).text();
+    const text = await (await fetch(`${base}/api/tree`, page)).text();
     expect(text).not.toContain("hash");
   });
 
@@ -494,7 +502,7 @@ describe("ejs2react server runtime", () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
     const get = async (name: string): Promise<unknown> =>
-      (await fetch(`${base}/api/untyped/${name}`)).json();
+      (await fetch(`${base}/api/untyped/${name}`, page)).json();
     expect(await get("plain")).toMatchObject({
       data: { label: "Team", groups: [null, null, null] }, // only counted
     });
@@ -516,5 +524,78 @@ describe("ejs2react server runtime", () => {
     expect(await (await openPage(`${base}/old`)).text()).toBe("old page");
     // /api/users is just an unknown URL now: the app's own 404 handler
     expect((await fetch(`${base}/api/users`, page)).status).toBe(404);
+  });
+});
+
+describe("ejs-mate layouts (ADR-059)", () => {
+  it("sends what the page and its layout read, and nothing else", async () => {
+    const { root } = project();
+    writeFileSync(
+      join(root, "views", "layout.ejs"),
+      "<body><%= site %><% if (user.admin) { %><%= user.salary %><% } %><%- body %></body>",
+    );
+    writeFileSync(
+      join(root, "views", "users.ejs"),
+      "<% layout('layout') -%><h1><%= title %></h1>",
+    );
+    const text = { type: { kind: "printable" }, optional: false };
+    writeFileSync(
+      join(root, "ejs2react", "views.json"),
+      JSON.stringify({
+        webDist: "dist",
+        views: {
+          "views/users.ejs": {
+            props: {
+              site: text,
+              title: text,
+              user: {
+                type: {
+                  kind: "object",
+                  fields: {
+                    admin: { type: { kind: "boolean" }, optional: false },
+                    salary: text,
+                  },
+                },
+                optional: false,
+              },
+            },
+          },
+        },
+      }),
+    );
+    // views.json is read when the file is loaded: load it again
+    const server = join(root, "ejs2react", "server.cjs");
+    Reflect.deleteProperty(require.cache, require.resolve(server));
+    const middleware = require(server) as (app: App) => void;
+    const app = express();
+    middleware(app);
+    (app as unknown as { engine: (ext: string, e: unknown) => void }).engine(
+      "ejs",
+      require("ejs-mate"),
+    );
+    app.set("views", join(root, "views"));
+    app.set("view engine", "ejs");
+    app.locals.site = "Example";
+    app.get("/users", (req, res) => {
+      const user = {
+        admin: req.url.includes("admin"),
+        salary: 5000,
+        hash: "x",
+      };
+      res.render("users", { title: "Users", user });
+    });
+    const url = await start(app);
+    const ask = async (path: string): Promise<unknown> =>
+      (await fetch(`${url}${path}`, page)).json();
+    expect(await ask("/api/users")).toEqual({
+      view: "views/users.ejs",
+      data: { site: "Example", title: "Users", user: { admin: false } },
+    });
+    expect(await ask("/api/users?admin")).toMatchObject({
+      data: { user: { admin: true, salary: 5000 } },
+    });
+    // without a build the page itself is still the old one, in its layout
+    const old = await (await fetch(`${url}/users`)).text();
+    expect(old).toBe("<body>Example<h1>Users</h1></body>");
   });
 });

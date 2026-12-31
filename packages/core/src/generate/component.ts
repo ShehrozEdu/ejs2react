@@ -14,6 +14,7 @@ import { err, ok, type Result } from "../result";
 import {
   DOCUMENT_ATTRIBUTES_SOURCE,
   INLINE_HANDLERS_SOURCE,
+  IMAGE_HANDLERS_SOURCE,
   printShellAttributes,
   STYLE_TO_OBJECT_SOURCE,
 } from "./attributes";
@@ -118,6 +119,7 @@ const HELPER_SOURCE: Record<Helper, string> = {
   styleToObject: STYLE_TO_OBJECT_SOURCE,
   escapeHtml: ESCAPE_HTML_SOURCE,
   inlineHandlers: INLINE_HANDLERS_SOURCE,
+  imageHandlers: IMAGE_HANDLERS_SOURCE,
 };
 
 export async function generateComponent(

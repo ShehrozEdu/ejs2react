@@ -1,6 +1,7 @@
 import { REACT_18 } from "@ejs2react/react18";
 import { describe, expect, it } from "vitest";
 import { convertTemplate, type LoadTemplate } from "./convert";
+import { isHelperGroup, opaqueFields } from "./infer/types";
 import { diffTrees, formatDiff } from "./verify/diff";
 import { normalizeHtml } from "./verify/normalize";
 import { renderReact } from "./verify/render-react";
@@ -694,5 +695,331 @@ describe("a component that changes its props", () => {
       { xs: ["a", "b"] },
     );
     expect(r.ok ? "" : r.error.message).toContain("drawn a second time");
+  });
+});
+
+describe("an if inside a tag (ADR-058)", () => {
+  // each one is proven with the generated data, and drawn in both ways here
+  it.each([
+    [
+      "a value",
+      '<a <% if (u) { %>href="<%= u %>"<% } %>>x</a>',
+      'u ? (u ?? "") : undefined',
+    ],
+    [
+      "a field of what it tests",
+      '<a <% if (u) { %>href="/<%= u.id %>"<% } %>>x</a>',
+      'u ? `/${u.id ?? ""}` : undefined',
+    ],
+    [
+      "two attributes",
+      '<a <% if (f) { %>data-a="<%= f.a %>" data-b="<%= JSON.stringify(f.b) %>"<% } %> class="c">x</a>',
+      "data-b={",
+    ],
+    [
+      "the same attribute in both branches",
+      '<a <% if (on) { %>class="a"<% } else { %>class="b"<% } %>>x</a>',
+      'className={on ? "a" : "b"}',
+    ],
+    [
+      "one attribute, three branches",
+      '<a <% if (n > 2) { %>class="a"<% } else if (n > 1) { %>class="b<%= n %>"<% } else { %>id="c"<% } %>>x</a>',
+      "className={",
+    ],
+    [
+      "an attribute that's already there",
+      '<a class="z" <% if (on) { %>class="a"<% } %>>x</a>',
+      'className="z"',
+    ],
+    [
+      "one that comes after it",
+      '<a <% if (on) { %>class="a &amp; b"<% } %> class="z">x</a>',
+      'on ? "a & b" : "z"',
+    ],
+    [
+      "no space after the tag name",
+      '<p<% if (s) { %> style="color: <%= s %>"<% } %>>x</p>',
+      "style={",
+    ],
+    [
+      "an if in an if",
+      '<a <% if (a) { %>id="i" <% if (b) { %>title="<%= b %>"<% } %><% } %>>x</a>',
+      "title={a && b",
+    ],
+    [
+      "checked in both",
+      "<input <% if (a) { %>checked<% } else if (b) { %>checked<% } %>>",
+      "defaultChecked={",
+    ],
+    [
+      "a test with ||",
+      '<a <% if (a || b) { %><% if (c) { %>title="t"<% } %><% } %>>x</a>',
+      "(a || b) && c",
+    ],
+    [
+      "a test with ?:",
+      '<a <% if (a ? b : c) { %>title="t"<% } %>>x</a>',
+      "(a ? b : c) ?",
+    ],
+    [
+      "output in a value",
+      '<a class="b <% if (x) { %>on-<%= x %><% } else { %>off<% } %>">x</a>',
+      "on-${x",
+    ],
+    [
+      "ifs in a value",
+      '<a class="<% if (x) { %>a <% if (y) { %>b-<%= y %><% } %><% } %>">x</a>',
+      "className={",
+    ],
+    [
+      "two in a row",
+      '<a <% if (a) { %>id="<%= a %>"<% } %> <% if (b) { %>title="<%= b %>"<% } %>>x</a>',
+      "title={",
+    ],
+  ])("%s", async (_, source, expected) => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(explain(r.value.report)).not.toMatch(/different|became|failed/);
+    expect(r.value.report?.verified).toBe(true);
+    const code = r.value.files[0]?.component.code ?? "";
+    expect(code.replace(/\s+/g, " ")).toContain(expected);
+  });
+
+  it("an inline handler in both branches is one handler", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          '<a <% if (on) { %>onclick="a()"<% } else { %>onclick="b()"<% } %>>x</a>',
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toContain(
+      'onclick: on ? "a()" : "b()"',
+    );
+  });
+});
+
+describe("found on real apps (ADR-058)", () => {
+  const convert = async (files: Record<string, string>, entry: string) => {
+    const r = await convertTemplate({ entry, load: loader(files) });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  };
+
+  it.each([
+    [
+      "an if",
+      "<script><% if (on) { %>go('<%= x %>');<% } else { %>stop();<% } %></script>",
+    ],
+    [
+      "an if without an else",
+      "<script>a();<% if (on) { %> b(`${1}`, '<b>'); <% } %></script>",
+    ],
+    [
+      "else if",
+      "<script><% if (n > 5) { %>a()<% } else if (n > 1) { %>b()<% } %></script>",
+    ],
+    [
+      "a loop",
+      "<script>x = [<% xs.forEach((x, i) => { %><%- i ? ',' : '' %><%- JSON.stringify(x.id) %><% }) %>];</script>",
+    ],
+    [
+      "a variable in a branch",
+      "<script><% if (on) { %><% const y = x + '!'; %>go(<%- JSON.stringify(y) %>)<% } %></script>",
+    ],
+    [
+      "a variable at the top",
+      "<script><% const y = x + '!'; %>go(<%- JSON.stringify(y) %>)</script>",
+    ],
+    ["raw output that's missing", "<script>go(<%- on ? null : 1 %>)</script>"],
+    ["a style", "<style>a { <% if (on) { %>color: red<% } %> }</style>"],
+    [
+      "a title",
+      "<title><% if (on) { %>A &amp; <%= x %><% } else { %>B<% } %></title>",
+    ],
+    ["a textarea", "<textarea><% if (on) { %><%= x %><% } %></textarea>"],
+  ])("%s inside an element that holds text", async (_, source) => {
+    const { report } = await convert({ "a.ejs": source }, "a.ejs");
+    expect(explain(report)).not.toMatch(/different|became|failed/);
+    expect(report?.verified).toBe(true);
+  });
+
+  it("refuses a </script> that only one branch has", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": "<script>a()<% if (on) { %></script><% } %>",
+      }),
+    });
+    expect(r.ok ? "converted" : r.error.code).toBe("UNBALANCED_HTML");
+  });
+
+  it("a partial called date.ejs doesn't hide Date", async () => {
+    const { report, files } = await convert(
+      {
+        "a.ejs": "<%- include('date', { d }) %>",
+        "date.ejs": "<b><%= new Date(d).getTime() > 0 ? 'yes' : 'no' %></b>",
+      },
+      "a.ejs",
+    );
+    expect(files[1]?.component.name).toBe("DateView");
+    expect(report?.verified).toBe(true);
+  });
+
+  it("the order of <meta>s and async scripts in <head> is React's own", async () => {
+    const { report } = await convert(
+      {
+        "a.ejs": `<html><head><meta charset="utf-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width"><title>A</title><script src="/a.js"></script><script src="/b.js" async defer></script><script>a()</script></head><body>x</body></html>`,
+      },
+      "a.ejs",
+    );
+    expect(explain(report)).not.toMatch(/different/);
+    expect(report?.verified).toBe(true);
+  });
+
+  it("the order of normal scripts still counts", () => {
+    const head = (scripts: string) =>
+      normalizeHtml(`<html><head>${scripts}</head><body></body></html>`);
+    const a = '<script src="/a.js"></script>';
+    const b = '<script src="/b.js"></script>';
+    expect(diffTrees(head(a + b), head(b + a))).not.toEqual([]);
+  });
+});
+
+describe("ejs-mate layouts (ADR-059)", () => {
+  const files = {
+    "views/layout.ejs": `<html><head><title><%= title %></title></head><body><%- include('partials/nav') %><main><%- body %></main><% if (user) { %><i><%= user.name %></i><% } %></body></html>`,
+    "views/partials/nav.ejs": "<nav><%= site %></nav>",
+    "views/admin/list.ejs": `<% layout('layout') -%>
+<ul><% xs.forEach(x => { %><li><%= x %></li><% }) %></ul>`,
+  };
+  const convert = (extra: Record<string, string> = {}) =>
+    convertTemplate({
+      entry: "views/admin/list.ejs",
+      load: loader({ ...files, ...extra }),
+      root: "views",
+    });
+
+  it("the page goes where the layout says body, found in the views folder", async () => {
+    const r = await convert();
+    if (!r.ok) throw new Error(r.error.message);
+    expect(explain(r.value.report)).not.toMatch(/different|failed/);
+    expect(r.value.report?.verified).toBe(true);
+    expect(Object.keys(r.value.props).sort()).toEqual([
+      "site",
+      "title",
+      "user",
+      "xs",
+    ]);
+    expect(r.value.templates).toContain("views/layout.ejs");
+    expect(r.value.files[0]?.component.code).toMatch(/<main>\s*<ul>/);
+  });
+
+  it("a wrong layout is seen: the proof renders the page in its layout too", async () => {
+    const { renderEjs } = await import("./verify/render-ejs");
+    const html = renderEjs("views/admin/list.ejs", files, {
+      title: "T",
+      site: "S",
+      user: undefined,
+      xs: ["a"],
+    });
+    expect(html.ok ? html.value : html.error.message).toMatch(
+      /<nav>S<\/nav><main>\s*<ul><li>a<\/li><\/ul><\/main><\/body>/,
+    );
+  });
+
+  it.each([
+    ["no layout file", { "views/admin/list.ejs": "<% layout('nope') %>x" }],
+    ["a layout without body", { "views/layout.ejs": "<p>x</p>" }],
+    [
+      "a layout in a layout",
+      {
+        "views/layout.ejs": "<% layout('l2') %><%- body %>",
+        "views/l2.ejs": "<%- body %>",
+      },
+    ],
+    [
+      "a layout that includes the page",
+      { "views/layout.ejs": "<%- body %><%- include('admin/list') %>" },
+    ],
+  ])("refuses %s", async (_, extra) => {
+    expect((await convert(extra)).ok).toBe(false);
+  });
+});
+
+describe("helpers in an object (ADR-059)", () => {
+  const source =
+    "<b><%= helpers.money(o.cents) %></b><%- helpers.face(req) %><i><%= helpers.when(o.at) %></i>";
+  it("types what they read, and the proof runs the real ones", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+      helpers: {
+        "helpers.money": { source: "(c) => '$' + (c / 100).toFixed(2)" },
+        "helpers.face": {
+          source:
+            "function (req) { return req.session && req.session.pic ? req.session.pic + '!' : '<u>x</u>'; }",
+        },
+      },
+      realHelpers: {
+        "helpers.money": (c) => `$${(Number(c) / 100).toFixed(2)}`,
+      },
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const helpers = r.value.props.helpers?.type;
+    expect(helpers?.kind === "object" && Object.keys(helpers.fields)).toEqual([
+      "money",
+      "face",
+      "when",
+    ]);
+    expect(helpers && isHelperGroup(helpers)).toBe(true);
+    const req = r.value.props.req?.type;
+    expect(JSON.stringify(req)).toContain('"pic"');
+    expect(JSON.stringify(r.value.props.o)).toContain('"number"');
+    expect(r.value.report?.verified).toBe(true);
+    expect(r.value.report?.results.map((x) => x.name)).toContain(
+      "full, real helpers",
+    );
+  });
+
+  it("a method every string or list has isn't the data's own function", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": "<%= a.trim() %><%= b.concat('x') %><%= c.at(0) %>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(JSON.stringify(r.value.props)).not.toContain('"function"');
+  });
+});
+
+describe("types of what a page uses (ADR-059)", () => {
+  it("a list printed whole needs no other proof of its fields", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          "<% xs.forEach(x => { %><b><%= x.t %></b><% }) %><script>go(<%- JSON.stringify(xs || []) %>)</script>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(opaqueFields(r.value.props)).toEqual([]);
+  });
+
+  it("(xs.find(…) || xs[0]).id: something is there, like EJS assumes", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          "<b><%= xs.length ? (xs.find(x => x.main) || xs[0]).id : '' %></b>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toMatch(/\|\| xs\[0\]\)!\s*\.id/);
   });
 });

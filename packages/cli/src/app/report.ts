@@ -76,10 +76,7 @@ export function helperProps(
   const out: string[] = [];
   const visit = (shape: Shape, prefix: string) => {
     for (const [key, field] of Object.entries(shape)) {
-      if (
-        field.type.kind === "function" &&
-        !(prefix === "" && movedNames.has(key))
-      )
+      if (field.type.kind === "function" && !movedNames.has(prefix + key))
         out.push(prefix + key);
       if (field.type.kind === "object")
         visit(field.type.fields, `${prefix}${key}.`);
@@ -161,7 +158,7 @@ ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summar
   };
 
   const serverChanges = [
-    `<li><code>${esc(scan.entry)}</code>: one line after the app is created, <code>require("./ejs2react/server.cjs")(${esc(scan.app)})</code>. It answers <code>/api/…</code> with each page's data and serves the React build.</li>`,
+    `<li><code>${esc(scan.entry)}</code>: one line after the app is created, <code>require("./ejs2react/server.cjs")(${esc(scan.app)})</code>. It answers the converted pages' requests under <code>/api</code> with each page's data and serves the React build.</li>`,
     ...scan.externalExpress.map(
       (e) =>
         `<li><code>${esc(e.file)}</code>: an <code>express</code> import that pointed outside the project now says <code>"express"</code>.</li>`,
@@ -212,7 +209,7 @@ table { border-collapse: collapse; width: 100%; } td, th { text-align: left; ver
 </div>
 
 <h2>How the new app works</h2>
-<p><code>apps/server</code> is your Express app with one added line. Requests to <code>/api/&lt;path&gt;</code> run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted (or isn't proven) is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
+<p><code>apps/server</code> is your Express app with one added line. A converted page's requests to <code>/api/&lt;path&gt;</code> (they carry the header <code>X-Ejs2react: 1</code>, so your own <code>/api</code> routes answer as before) run your route for <code>/&lt;path&gt;</code>: <code>res.render(view, data)</code> answers JSON with only the fields the template reads, and <code>res.redirect()</code> answers <code>{ redirect }</code>. <code>apps/web</code> is a Vite + React app: in the app, each URL asks <code>/api</code> + that URL, then renders the converted component. A page load runs your route on the server: a converted view sends the React app with its data inside, and a view that wasn't converted (or isn't proven) is rendered with EJS as before, so the app works while you move it to React one page at a time. Sessions, middleware and error handlers keep working, because they're still your code.</p>
 ${input.nextjs ? `<p><strong>Next.js:</strong> <code>apps/web</code> is a Next.js app (App Router). Every page is rendered on the server: <code>src/proxy.ts</code> runs your route once (redirects and cookies go straight to the browser), and <code>src/app/[[...path]]/page.tsx</code> renders the converted component for its view. Form posts and <code>/api</code> go to the Express app as they are. The converted pages are in <code>src/views/</code>.</p>` : ""}
 <p>Run it: <code>${COMMANDS[input.packageManager ?? "npm"].install}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("dev")}</code> (React on ${input.nextjs ? "Next.js, port " + String(scan.port + 1) : "Vite"}, API on port ${scan.port}). For production: <code>${COMMANDS[input.packageManager ?? "npm"].run("build")}</code>, then <code>${COMMANDS[input.packageManager ?? "npm"].run("start")}</code>.</p>
 
@@ -324,7 +321,7 @@ ${c.run("start")}          # Express serves the API and the React build on port 
 
 ## What's where
 
-- \`apps/server/\`: your Express app, unchanged except one line in \`${scan.entry}\` that adds \`ejs2react/server.cjs\`. Requests to \`/api/<path>\` run your route for \`/<path>\`; \`res.render()\` answers JSON with the fields the template reads, \`res.redirect()\` answers \`{ redirect }\`.
+- \`apps/server/\`: your Express app, unchanged except one line in \`${scan.entry}\` that adds \`ejs2react/server.cjs\`. A converted page's requests to \`/api/<path>\` (with the header \`X-Ejs2react: 1\`; your own \`/api\` routes answer as before) run your route for \`/<path>\`; \`res.render()\` answers JSON with the fields the template reads, \`res.redirect()\` answers \`{ redirect }\`.
 ${nextjs ? NEXT_WEB_LINE : VITE_WEB_LINE}
 - In development, \`http://localhost:${scan.port}/<path>\` still shows the old EJS page, so you can compare both side by side.
 `;

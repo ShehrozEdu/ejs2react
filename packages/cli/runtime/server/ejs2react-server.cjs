@@ -2,7 +2,9 @@
 // Added by ejs2react. The app's own routes keep running unchanged; this
 // middleware only changes what they send:
 //
-//   /api/<path>   → runs the original route for /<path>. `res.render(view, data)`
+//   /api/<path>   → only when the converted pages ask (they send X-Ejs2react;
+//                   anything else under /api is the app's own, ADR-060):
+//                   runs the original route for /<path>. `res.render(view, data)`
 //                   answers { view, data } as JSON (only the fields the template
 //                   read for this request, see reads.cjs), `res.redirect(url)` answers { redirect: url }. A view
 //                   that wasn't converted answers { legacy, html }: its EJS page.
@@ -38,7 +40,7 @@ const HAS_BUILD = fs.existsSync(path.join(WEB_DIST, "index.html"));
 module.exports = function ejs2react(app) {
   if (process.env.EJS2REACT_MODE === "original") return;
   app.use(function ejs2reactRouter(req, res, next) {
-    if (isApi(req.url)) {
+    if (isOurs(req)) {
       apiMode(req, res);
       next();
       return;
@@ -109,8 +111,13 @@ function isPageLoad(req) {
   );
 }
 
-function isApi(url) {
-  return url === "/api" || url.startsWith("/api/") || url.startsWith("/api?");
+/**
+ * A request from the converted pages. Without the header, /api/… is a route
+ * of the app itself, answered as it always was. (Another site can't send this
+ * header along with a visitor's cookies: the browser asks us first.)
+ */
+function isOurs(req) {
+  return req.headers["x-ejs2react"] === "1" && /^\/api(?:[/?]|$)/.test(req.url);
 }
 
 // A link to a page that's still EJS (ADR-057): the browser asks /api, hears
@@ -300,8 +307,21 @@ function ejsOf(engine) {
     }
     if (ejs) break;
   }
+  ejs ??= ejsInside(engine);
   EJS.set(engine, ejs);
   return ejs;
+}
+
+/** ejs-mate and ejs-locals add layouts to EJS: the EJS package they use. */
+function ejsInside(engine) {
+  const wrapper = Object.values(require.cache).find(
+    (m) =>
+      m?.exports === engine &&
+      /[\\/]node_modules[\\/](ejs-mate|ejs-locals)[\\/]/.test(m.filename),
+  );
+  return wrapper?.children
+    .map((m) => m.exports)
+    .find((e) => e?.name === "ejs" && typeof e.compile === "function");
 }
 
 const SOURCES = new Map();
@@ -328,6 +348,18 @@ function watch(app, file, data) {
   const folders = [app.get("views")].flat();
   const files = {
     load: templateSource,
+    // ejs-mate looks for a layout in the views folders
+    ...(app.engines[path.extname(absolute)] === ejs.renderFile ||
+    app.engines[path.extname(absolute)] === ejs.__express
+      ? {}
+      : {
+          layout: (name) => {
+            const file = path.extname(name) ? name : `${name}.ejs`;
+            const found = folders.map((f) => path.join(f, file)).find(isFile);
+            if (!found) throw new Error(`layout("${name}"): not found`);
+            return found;
+          },
+        }),
     // like EJS: next to the template, else in the views folders
     resolve: (include, from) => {
       const places = include.startsWith("/")

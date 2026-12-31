@@ -1,6 +1,6 @@
 {
   "name": "ejs2react",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Migrate Express + EJS apps to React, and prove the converted pages render the same.",
   "license": "MIT",
   "author": "Shehroz Batt",
@@ -50,6 +50,7 @@
     "@ejs2react/core": "0.0.0",
     "@ejs2react/react18": "^0.0.0",
     "@types/node": "^22.20.5",
+    "ejs-mate": "^4.0.0",
     "express": "^5.3.0"
   },
   "dependencies": {

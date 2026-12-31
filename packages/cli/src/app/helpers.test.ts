@@ -202,6 +202,24 @@ app.locals.c = (x) => x + "task_live";`,
   });
 });
 
+describe("helpers in an object (ADR-059)", () => {
+  it("app.locals.helpers = { … }: each function, when all of it is functions", () => {
+    const found = helpers(`
+const db = require("./db");
+app.locals.helpers = { money: (c) => "$" + c, size() { return db.size; } };
+app.locals.site = { name: "x", url: () => "/" };`);
+    expect(found.map((h) => [h.name, h.serverNames])).toEqual([
+      ["helpers.money", []],
+      ["helpers.size", ["db"]],
+    ]);
+    const code = renderHelpersModule(found);
+    expect(code).toMatch(
+      /"helpers": \{\n\s*\/\/ app\.js:3\n\s*"money": \(c\) => "\$" \+ c,/,
+    );
+    expect(code).not.toContain("db.size");
+  });
+});
+
 describe("renderHelpersModule", () => {
   it("copies only the helpers that can move", () => {
     const code = renderHelpersModule([
