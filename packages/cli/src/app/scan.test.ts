@@ -200,3 +200,29 @@ describe("resolveView", () => {
     expect(resolveView("users", e, has("ejs"))).toBe("views/users.html");
   });
 });
+
+it("route files that a folder loader mounts at startup", () => {
+  const router = (path: string) =>
+    `const { Router } = require("express"); module.exports = { router: () => { const r = Router(); r.get("${path}", (req, res) => res.render("x")); return r; } };`;
+  const r = scanApp(
+    new Map([
+      [
+        "app.js",
+        `const express = require("express"); const app = express(); require("./lib/load")(app); app.listen(3000);`,
+      ],
+      [
+        "lib/load.js",
+        `const fs = require("fs"), path = require("path");
+module.exports = (app) => { const dir = path.join(__dirname, "../modules"); for (const f of fs.readdirSync(dir)) app.use(require(path.join(dir, f)).router()); };`,
+      ],
+      ["modules/a.js", router("/a")],
+      ["modules/deep/b.js", router("/b")],
+      ["other/unused.js", router("/unused")],
+    ]),
+  );
+  if (!r.ok) throw new Error(r.error.message);
+  expect(routes(r.value)).toEqual(["GET /a → x", "GET /b → x"]);
+  expect(r.value.issues).toMatchObject([
+    { code: "ROUTES_FROM_FOLDER", file: "lib/load.js" },
+  ]);
+});

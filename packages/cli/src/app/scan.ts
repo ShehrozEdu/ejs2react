@@ -44,7 +44,8 @@ export type ScanIssueCode =
   | "DYNAMIC_ROUTE"
   | "DYNAMIC_VIEW"
   | "DYNAMIC_SETTING"
-  | "EXPRESS_OUTSIDE_PROJECT";
+  | "EXPRESS_OUTSIDE_PROJECT"
+  | "ROUTES_FROM_FOLDER";
 
 export type ScanIssue = {
   code: ScanIssueCode;
@@ -484,7 +485,37 @@ export function scanApp(
         });
     }
   };
-  visit(main, "", new Set());
+  const seen = new Set<string>();
+  visit(main, "", seen);
+  // Files with routes that are found in a folder when the app starts: nothing
+  // names them, so they're the routers nobody mounts
+  for (const loader of folderLoaders(models.values())) {
+    const mounted = new Set(
+      [...containers.values()].flatMap((c) => {
+        const model = models.get(c.file);
+        return c.registrations.flatMap((r) =>
+          r.handlers.flatMap((h) => {
+            const b = model && resolveValue(h, model, models, 0, aliases);
+            return b?.kind === "container" ? [b.id] : [];
+          }),
+        );
+      }),
+    );
+    const before = routes.length;
+    for (const c of containers.values())
+      if (
+        !c.isApp &&
+        !mounted.has(c.id) &&
+        loader.folders.some((f) => c.file.startsWith(`${f}/`))
+      )
+        visit(c, loader.atRoot ? "" : null, seen);
+    if (routes.length > before)
+      issues.push({
+        code: "ROUTES_FROM_FOLDER",
+        message: `This loads route files from a folder when the app starts; ${routes.length - before} routes in files that nothing else mounts are listed as its routes.`,
+        file: loader.file,
+      });
+  }
 
   return ok({
     entry: main.file,
@@ -504,6 +535,47 @@ export function scanApp(
     }),
     issues,
   });
+}
+
+/**
+ * Files that load every route file of a folder: they read it, import what they
+ * find by a computed name, and mount it.
+ * `atRoot`: with `app.use(router)`, without a path.
+ */
+function folderLoaders(
+  models: Iterable<FileModel>,
+): { file: string; folders: string[]; atRoot: boolean }[] {
+  const out: ReturnType<typeof folderLoaders> = [];
+  for (const { parsed } of models) {
+    const folders: string[] = [];
+    const does = new Set<"read" | "load" | "mount" | "mount at a path">();
+    walkJs(parsed.program, (n) => {
+      if (n.type === "ImportExpression" && n.source.type !== "Literal")
+        does.add("load");
+      if (n.type !== "CallExpression") return undefined;
+      const name = calledName(n);
+      // path.join(__dirname, "../modules")
+      const folder = folderPath(n, parsed.path);
+      if (folder) folders.push(folder);
+      const [first, second] = n.arguments;
+      if (/^(readdir|readdirSync|glob|globSync)$/.test(name ?? ""))
+        does.add("read");
+      if (name === "require" && first && first.type !== "Literal")
+        does.add("load");
+      if (name === "use" && first) {
+        does.add("mount");
+        if (second) does.add("mount at a path");
+      }
+      return undefined;
+    });
+    if (does.has("read") && does.has("load") && does.has("mount"))
+      out.push({
+        file: parsed.path,
+        folders,
+        atRoot: !does.has("mount at a path"),
+      });
+  }
+  return out;
 }
 
 /**
