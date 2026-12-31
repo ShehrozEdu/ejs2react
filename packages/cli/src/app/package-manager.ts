@@ -65,6 +65,19 @@ export function detectPackageManager(
   return LOCKFILES.find(([file]) => has(file))?.[1];
 }
 
+/**
+ * Package managers listed as an app's own packages and not used by its code.
+ * One of those is put in node_modules/.bin, where a script finds it before
+ * the real one. npm 6 doesn't know `-w`, so `npm run dev` would run itself
+ * again and again (ADR-068).
+ */
+export function unusedPackageManagers(
+  listed: Readonly<Record<string, string>>,
+  imported: readonly string[],
+): string[] {
+  return PACKAGE_MANAGERS.filter((m) => m in listed && !imported.includes(m));
+}
+
 /** The root package.json's scripts for the converted app. */
 export function rootScripts(
   pm: PackageManager,

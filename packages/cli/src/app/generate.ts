@@ -30,6 +30,7 @@ import { globalScripts, type DetectedLibrary } from "./libraries";
 import { withPageScripts } from "./page-script";
 import {
   rootScripts,
+  unusedPackageManagers,
   workspaceFiles,
   type PackageManager,
 } from "./package-manager";
@@ -104,6 +105,8 @@ export type GeneratedApp = {
   files: OutputFiles;
   /** npm packages the server uses but its package.json doesn't list. */
   addedDependencies: string[];
+  /** Package managers its package.json lists and its code doesn't use. */
+  removedDependencies: string[];
   /** process.env names the server reads (for .env.example). */
   envNames: string[];
   /** Where the converted pages ended up: template → output path. */
@@ -231,7 +234,14 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     ...original.dependencies,
   };
   const addedDependencies = deps.filter((d) => !(d in listed));
-  const dependencies: Record<string, string> = { ...original.dependencies };
+  const removedDependencies = unusedPackageManagers(listed, deps);
+  const without = (from: Record<string, string> | undefined) =>
+    Object.fromEntries(
+      Object.entries(from ?? {}).filter(
+        ([d]) => !removedDependencies.includes(d),
+      ),
+    );
+  const dependencies = without(original.dependencies);
   for (const d of addedDependencies)
     dependencies[d] =
       d in VERSIONS ? VERSIONS[d as keyof typeof VERSIONS] : "latest";
@@ -269,6 +279,9 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
         dev: typescript?.dev ?? `node --watch ${startTarget}`,
       },
       dependencies: sortKeys(dependencies),
+      ...(original.devDependencies
+        ? { devDependencies: without(original.devDependencies) }
+        : {}),
     }),
   );
 
@@ -502,6 +515,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   return {
     files: out,
     addedDependencies,
+    removedDependencies,
     envNames,
     pageFiles,
     drafts,

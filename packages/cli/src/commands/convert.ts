@@ -288,6 +288,7 @@ export async function runConvert(
       pageFiles: app.pageFiles,
       drafts: app.drafts,
       addedDependencies: app.addedDependencies,
+      removedDependencies: app.removedDependencies,
       envNames: app.envNames,
       exists: (p) => files.has(p),
       verified,

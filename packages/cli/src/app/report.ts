@@ -16,6 +16,7 @@ export type ReportInput = {
   /** Pages that stay EJS although they converted: template → the draft. */
   drafts?: ReadonlyMap<string, string>;
   addedDependencies: readonly string[];
+  removedDependencies: readonly string[];
   envNames: readonly string[];
   exists: (path: string) => boolean;
   verified: boolean;
@@ -143,6 +144,9 @@ ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summar
     ),
     input.addedDependencies.length
       ? `<li>Added to <code>apps/server/package.json</code> because the code uses them: ${input.addedDependencies.map((d) => `<code>${esc(d)}</code>`).join(", ")}. <strong>Pin their versions.</strong></li>`
+      : "",
+    input.removedDependencies.length
+      ? `<li>Taken out of <code>apps/server/package.json</code>: ${input.removedDependencies.map((d) => `<code>${esc(d)}</code>`).join(", ")}. Your code doesn't use it, and the app's own scripts would run that copy instead of the one on your computer.</li>`
       : "",
     ...scan.helpers.map((h) =>
       h.package !== undefined
