@@ -28,6 +28,7 @@ app.get("/badge", (req, res) => res.render("badge", { user: { id: 1 } }));
 app.get("/newest", (req, res) => res.render("newest"));
 app.get("/bool", (req, res) => res.render("bool", { n: 1 }));
 app.get("/who", (req, res) => res.render("who", { user: { name: "a", age: 3 } }));
+app.get("/loose", (req, res) => res.render("loose", { list: [] }));
 app.get("/types", (req, res) => res.render("types", { list: [] }));
 app.listen(3000);`,
   "db.js": "module.exports = { count: () => 1 };",
@@ -45,6 +46,9 @@ app.listen(3000);`,
   "views/who.ejs": "<p><%= user.name %> <%= describe(user) %></p>",
   // the same page, but the code isn't valid TypeScript
   "views/types.ejs":
+    "<% const size = { of: 1, of: list.length }; %><p><%= size.of %></p>",
+  // only its types are off: they're made looser
+  "views/loose.ejs":
     "<% const size = list.length; %><p><%= size === 'none' ? 0 : size %></p>",
 };
 
@@ -92,7 +96,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
       /who\.ejs\n.*stays an EJS page.*it gives user to describe\(\)/,
     );
     expect(output).toMatch(/types\.ejs\n.*stays an EJS page.*type error/);
-    expect(output).toContain("2 of 7 pages are React now");
+    expect(output).toContain("3 of 8 pages are React now");
   });
 
   it("a server-only function whose answers can be sent: React (ADR-062)", () => {
@@ -111,6 +115,13 @@ describe("only good pages go into the React app (ADR-049)", () => {
     expect(read("apps/web/src/helpers.ts")).not.toContain("countAll");
   });
 
+  it("a page that's right but for its types goes in, and the report says so", () => {
+    expect(read("apps/web/src/pages/Loose.tsx")).toContain(
+      '(size as any) === "none"',
+    );
+    expect(read("MIGRATION_REPORT.html")).toContain("LOOSE_TYPE");
+  });
+
   it("neither the React app nor the server knows them; the drafts are outside the app", () => {
     const views = read("apps/web/src/views.ts");
     expect(views).toContain("views/good.ejs");
@@ -123,7 +134,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
           }
         ).views,
       ),
-    ).toEqual(["views/count.ejs", "views/good.ejs"]);
+    ).toEqual(["views/count.ejs", "views/good.ejs", "views/loose.ejs"]);
     expect(read("ejs2react-drafts/Bool.tsx")).toContain("function Bool");
     expect(read("MIGRATION_REPORT.html")).toContain("It stays an EJS page");
   });

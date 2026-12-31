@@ -75,6 +75,7 @@ describe("Issue", () => {
       | "INLINE_EVENT_HANDLER"
       | "REPAIRED_HTML"
       | "RAW_ATTRIBUTE"
+      | "LOOSE_TYPE"
       | "RESERVED_ATTRIBUTE"
       | "KEPT_CODE"
       | "DOCUMENT_ATTRIBUTES"

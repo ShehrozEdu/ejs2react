@@ -204,7 +204,7 @@ export async function runConvert(
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
   // Only proven pages that type-check go into the React app (ADR-049)
-  let pages = gatePages(converted.pages, scan);
+  let pages = await gatePages(converted.pages, scan);
 
   // 3b. The built-in AI fixer: a model writes each page ejs2react couldn't,
   //     and only a proven answer replaces it (ADR-036).

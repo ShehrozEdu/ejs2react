@@ -31,6 +31,8 @@ export type IssueCode =
   | "RESERVED_ATTRIBUTE"
   /** A scriptlet with no HTML inside was kept as plain code. */
   | "KEPT_CODE"
+  /** A value got the type `any`: strict TypeScript doesn't accept how it's used. */
+  | "LOOSE_TYPE"
   /** App mode: attributes on <html>/<body> can't be rendered by a component. */
   | "DOCUMENT_ATTRIBUTES"
   /** App mode: an inline <script> won't run when React renders it in the browser. */
