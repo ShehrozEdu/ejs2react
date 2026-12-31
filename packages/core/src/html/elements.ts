@@ -86,6 +86,8 @@ export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "controls",
   "default",
   "defer",
+  "disablepictureinpicture",
+  "disableremoteplayback",
   "disabled",
   "formnovalidate",
   "hidden",

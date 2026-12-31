@@ -267,6 +267,7 @@ const HEAD_ORDER = [
   "meta",
   "title",
   "base",
+  "other link",
   "link",
   "style",
   "script",
@@ -280,13 +281,15 @@ function headKind(n: NormNode): string {
   if (n.tag === "meta" && attr("name") === "viewport") return "viewport";
   if (n.tag === "script" && attr("async") !== undefined && attr("src"))
     return "async script";
+  if (n.tag === "link" && !/\bstylesheet\b/i.test(attr("rel") ?? ""))
+    return "other link"; // an icon, a preload
   return n.tag;
 }
 
 /**
  * React 19 manages <head> itself: it emits the charset, the viewport, other
- * <meta>s and <title> before stylesheet <link>s and scripts, whatever order
- * the JSX used. Head order doesn't change the page, except stylesheet/script
+ * <meta>s, <title> and <link>s like an icon before stylesheets and scripts,
+ * whatever order the JSX used. Head order doesn't change the page, except stylesheet/script
  * order, which a *stable* sort keeps. An async script runs whenever it has
  * loaded, so its place says nothing.
  */

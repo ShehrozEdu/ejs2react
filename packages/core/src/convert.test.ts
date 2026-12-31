@@ -229,6 +229,8 @@ async function converted(
   };
 }
 
+const ATTRIBUTES = `<input name="q" autocorrect="off"><a href="/de" hreflang="de" itemref="p">x</a><img src="/a.png" fetchpriority="high"><button popovertarget="p" popovertargetaction="show">b</button><div id="p" itemid="urn:1">p</div><video src="/v.mp4" controlslist="nodownload" disablepictureinpicture disableremoteplayback></video>`;
+
 describe("locals.x", () => {
   it("is x, so TypeScript knows it's there after the check", async () => {
     const { code } = await converted(
@@ -879,6 +881,30 @@ describe("found on real apps (ADR-058)", () => {
     );
     expect(explain(report)).not.toMatch(/different/);
     expect(report?.verified).toBe(true);
+  });
+
+  it("newer and rarer HTML attributes get React's names (its types reject others)", async () => {
+    const { files, report } = await convert({ "a.ejs": ATTRIBUTES }, "a.ejs");
+    expect(report?.verified, explain(report)).toBe(true);
+    const code = files[0]?.component.code ?? "";
+    for (const [name] of ATTRIBUTES.matchAll(/[a-z]+(?==)/g))
+      if (!["id", "href", "src", "name", "rel", "as"].includes(name))
+        expect(code, name).not.toMatch(new RegExp(`\\b${name}=`));
+    expect(code).toContain('popoverTarget="p"');
+  });
+
+  it("an icon after a stylesheet is fine; the order of stylesheets still counts", async () => {
+    const { report } = await convert(
+      {
+        "a.ejs": `<html><head><title>A</title><link rel="stylesheet" href="/a.css"><link rel="icon" href="/i.png"><link rel="stylesheet" href="/b.css"></head><body>x</body></html>`,
+      },
+      "a.ejs",
+    );
+    expect(report?.verified, explain(report)).toBe(true);
+    const head = (links: string) =>
+      normalizeHtml(`<html><head>${links}</head><body></body></html>`);
+    const [x, y] = ["a", "b"].map((n) => `<link rel="stylesheet" href="${n}">`);
+    expect(diffTrees(head(`${x}${y}`), head(`${y}${x}`))).not.toEqual([]);
   });
 
   it("the order of normal scripts still counts", () => {
