@@ -30,6 +30,10 @@ it("finds the packages a server reads by path", () => {
   expect(
     served('express.static(path.join(__dirname, "node_modules"))'),
   ).toEqual([...DEPS].sort());
+  // a test helper that links the folder, and serves nothing
+  expect(
+    served('fs.symlinkSync(path.join(ROOT, "node_modules"), target)'),
+  ).toEqual([]);
   expect(served('require("express")')).toEqual([]);
   expect(served('"node_modules/bootstrap"', "README.md")).toEqual([]);
 });

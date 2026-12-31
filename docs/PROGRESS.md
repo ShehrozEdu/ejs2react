@@ -105,9 +105,10 @@ _(running list for interview prep: add each new concept with the file where it f
 ### 2026-12-31: Airlink Panel and a small shop
 
 - **Done:** ADR-064, 065 and 066, on the local branch `typescript-servers`. We fixed our tool, not the apps.
-- **Airlink Panel 2.0.0-rc1** (version 3 has no EJS any more): routes found 0 → 154, React pages 6 → 66 of 87. In Chrome 76 of 86 steps were the same, on desktop and on a phone size. The other 10: live CPU numbers, when someone counts as online, `/credits` (never finishes loading without internet), and the height of the menu highlight. That last one was ours; it's fixed and measured, but the whole run wasn't repeated after it.
+- **Airlink Panel 2.0.0-rc1** (version 3 has no EJS any more): routes found 0 → 154, React pages 6 → 66 of 87. In Chrome 79 of 86 steps are the same, on desktop and on a phone size. The other 7: live CPU numbers, whether you count as online yourself right after a click, and `/credits` (the old page never finishes loading without internet).
 - **Still EJS in Airlink (21):** 7 call a function that Airlink itself doesn't have, 8 send page data into a server function, 2 use a `Set`, 2 include a file that's missing, 1 has code after its HTML in a loop, 1 has broken quotes in a `style`.
 - **A small shop (MongoDB):** 8 of 8 pages React, 14 of 18 steps the same. Three are 5 pixels off (ADR-020's spaces), one is a hover colour.
+- **Earlier apps again:** 13 of ours look the same in Chrome. StreamFlow 24 of 25 steps (23 before). DVinyl 25 of 28: a random id, a colour that fades in, and a scroll of 15 pixels when the robot clicks before the styles are there. Settled, every element of that page is in the same place.
 - **Not tested:** the "Commerce" app with 97 templates from the list. We couldn't find it; the shop above is another one. Moda needs SQL Server.
 - **TS concepts:** `obj.element ??= new Facts()` (make it once, and the type is no longer `undefined`), a function as a parameter with a default (`fields: (a: Shape, b: Shape) => Shape = mergeShapes`), an optional callback (`repair?: (issue: Issue) => void`), `ReturnType<typeof folderLoaders>`.
 - **Tests:** 673 (382 core, 291 CLI).
