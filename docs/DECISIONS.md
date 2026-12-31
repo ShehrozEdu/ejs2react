@@ -639,4 +639,11 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **`href="<%- id %>"`:** a quote in the data ends the attribute in the old page, and React keeps it inside. The test data for such a page has no quotes, and the report warns.
 - **Now:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13 (its two layouts don't count as pages any more), DynamoDB Admin 0 of 7.
 - **Stays EJS:** a `<div>` opened in an `if` and never closed; page data in server functions (`timeConvert(voucher)`); an extra `</div>` in a page that closes its layout's; types of lists written in the template (DynamoDB Admin).
-- **Not checked:** these four apps weren't started or compared in Chrome. The layouts were, with a small app of ours.
+- **Chrome:** Skyport and TradeByte were compared later (ADR-068). UniFi Voucher and DynamoDB Admin weren't.
+
+## ADR-068: What running Skyport and TradeByte in Chrome showed
+
+- **An app that lists `npm` as its own package:** TradeByte has `npm` 6 in its dependencies. The copy lands in `node_modules/.bin`, where our root scripts find it before the real one. npm 6 doesn't know `-w`, so `npm run dev`, `build` and `typecheck` called themselves without end. Now `npm`, `pnpm` and `yarn` are left out of `apps/server/package.json` when no code imports them, and the report says so. Alternative: scripts that don't call npm, but then each package manager needs its own.
+- **`<table><tr>`:** a browser puts a `<tbody>` around the rows, React doesn't, so CSS like `tbody tr` missed them. We write the `<tbody>`, also around rows from a loop, an `if` or a partial. The proof couldn't see it: it reads React's HTML with a parser that adds the `<tbody>` too.
+- **Two `<title>`s:** a browser shows the first, React 19 in the browser the last. A page with a title of its own inside a layout got the wrong one. Titles after one that's always there are left out. The proof now takes the first for EJS and the last for React, so a case we can't fix keeps its page EJS.
+- **Limits, not fixed:** the space at the end of a link before more text is written after the link, so an underline is a space shorter; nothing moves. A `false` printed in an attribute (`src="<%= false %>"`) is `src="false"` in EJS and left out by React: a broken image in the one, none in the other.

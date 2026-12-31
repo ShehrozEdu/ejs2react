@@ -19,6 +19,9 @@
 - **Fixed: `res.render(view, data, callback)`.** The callback (for an email, say) got the React page instead of the HTML.
 - Apps that start with `require("express")()`, and routes added by a function that gets the app, are found.
 - Partials that EJS finds from the views folder, Alpine's `@click`, `texts[language]`, and attributes from a template literal are converted.
+- **Fixed: `npm run dev` never started** when the app lists `npm`, `pnpm` or `yarn` among its own packages.
+- Rows directly in a `<table>` get the `<tbody>` a browser adds, so CSS for `tbody` works.
+- A page with two `<title>`s shows the first, as before.
 
 ## 0.1.3
 

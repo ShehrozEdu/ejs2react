@@ -102,12 +102,26 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-31: Skyport and TradeByte in Chrome
+
+- **Done:** ADR-068, on the local branch `typescript-servers`. Both apps ran old and new, side by side, without outside internet, on a desktop and a phone size.
+- **Skyport:** 95 of 100 steps the same. The other 5: a broken image on `/register` (2), the app's own request counter (2), and a panel name that the two test runs changed at the same time (1). Page visits are all counted: 30 of 30, one after another.
+- **TradeByte:** 40 of 56 the same. The other 16: the underline of one link on the login page is a space shorter (12), an invisible `<title>` element on `/done` (2), and folder names in the error page of `/search`, which has no template in the old app either (2).
+- **No page errors that the old apps don't have, and no secrets the old pages don't show.**
+- **Bugs found and fixed in our tool:** scripts that called themselves without end, a missing `<tbody>`, the wrong `<title>`.
+- **Again:** Airlink 78 of 86 (79 before; the "online now" number differs from run to run), the shop 14 of 18 (as before). All eight apps have at least as many React pages as before; DynamoDB Admin 1 of 7 (was 0).
+- **Not verified:** Tailwind and fonts from outside servers were blocked. Stock prices and Skyport's node were made up, the same for both. DVinyl, StreamFlow, UniFi Voucher and DynamoDB Admin were converted, not run in Chrome this time.
+- **TS concepts:** a union as an answer with three cases (`"rows" | "nothing" | "other"`), `filter(([d]) => …)` on `Object.entries`, `lib` decides which methods exist (`findLastIndex` needs `es2023`).
+- **Tests:** 698 (400 core, 298 CLI).
+- **Next task:** release 0.1.4 (the developer approves). Then another unseen app.
+- **Recap question:** the proof reads React's HTML with an HTML parser. Why did that hide the missing `<tbody>`?
+
 ### 2026-12-31: four unseen apps, the first try
 
 - **Done:** ADR-067, on the local branch `typescript-servers`.
 - **The first try, without touching the tool:** 18 of 68 pages in three apps; the fourth wasn't recognised. 9 of those 18 were wrong (the layout was missing).
 - **After the fixes:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13, DynamoDB Admin 0 of 7. Our own test apps are the same in Chrome as before.
-- **Not verified:** the four apps weren't started or compared in Chrome.
+- **Not verified then:** the four apps weren't started or compared in Chrome (two were later, see above).
 - **TS concepts:** `Readonly<Record<Taken, RegExp>>` (a table with exactly these keys), a type for a package without types (`declare module`, `vendor/express-ejs-layouts.d.ts`), `Parameters<typeof f>[1]`, a labelled tuple as a return type (`[taken: Node[], rest: Node[]]`).
 - **Tests:** 691 (394 core, 297 CLI), `npm run check`'s four parts green.
 - **Next task:** compare Skyport and TradeByte in Chrome, then release 0.1.4 (the developer approves). After that another unseen app: the first try is the score that counts.
