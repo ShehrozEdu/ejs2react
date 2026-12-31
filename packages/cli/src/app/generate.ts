@@ -10,7 +10,12 @@
 
 import { isBuiltin } from "node:module";
 import { posix } from "node:path";
-import { isHelperGroup, type Inferred, type Shape } from "@ejs2react/core";
+import {
+  isHelperGroup,
+  type Frame,
+  type Inferred,
+  type Shape,
+} from "@ejs2react/core";
 import { answeredFunctions, serverFunctions } from "./answers";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
 import { packageName, renderHelpersModule } from "./helpers";
@@ -190,7 +195,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
 
   const viewProps: Record<
     string,
-    { props: Shape; answers?: Record<string, Inferred> }
+    { props: Shape; answers?: Record<string, Inferred>; frame?: Frame }
   > = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
@@ -201,6 +206,9 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     viewProps[page.template] = {
       props: withoutHelpers(output.props),
       ...(Object.keys(answers).length > 0 ? { answers } : {}),
+      ...(page.status === "converted" && page.frame
+        ? { frame: page.frame }
+        : {}),
     };
   }
   out.set(

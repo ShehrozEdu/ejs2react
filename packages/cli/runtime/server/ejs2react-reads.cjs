@@ -237,6 +237,7 @@ class Tracker {
  * - `files.load(path)`: a template's source
  * - `files.resolve(name, from)`: the path `include(name)` in `from` means
  * - `files.layout(name)`: the path `layout(name)` means (ejs-mate only)
+ * - `files.frame`: the layout express-ejs-layouts puts the page in
  * Throws what the template throws.
  */
 function readBy(ejs, entry, files, data, options = {}) {
@@ -316,6 +317,7 @@ function readBy(ejs, entry, files, data, options = {}) {
     own.layout = (name) => {
       asked = name;
     };
+  if (files.frame) own.contentFor = (name) => `${MARK}${name}${MARK}`;
   let html = render(entry);
   for (let i = 0; asked !== undefined && i < 10; i++) {
     const path = files.layout(asked);
@@ -323,7 +325,35 @@ function readBy(ejs, entry, files, data, options = {}) {
     own.body = html;
     html = render(path);
   }
+  if (files.frame) {
+    delete own.contentFor;
+    Object.assign(own, layoutLocals(html, files.frame.takes));
+    html = render(files.frame.path);
+  }
   return { html, reads: tracker.reads, calls: tracker.calls };
+}
+
+// What express-ejs-layouts gives a layout (the same as in the proof:
+// packages/core/src/parsers/layout.ts)
+const MARK = "&&<>&&";
+const TAKEN = {
+  script: /<script[\s\S]*?>[\s\S]*?<\/script>/g,
+  style: /<style[\s\S]*?>[\s\S]*?<\/style>|<link[\s\S]*?>(?:<\/link>)?/g,
+  meta: /<meta[\s\S]*?>/g,
+};
+
+function layoutLocals(html, takes = []) {
+  const out = {};
+  let body = html;
+  for (const what of takes) {
+    out[what] = (body.match(TAKEN[what]) ?? []).join("\n");
+    body = body.replace(TAKEN[what], "");
+  }
+  const parts = body.split(/\r?\n?&&<>&&(.+?)&&<>&&\r?\n?/);
+  out.body = parts[0];
+  for (let i = 1; i < parts.length; i += 2) out[parts[i]] = parts[i + 1];
+  out.defineContent = (name) => out[name] ?? "";
+  return out;
 }
 
 /** An object where ejs2react doesn't know which fields the page reads. */

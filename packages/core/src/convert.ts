@@ -28,7 +28,14 @@ import {
 } from "./parsers/dynamic-include";
 import { opensDocument, parseIncludeCall } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
-import { layoutName, layoutPath as findLayout } from "./parsers/layout";
+import { longNames, usesAlpine } from "./html/alpine";
+import {
+  layoutName,
+  layoutPath as findLayout,
+  pageParts,
+  partAt,
+  type Taken,
+} from "./parsers/layout";
 import { legacyInclude, parseTemplate } from "./parsers/parse";
 import {
   dirname,
@@ -92,10 +99,12 @@ export type ConvertInput = {
   /** Prove React with what the app's server would send (ADR-052). */
   send?: SendPage;
   /**
-   * A Handlebars layout that wraps the page (`{{{body}}}`), e.g.
-   * "views/layout.hbs" (ADR-044).
+   * The layout that wraps the page: Handlebars' (`{{{body}}}`, ADR-044), or
+   * express-ejs-layouts' (`<%- body %>`, ADR-067), e.g. "views/layout.ejs".
    */
   layout?: string;
+  /** express-ejs-layouts: what the layout prints apart (`<%- script %>`). */
+  layoutTakes?: readonly Taken[];
 };
 
 export type ConvertedFile = {
@@ -210,7 +219,12 @@ export async function convertTemplate(
         message: `The layout ${layoutPath} has a layout itself, which can't be converted yet.`,
         file: layoutPath,
       });
-    const spliced = spliceBody(frame.nodes, page.nodes);
+    const spliced = spliceBody(
+      frame.nodes,
+      frameName === undefined && !handlebars
+        ? pageParts(page.nodes, input.layoutTakes)
+        : new Map([["body", page.nodes]]),
+    );
     if (!spliced)
       return err({
         code: "UNSUPPORTED_EJS_POSITION",
@@ -226,6 +240,11 @@ export async function convertTemplate(
     });
     Object.assign(sources, wrapped.value.sources);
   }
+
+  // 1c. Alpine.js on the page: `@click` → `x-on:click`, which React can write
+  if ([...parsed.values()].some((f) => usesAlpine(f.nodes)))
+    for (const [path, file] of parsed)
+      parsed.set(path, { ...file, nodes: longNames(file.nodes) });
 
   // 2. Each template's props: its own, plus what its partials need from the
   //    shared data (minus keys the include call passes explicitly).
@@ -335,7 +354,10 @@ export async function convertTemplate(
 
   // 4. Verify: same data through the old EJS and the new React.
   const props = propsOf(entry, new Set());
-  const datasets = input.datasets ?? makeDatasets(props);
+  const raw = [...parsed.values()].flatMap((f) => rawAttributes(f));
+  warnings.push(...raw);
+  const datasets =
+    input.datasets ?? makeDatasets(props, { quotes: raw.length === 0 });
   const report =
     input.verify === false
       ? undefined
@@ -344,7 +366,12 @@ export async function convertTemplate(
             entry,
             files: sources,
             ...(input.layout !== undefined
-              ? { layout: normalizePath(input.layout) }
+              ? {
+                  layout: normalizePath(input.layout),
+                  ...(input.layoutTakes
+                    ? { layoutTakes: input.layoutTakes }
+                    : {}),
+                }
               : {}),
           },
           react: {
@@ -390,11 +417,12 @@ function argKeys(args: string | undefined): Set<string> | "all" {
 
 /**
  * The layout's nodes with its `{{{body}}}` (a raw `body` output) replaced by
- * the page's nodes; undefined when the layout has none.
+ * the page's nodes, and the page's other parts put where the layout prints
+ * them; undefined when the layout has no body.
  */
 function spliceBody(
   layout: readonly Node[],
-  page: readonly Node[],
+  parts: ReadonlyMap<string, Node[]>,
 ): Node[] | undefined {
   // an object, not a `let`: TypeScript doesn't see a closure set a local,
   // and would treat `found` as always false
@@ -403,11 +431,9 @@ function spliceBody(
     nodes.flatMap((n): Node[] => {
       switch (n.kind) {
         case "expr":
-          if (!n.escaped && n.code.trim() === "body") {
-            seen.found = true;
-            return [...page];
-          }
-          return [n];
+          if (n.escaped) return [n];
+          if (n.code.trim() === "body") seen.found = true;
+          return [...(partAt(n.code, parts) ?? [n])];
         case "element":
           return [{ ...n, children: visit(n.children) }];
         case "if":
@@ -430,6 +456,26 @@ function spliceBody(
     });
   const out = visit(layout);
   return seen.found ? out : undefined;
+}
+
+/**
+ * `href="/view/<%- id %>"`: a quote in `id` ends the attribute in the old page.
+ * React keeps it inside, which is what was meant, so the proof leaves it out.
+ */
+function rawAttributes({ path, nodes }: Parsed): Issue[] {
+  const out: Issue[] = [];
+  walk(nodes, (n) => {
+    if (n.kind !== "element") return;
+    for (const a of n.attrs)
+      if (a.value?.some((p) => p.kind === "expr" && !p.escaped))
+        out.push({
+          code: "RAW_ATTRIBUTE",
+          message: `${a.name} is printed with <%- %>: in the old page a quote in the data ends the attribute (and can add others). React keeps it inside the attribute.`,
+          loc: a.loc,
+          file: path,
+        });
+  });
+  return out;
 }
 
 /** Parse the page and, transitively, its partials (layout partials inlined). */

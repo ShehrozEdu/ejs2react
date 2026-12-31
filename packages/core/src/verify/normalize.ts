@@ -148,6 +148,9 @@ function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
   return out;
 }
 
+/** SVG: spaces around the word mean nothing. */
+const ONE_WORD =
+  /^(clip-rule|fill-rule|stroke-linecap|stroke-linejoin|text-anchor)$/;
 const BUTTON_INPUTS = new Set(["submit", "reset", "button"]);
 
 function normalizeAttrs(
@@ -159,7 +162,8 @@ function normalizeAttrs(
     .find((a) => a.name.toLowerCase() === "type")
     ?.value.toLowerCase();
   for (const { name, value } of attrs) {
-    const lower = name.toLowerCase();
+    // Alpine's `@click` is short for `x-on:click` (see html/alpine.ts)
+    const lower = name.toLowerCase().replace(/^@/, "x-on:");
     if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
     // React leaves out an empty defaultValue; an empty text field looks the
     // same either way. On a button, value="" is an empty label: keep it.
@@ -178,6 +182,7 @@ function normalizeAttrs(
     else if (lower === "class")
       out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);
     else if (lower === "style") out.push([lower, normalizeStyle(value)]);
+    else if (ONE_WORD.test(lower)) out.push([lower, value.trim()]);
     else out.push([lower, value]);
   }
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -186,6 +191,7 @@ function normalizeAttrs(
 /** "font-size:12px;color: red;" and "font-size: 12px; color: red" are equal. */
 function normalizeStyle(css: string): string {
   return css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
     .split(";")
     .map((d) => {
       const i = d.indexOf(":");
@@ -315,6 +321,8 @@ const HEAD_ORDER = [
   "meta",
   "title",
   "base",
+  "image preload",
+  "preload",
   "other link",
   "link",
   "style",
@@ -329,8 +337,10 @@ function headKind(n: NormNode): string {
   if (n.tag === "meta" && attr("name") === "viewport") return "viewport";
   if (n.tag === "script" && attr("async") !== undefined && attr("src"))
     return "async script";
+  if (n.tag === "link" && attr("rel") === "preload")
+    return attr("as") === "image" ? "image preload" : "preload";
   if (n.tag === "link" && !/\bstylesheet\b/i.test(attr("rel") ?? ""))
-    return "other link"; // an icon, a preload
+    return "other link"; // an icon
   return n.tag;
 }
 

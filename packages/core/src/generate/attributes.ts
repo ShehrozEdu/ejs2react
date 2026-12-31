@@ -85,7 +85,8 @@ const UNCONTROLLED: Readonly<Record<string, Readonly<Record<string, string>>>> =
     select: { value: "defaultValue" },
   };
 
-const JSX_NAME = /^[A-Za-z_][\w.-]*(:[\w.-]+)?$/;
+// no dot: `x-show.transition="…"` isn't JSX
+const JSX_NAME = /^[A-Za-z_][\w-]*(:[\w-]+)?$/;
 
 export type AttrContext = {
   tag: string;
@@ -227,7 +228,7 @@ function propName(name: string, ctx: AttrContext): string {
   if (renamed) return renamed;
   if (lower.startsWith("data-") || lower.startsWith("aria-")) return lower;
   // SVG presentation attributes: stroke-width → strokeWidth
-  if (ctx.inSvg && name.includes("-"))
+  if (ctx.inSvg && name.includes("-") && !lower.startsWith("x-"))
     return name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
   return ctx.inSvg ? name : lower;
 }
@@ -280,13 +281,23 @@ function wholeValue(code: string, name: string): string {
   return text === code ? orEmpty(code) : text;
 }
 
+/** Typed as a few words: `stroke-linecap="round "` means "round". */
+const ONE_WORD = new Set([
+  "clipRule",
+  "fillRule",
+  "strokeLinecap",
+  "strokeLinejoin",
+  "textAnchor",
+]);
+
 /** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
 function printValue(parts: readonly AttrPart[], name: string): string {
   const [only] = parts;
   if (parts.length === 0) return '""';
   if (parts.length === 1 && only?.kind === "text") {
     // JSX attribute strings decode entities but can't hold a raw `"`.
-    return `"${only.value.replace(/"/g, "&quot;")}"`;
+    const value = ONE_WORD.has(name) ? only.value.trim() : only.value;
+    return `"${value.replace(/"/g, "&quot;")}"`;
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
@@ -356,11 +367,13 @@ function partsText(parts: readonly AttrPart[]): string {
 
 // ── style ──────────────────────────────────────────────────────────────────
 
+const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+
 function styleValue(parts: readonly AttrPart[], ctx: AttrContext): string {
   if (parts.every((p) => p.kind === "text")) {
     const css = decodeHTMLAttribute(
       parts.map((p) => p.value).join(""), // `every` narrowed parts to text parts
-    );
+    ).replace(CSS_COMMENT, "");
     const entries = Object.entries(styleToObject(css)).map(
       ([k, v]) =>
         `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${JSON.stringify(v)}`,

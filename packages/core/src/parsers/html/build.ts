@@ -6,7 +6,7 @@
 // one chunk to the next. Each control-flow branch gets its own element stack:
 // an element must open and close inside the same branch (UNBALANCED_HTML).
 
-import { parseExpressionAt } from "acorn";
+import { parseExpressionAt, type AnyNode } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import { allOf, asTest, templateLiteral } from "../../ir/expressions";
 import type { Attr, AttrPart, Loc, Node } from "../../ir/types";
@@ -101,13 +101,27 @@ const CLOSES_P = new Set([
   "ul",
 ]);
 
+/** Their closing tag does nothing either when none of them is open. */
+const IGNORED_ENDS: ReadonlySet<string> = new Set([
+  "a",
+  "b",
+  "button",
+  "em",
+  "i",
+  "label",
+  "li",
+  "small",
+  "span",
+  "strong",
+]);
+
 /**
  * Block elements browsers treat alike when one is closed too often (ignored)
  * or not at all (closed with the element around it). Others have rules of
  * their own (`</p>` alone makes a paragraph, a `<b>` goes on in the next
  * element): those stay an error.
  */
-const PLAIN_BLOCKS = new Set([
+const PLAIN_BLOCKS: ReadonlySet<string> = new Set([
   "address",
   "article",
   "aside",
@@ -269,6 +283,9 @@ class SequenceBuilder {
   private rawTag = "";
   /** An if just wrote attributes: what follows must not continue the last one. */
   private afterIf = false;
+
+  /** Open when </body> came: closed at the end, and reported already. */
+  private readonly ended = new Set<Node>();
 
   constructor(
     private readonly tokens: readonly EjsToken[],
@@ -650,7 +667,7 @@ class SequenceBuilder {
       case "beforeAttrName":
       case "afterAttrName": {
         // `<option <%= sel ? "selected" : "" %>>`
-        const attrs = ternaryAttrs(t);
+        const attrs = ternaryAttrs(written(t, this.tokens));
         if (attrs) {
           this.addConditionalAttrs(attrs, t.loc.start);
           return;
@@ -756,7 +773,7 @@ class SequenceBuilder {
     this.flushText(this.textStart + this.text_.length);
     while (this.stack.length > 0) {
       const top = this.stack.pop();
-      if (top && !OPTIONAL_END.has(top.tag)) {
+      if (top && !OPTIONAL_END.has(top.tag) && !this.ended.has(top)) {
         if (
           this.repaired(
             top.tag,
@@ -834,12 +851,15 @@ class SequenceBuilder {
 
     let i = this.stack.length - 1;
     while (i >= 0 && this.stack[i]?.tag !== tag) i--;
+    // </body> came already, with elements in it still open
+    if (tag === "html" && this.ended.size > 0) return;
     if (i < 0) {
       if (
         this.repaired(
           tag,
           `</${tag}> closes nothing: there is one too many, or an opening <${tag}> is missing. Browsers ignore it, and so does the React page.`,
           loc,
+          IGNORED_ENDS,
         )
       )
         return;
@@ -854,9 +874,27 @@ class SequenceBuilder {
       .slice(i + 1)
       .filter((e) => !OPTIONAL_END.has(e.tag));
     const [first] = stillOpen;
+    // `<div> </body> <script>`: the div stays open until the page's very end,
+    // so what comes after </body> goes in it
     if (
       first &&
-      (PLAIN_BLOCKS.has(tag) || tag === "body") &&
+      tag === "body" &&
+      stillOpen.every(
+        (e) =>
+          PLAIN_BLOCKS.has(e.tag) &&
+          this.repaired(
+            e.tag,
+            `<${e.tag}> is never closed: browsers close it at the end of the page, and so does the React page.`,
+            e.loc,
+          ),
+      )
+    ) {
+      for (const e of this.stack) this.ended.add(e);
+      return;
+    }
+    if (
+      first &&
+      PLAIN_BLOCKS.has(tag) &&
       stillOpen.every((e) => PLAIN_BLOCKS.has(e.tag)) &&
       this.repaired(
         first.tag,
@@ -879,8 +917,14 @@ class SequenceBuilder {
   }
 
   /** Whether this mistake is one browsers have a simple rule for. */
-  private repaired(tag: string, message: string, loc: Loc): boolean {
-    if (!this.repair || !PLAIN_BLOCKS.has(tag)) return false;
+  private repaired(
+    tag: string,
+    message: string,
+    loc: Loc,
+    also?: ReadonlySet<string>,
+  ): boolean {
+    if (!this.repair || !(PLAIN_BLOCKS.has(tag) || also?.has(tag)))
+      return false;
     this.repair({ code: "REPAIRED_HTML", message, loc });
     return true;
   }
@@ -961,8 +1005,30 @@ function startsWithSpace(
 }
 
 /**
+ * `<% let checked = on ? "checked" : "" %> <input <%= checked %>>`: the tag as
+ * if it said what the variable is. Only when it's set once.
+ */
+function written(t: OutputToken, tokens: readonly EjsToken[]): OutputToken {
+  const name = t.code.trim();
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return t;
+  const set = new RegExp(
+    `(?<![\\w$.])${name.replaceAll("$", "\\$")}\\s*=(?!=)`,
+  );
+  const code = tokens.flatMap((x) =>
+    x.kind === "scriptlet" && set.test(x.code) ? [x.code] : [],
+  );
+  const [only] = code;
+  if (only === undefined || code.length > 1) return t;
+  const value = /^\s*(?:let|const|var)\s+[\w$]+\s*=\s*([^;]+?);?\s*$/.exec(
+    only,
+  );
+  return value?.[1] === undefined ? t : { ...t, code: value[1] };
+}
+
+/**
  * `<%= c ? "checked" : "" %>` between attributes → [checked when c].
- * Both branches must be string literals holding fixed attributes (or "").
+ * Both branches must be text with attributes in it (or ""). The values may come
+ * from the data: `<%- url ? `href="${url}"` : "" %>`.
  */
 function ternaryAttrs(t: OutputToken): Attr[] | undefined {
   const code = t.code.trim();
@@ -981,11 +1047,15 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
     [ast.alternate, `!(${test})`],
   ] as const;
   for (const [branch, when] of branches) {
-    if (branch.type !== "Literal" || typeof branch.value !== "string")
-      return undefined;
+    const parts = textParts(branch, code);
+    if (!parts) return undefined;
     // <%= escapes its output: a quote in it would reach the page as &#34;
-    if (t.escaped && /[&<>"']/.test(branch.value)) return undefined;
-    const attrs = staticAttrs(branch.value);
+    if (
+      t.escaped &&
+      parts.some((p) => p.kind === "expr" || /[&<>"']/.test(p.value))
+    )
+      return undefined;
+    const attrs = fixedAttrs(parts);
     if (!attrs) return undefined;
     for (const a of attrs) out.push({ ...a, when, loc: t.loc });
   }
@@ -1009,6 +1079,58 @@ function ternaryTexts(t: OutputToken): string[] | undefined {
 /** One attribute with an optional double-, single- or unquoted value. */
 const STATIC_ATTR =
   /^\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/;
+
+/** A string, or a template literal: its text and its values. */
+function textParts(n: AnyNode, code: string): AttrPart[] | undefined {
+  if (n.type === "Literal" && typeof n.value === "string")
+    return [{ kind: "text", value: n.value }];
+  if (n.type !== "TemplateLiteral") return undefined;
+  return n.quasis.flatMap((q, i): AttrPart[] => {
+    const e = n.expressions[i];
+    return [
+      { kind: "text", value: q.value.cooked ?? "" },
+      ...(e
+        ? [
+            {
+              kind: "expr" as const,
+              code: code.slice(e.start, e.end),
+              escaped: false,
+            },
+          ]
+        : []),
+    ];
+  });
+}
+
+/** `href="${url}" checked` → attributes; undefined when a name isn't fixed. */
+function fixedAttrs(
+  parts: readonly AttrPart[],
+): Omit<Attr, "loc">[] | undefined {
+  // a value stands in the text as one character no page uses
+  const HOLE = "\uE000";
+  const values = parts.filter((p) => p.kind === "expr");
+  const text = parts.map((p) => (p.kind === "text" ? p.value : HOLE)).join("");
+  const attrs = staticAttrs(text);
+  if (values.length === 0) return attrs;
+  let next = 0;
+  return attrs?.some((a) => a.name.includes(HOLE))
+    ? undefined
+    : attrs?.map((a) => ({
+        ...a,
+        value:
+          a.value?.flatMap((p): AttrPart[] =>
+            p.kind === "expr"
+              ? [p]
+              : p.value.split(HOLE).flatMap((value, i): AttrPart[] => {
+                  const hole = i > 0 ? values[next++] : undefined;
+                  return [
+                    ...(hole ? [hole] : []),
+                    ...(value === "" ? [] : [{ kind: "text" as const, value }]),
+                  ];
+                }),
+          ) ?? null,
+      }));
+}
 
 /** `checked title="x"` → attributes without EJS in them, or undefined. */
 function staticAttrs(text: string): Omit<Attr, "loc">[] | undefined {

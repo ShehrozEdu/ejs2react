@@ -16,7 +16,12 @@ export type { NodeKind, NodeOf, Visitor } from "./ir/walk";
 export { inferProps, PropsInference } from "./infer/infer";
 export type { HelperSource } from "./infer/infer";
 export { isHelperGroup, opaqueFields, printedFields } from "./infer/types";
-export { layoutName, layoutPath } from "./parsers/layout";
+export {
+  layoutName,
+  layoutPath,
+  type Frame,
+  type Taken,
+} from "./parsers/layout";
 export {
   mergeInferred,
   mergeShapes,

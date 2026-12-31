@@ -1,5 +1,6 @@
 // The verify stage: same data in, old EJS vs new React out, DOM diff.
 
+import type { Frame, Taken } from "../parsers/layout";
 import type { Shape } from "../infer/types";
 import type { Issue } from "../issue";
 import type { Dataset } from "../testdata/make";
@@ -29,14 +30,24 @@ export type SendPage = (page: {
   data: Record<string, unknown>;
   /** The page's props; undefined: read off the data. */
   props: Shape | undefined;
+  /** express-ejs-layouts: the layout around it. */
+  frame?: Frame;
 }) => { data: Record<string, unknown>; unknown: string[] };
 
 // The app's own function: nothing is known about what it takes or gives
 export type HelperFunction = (...args: unknown[]) => unknown;
 
 export type VerifyInput = {
-  /** `layout`: a Handlebars layout the page is rendered into (ADR-044). */
-  ejs: { entry: string; files: TemplateFiles; layout?: string };
+  /**
+   * `layout`: the layout the app renders the page into, Handlebars' (ADR-044)
+   * or express-ejs-layouts' (ADR-067).
+   */
+  ejs: {
+    entry: string;
+    files: TemplateFiles;
+    layout?: string;
+    layoutTakes?: readonly Taken[];
+  };
   react: { entry: string; modules: ComponentModules };
   datasets: readonly Dataset[];
   /** Passed to the normalizer for both sides. */
@@ -94,6 +105,11 @@ function copyData<T>(value: T): T {
 
 export function verify(input: VerifyInput): VerifyReport {
   const hbs = isHandlebars(input.ejs.entry);
+  const { layout, layoutTakes } = input.ejs;
+  const frame: Frame | undefined =
+    hbs || layout === undefined
+      ? undefined
+      : { path: layout, ...(layoutTakes ? { takes: layoutTakes } : {}) };
   const one = (d: Dataset): DatasetResult => {
     // the original engine: EJS, or Handlebars for .hbs (ADR-040), with its
     // layout (ADR-044)
@@ -104,7 +120,7 @@ export function verify(input: VerifyInput): VerifyReport {
           copyData(d.data),
           input.ejs.layout,
         )
-      : renderEjs(input.ejs.entry, input.ejs.files, copyData(d.data));
+      : renderEjs(input.ejs.entry, input.ejs.files, copyData(d.data), frame);
     if (!old.ok) return { name: d.name, status: "skipped", issue: old.error };
     let data = copyData(d.data);
     if (input.send && !hbs) {
@@ -120,6 +136,7 @@ export function verify(input: VerifyInput): VerifyReport {
           files: input.ejs.files,
           data,
           props: input.props,
+          ...(frame ? { frame } : {}),
         });
         if (sent.unknown.length > 0)
           return failed(
@@ -171,7 +188,7 @@ export function verify(input: VerifyInput): VerifyReport {
       // a helper may not take this made-up data, or answer differently each
       // time (a random id): then it proves nothing, either way
       const again = () =>
-        renderEjs(input.ejs.entry, input.ejs.files, copyData(real.data));
+        renderEjs(input.ejs.entry, input.ejs.files, copyData(real.data), frame);
       const a = again();
       const b = again();
       if (a.ok && b.ok && a.value === b.value) results.push(one(real));

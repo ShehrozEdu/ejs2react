@@ -17,7 +17,12 @@ const RUNTIME = join(
 // Just enough of Express's types for these tests (express is plain JS here).
 type Req = { params: Record<string, string>; url: string };
 type Res = {
-  render: (view: string, data?: object) => void;
+  render: (
+    view: string,
+    data?: object,
+    done?: (error: unknown, html: string) => void,
+  ) => void;
+  json: (body: unknown) => void;
   redirect: (url: string) => void;
   send: (body: string) => void;
   status: (code: number) => Res;
@@ -597,5 +602,111 @@ describe("ejs-mate layouts (ADR-059)", () => {
     // without a build the page itself is still the old one, in its layout
     const old = await (await fetch(`${url}/users`)).text();
     expect(old).toBe("<body>Example<h1>Users</h1></body>");
+  });
+});
+
+describe("express-ejs-layouts (ADR-067)", () => {
+  const text = { type: { kind: "printable" }, optional: false };
+  /** The middleware first, like in a converted app, then the package. */
+  async function shop(build: boolean): Promise<string> {
+    const { root } = project({ build });
+    const view = (name: string, source: string) => {
+      writeFileSync(join(root, "views", `${name}.ejs`), source);
+    };
+    view(
+      "main",
+      "<body><%= site %><%- body %><i><%- defineContent('side') %></i></body>",
+    );
+    view("plain", "<body>Plain <%- body %></body>");
+    view("users", "<h1><%= title %></h1><%- contentFor('side') %><b>S</b>");
+    writeFileSync(
+      join(root, "ejs2react", "views.json"),
+      JSON.stringify({
+        webDist: "dist",
+        views: {
+          "views/users.ejs": {
+            props: { site: text, title: text },
+            frame: { path: "views/main.ejs" },
+          },
+        },
+      }),
+    );
+    const server = join(root, "ejs2react", "server.cjs");
+    Reflect.deleteProperty(require.cache, require.resolve(server));
+    const app = express();
+    (require(server) as (app: App) => void)(app);
+    app.use(require("express-ejs-layouts") as Parameters<App["use"]>[0]);
+    app.set("views", join(root, "views"));
+    app.set("view engine", "ejs");
+    app.set("layout", "main");
+    app.locals.site = "Example";
+    const data = { title: "Users", secret: "SECRET" };
+    app.get("/users", (_req, res) => {
+      res.render("users", data);
+    });
+    app.get("/plain", (_req, res) => {
+      res.render("users", { ...data, layout: "plain" });
+    });
+    app.get("/none", (_req, res) => {
+      res.render("legacy", { name: "Ann", layout: false });
+    });
+    app.get("/legacy", (_req, res) => {
+      res.render("legacy", { name: "Ann" });
+    });
+    app.get("/mail", (_req, res) => {
+      res.render("users", data, (_err, html) => {
+        res.json({ mail: html });
+      });
+    });
+    app.get("/later", (_req, res) => {
+      res.render("users", data, (_err, html) => {
+        res.send(html);
+      });
+    });
+    return start(app);
+  }
+  const PAGE = "<body>Example<h1>Users</h1><i><b>S</b></i></body>";
+
+  it("answers for the whole page, once; another layout, or none, is still EJS", async () => {
+    const url = await shop(false);
+    const ask = async (path: string): Promise<unknown> =>
+      (await fetch(`${url}/api${path}`, page)).json();
+    const users = {
+      view: "views/users.ejs",
+      data: { site: "Example", title: "Users" },
+    };
+    expect(await ask("/users")).toEqual(users);
+    // the callback's HTML, sent as it is: the same page
+    expect(await ask("/later")).toEqual(users);
+    expect(await ask("/plain")).toMatchObject({
+      html: "<body>Plain <h1>Users</h1></body>",
+    });
+    expect(await ask("/none")).toMatchObject({
+      html: "<p>Still EJS, Ann & Example</p>",
+    });
+    expect(await ask("/legacy")).toMatchObject({
+      html: "<body>Example<p>Still EJS, Ann & Example</p><i></i></body>",
+    });
+  });
+
+  it("a callback gets the real HTML (an email), never the React app", async () => {
+    for (const build of [false, true]) {
+      const url = await shop(build);
+      for (const path of ["/mail", "/api/mail"])
+        expect(await (await fetch(url + path, page)).json()).toEqual({
+          mail: PAGE,
+        });
+    }
+  });
+
+  it("with a build: the React app for its own layout, EJS for another", async () => {
+    const url = await shop(true);
+    const load = async (path: string) => (await openPage(url + path)).text();
+    for (const path of ["/users", "/later"]) {
+      const html = await load(path);
+      expect(html).toContain('id="ejs2react-page"');
+      expect(html).not.toContain("SECRET");
+    }
+    expect(await load("/plain")).toBe("<body>Plain <h1>Users</h1></body>");
   });
 });

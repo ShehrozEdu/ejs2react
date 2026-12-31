@@ -11,6 +11,7 @@ import {
   layoutName,
   layoutPath,
   shapeOfData,
+  type Frame,
   type HelperFunction,
   type Inferred,
   type SendPage,
@@ -29,6 +30,7 @@ type ReadsModule = {
       load: (path: string) => string;
       resolve: (name: string, from: string) => string;
       layout?: (name: string) => string;
+      frame?: Frame;
     },
     data: object,
   ) => { reads: Reads; calls: unknown };
@@ -74,7 +76,7 @@ export const sendPageOf =
     );
 
 function send(
-  { entry, files, data, props }: Parameters<SendPage>[0],
+  { entry, files, data, props, frame }: Parameters<SendPage>[0],
   answered: Record<string, Inferred>,
 ): ReturnType<SendPage> {
   const shape = props ?? shapeOfData([data]);
@@ -94,6 +96,7 @@ function send(
             layout: (name: string) =>
               layoutPath(entry, name, (p) => files[p] !== undefined) ?? name,
           }),
+      ...(frame ? { frame } : {}),
     },
     data,
   );

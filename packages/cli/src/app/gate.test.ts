@@ -45,7 +45,7 @@ app.listen(3000);`,
   "views/who.ejs": "<p><%= user.name %> <%= describe(user) %></p>",
   // the same page, but the code isn't valid TypeScript
   "views/types.ejs":
-    "<% const box = {}; box.size = list.length; %><p><%= box.size %></p>",
+    "<% const size = list.length; %><p><%= size === 'none' ? 0 : size %></p>",
 };
 
 let dir: string;

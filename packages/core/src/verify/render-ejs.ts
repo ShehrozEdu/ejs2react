@@ -4,7 +4,13 @@
 
 import ejs from "ejs";
 import type { Issue } from "../issue";
-import { layoutName, layoutPath } from "../parsers/layout";
+import {
+  contentFor,
+  layoutLocals,
+  layoutName,
+  layoutPath,
+  type Frame,
+} from "../parsers/layout";
 import { err, ok, type Result } from "../result";
 import { dirname, normalizePath, resolveIncludePath } from "../paths";
 
@@ -15,6 +21,8 @@ export function renderEjs(
   entry: string,
   files: TemplateFiles,
   data: Record<string, unknown>,
+  /** The layout express-ejs-layouts puts the page in. */
+  around?: Frame,
 ): Result<string, Issue> {
   // Each template, with its include paths rewritten to root-absolute keys.
   const byPath = new Map(
@@ -56,6 +64,14 @@ export function renderEjs(
       ? data
       : { ...data, layout: (name: string) => void (layout = name) };
   try {
+    if (around && layoutName(source) === undefined) {
+      const template = byPath.get(normalizePath(around.path));
+      if (template === undefined)
+        throw new Error(`Layout not found: ${around.path}`);
+      const html = run(entryPath, source, { ...data, contentFor });
+      const locals = { ...data, ...layoutLocals(html, around.takes) };
+      return ok(run(normalizePath(around.path), template, locals));
+    }
     const html = run(entryPath, source, own);
     if (layout === undefined) return ok(html);
     const frame = layoutPath(entryPath, layout, (p) => byPath.has(p));

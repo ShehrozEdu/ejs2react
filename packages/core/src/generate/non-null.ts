@@ -33,6 +33,35 @@ export function satisfyStrict(source: string): string {
     ) {
       inserts.push({ at: node.expression.getEnd(), text: "!" });
     }
+    // let [first, ...rest] = text.split("-"): there's always a first
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isArrayBindingPattern(node.name) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      ts.isPropertyAccessExpression(node.initializer.expression) &&
+      node.initializer.expression.name.text === "split"
+    ) {
+      const [first] = node.name.elements;
+      if (first && ts.isBindingElement(first) && !first.initializer)
+        inserts.push({ at: first.getEnd(), text: ' = ""' });
+    }
+    // const byKey = {}: filled later, with keys from the data
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      !node.type &&
+      node.initializer &&
+      ts.isObjectLiteralExpression(node.initializer) &&
+      node.initializer.properties.length === 0
+    )
+      inserts.push({ at: node.name.getEnd(), text: ": Record<string, any>" });
+    // `false ? a && a.b : c`: TypeScript doesn't narrow in code that never runs
+    if (
+      ts.isConditionalExpression(node) &&
+      node.condition.kind === ts.SyntaxKind.FalseKeyword
+    )
+      inserts.push({ at: node.condition.getEnd(), text: " as boolean" });
     if (isDateInArithmetic(node))
       inserts.push({ at: node.getStart(file), text: "+" });
     if (isUntypedFunction(node, parsed))

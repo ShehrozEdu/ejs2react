@@ -701,6 +701,9 @@ export class PropsInference {
    * `const shown = posts.filter(…)`), so what the template does with x types
    * the data. Anything else (destructuring, computed values) is opaque.
    */
+  /** Variables with `new URLSearchParams()` in them. */
+  private readonly searchParams = new Set<string>();
+
   private declare(d: VariableDeclarator, scope: Scope): void {
     if (d.id.type === "Identifier" && d.init && isFunctionNode(d.init)) {
       scope.declareFunction(d.id.name, d.init);
@@ -713,6 +716,13 @@ export class PropsInference {
       facts = new Facts();
       facts.hints.add("number");
     }
+    if (
+      d.id.type === "Identifier" &&
+      d.init?.type === "NewExpression" &&
+      d.init.callee.type === "Identifier" &&
+      d.init.callee.name === "URLSearchParams"
+    )
+      this.searchParams.add(d.id.name);
     if (d.id.type === "Identifier") scope.declare(d.id.name, facts ?? null);
     else for (const name of patternNames(d.id)) scope.declare(name, null);
   }
@@ -893,8 +903,13 @@ export class PropsInference {
           return obj?.items();
         // stats[key], key from Object.keys(stats) or for…in: any key
         if (keyFacts && this.keys.has(keyFacts)) return obj?.anyKey();
-        if (key.type === "Identifier" && scope.lookup(key.name).found)
-          return obj?.items();
+        // names[id], id from a list or a value in the data: a lookup table,
+        // unless it's used as a list too. A counter (`i`) is a number.
+        if (key.type === "Identifier") {
+          const { found, facts } = scope.lookup(key.name);
+          const counts = !facts || facts.hints.has("number");
+          if (found && (counts || obj?.hints.has("array"))) return obj?.items();
+        }
         // texts[error], texts written in the template: error is a key
         if (!obj) keyFacts?.hints.add("argument");
         if (!obj || obj.hints.has("array")) return undefined;
@@ -912,6 +927,16 @@ export class PropsInference {
           callee.property.type === "Identifier"
         ) {
           const method = callee.property.name;
+          // params.set("page", x): TypeScript wants a text
+          if (
+            callee.object.type === "Identifier" &&
+            this.searchParams.has(callee.object.name) &&
+            (method === "set" || method === "append")
+          ) {
+            for (const a of n.arguments)
+              this.use(a, scope)?.hints.add("string");
+            return undefined;
+          }
           // Math.min.apply(null, xs) / Math.max.apply(null, xs): numbers
           if (method === "apply" && isMathCall(callee.object, scope)) {
             const [, list] = n.arguments;
@@ -997,6 +1022,7 @@ export class PropsInference {
             return undefined;
           }
           if (obj && STRING_METHODS.has(method)) obj.hints.add("string");
+          if (obj && method === "toString") obj.hints.add("printable");
           if (obj && NUMBER_METHODS.has(method)) obj.hints.add("number");
           if (obj && DATE_METHODS.has(method)) obj.hints.add("date");
           if (method === "repeat" && first)
@@ -1589,6 +1615,8 @@ function resolveKind(f: Facts): Inferred {
     return out;
   }
   const index = f.index && !h.has("array") && !h.has("lengthy");
+  // rows[id] on something that's a list after all
+  if (f.index && h.has("array")) absorb(f.items(), f.index);
   if (f.fields.size > 0 || index) {
     const out: Inferred = { kind: "object", fields: resolveFields(f.fields) };
     if (h.has("orString")) out.orString = true;

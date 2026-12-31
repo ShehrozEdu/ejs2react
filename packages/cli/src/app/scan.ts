@@ -8,6 +8,7 @@
 import { posix } from "node:path";
 import { err, ok, type Result } from "@ejs2react/core";
 import { findHelpers, type AppHelper } from "./helpers";
+import { findLayouts, type AppLayouts } from "./layouts";
 import {
   folderPath,
   leavesProject,
@@ -75,6 +76,8 @@ export type AppScan = {
   routes: ScannedRoute[];
   /** Functions in `app.locals` (formatDate…): moved to the browser when they can be. */
   helpers: AppHelper[];
+  /** Set when the app uses express-ejs-layouts. */
+  layouts?: AppLayouts;
   issues: ScanIssue[];
 };
 
@@ -295,6 +298,25 @@ export function scanApp(
     });
   }
 
+  // ── the app as an argument: `require("./routes")(app)`, `setup(app)` ──────
+  // Twice, for a function that hands it on.
+  for (let i = 0; i < 2; i++)
+    for (const model of models.values())
+      walkJs(model.parsed.program, (n) => {
+        if (n.type !== "CallExpression") return;
+        for (const [at, arg] of n.arguments.entries()) {
+          if (arg.type !== "Identifier") continue;
+          const given = model.bindings.get(arg.name);
+          if (given?.kind !== "container") continue;
+          const b = resolveValue(n.callee, model, models, 0, aliases);
+          const fn = b?.kind === "value" ? asFunction(b.node) : undefined;
+          const param = fn?.params[at];
+          const owner = b?.kind === "value" ? models.get(b.file) : undefined;
+          if (param?.type === "Identifier" && !owner?.bindings.has(param.name))
+            owner?.bindings.set(param.name, given);
+        }
+      });
+
   // ── pass 2: registrations and settings calls on containers ────────────────
   for (const model of models.values()) {
     const path = model.parsed.path;
@@ -428,9 +450,10 @@ export function scanApp(
   const visit = (c: Container, prefix: string | null, seen: Set<string>) => {
     if (seen.has(c.id)) return;
     seen.add(c.id);
-    const model = models.get(c.file);
-    if (!model) return;
     for (const r of c.registrations) {
+      // not always the app's own file: `setup(app)`
+      const model = models.get(r.file);
+      if (!model) continue;
       const full =
         prefix === null || r.path === null
           ? null
@@ -517,6 +540,10 @@ export function scanApp(
       });
   }
 
+  const layouts = findLayouts(
+    [...models].filter(([p]) => !isTest(p)).map(([, m]) => m.parsed.program),
+    settings,
+  );
   return ok({
     entry: main.file,
     app: main.name,
@@ -533,6 +560,7 @@ export function scanApp(
       resolve: resolveSpec,
       get: (path) => models.get(path)?.parsed,
     }),
+    ...(layouts ? { layouts } : {}),
     issues,
   });
 }
@@ -617,8 +645,13 @@ function createsContainer(
   init: AnyNode,
   model: FileModel,
 ): "app" | "router" | undefined {
+  // `given || express()`: a caller may bring its own
+  if (init.type === "LogicalExpression")
+    return createsContainer(init.right, model);
   if (init.type !== "CallExpression") return undefined;
   const callee = init.callee;
+  // const app = require("express")()
+  if (requiredPath(callee) === "express") return "app";
   if (callee.type === "Identifier") {
     const b = model.bindings.get(callee.name);
     if (b?.kind === "express") return "app";

@@ -25,6 +25,8 @@ export type IssueCode =
   | "INLINE_EVENT_HANDLER"
   /** An element closed once too often, or not at all: done as a browser does it. */
   | "REPAIRED_HTML"
+  /** `href="<%- x %>"`: a quote in x isn't escaped in the old page. */
+  | "RAW_ATTRIBUTE"
   /** A `key` or `ref` attribute: React uses those names itself and never renders them. */
   | "RESERVED_ATTRIBUTE"
   /** A scriptlet with no HTML inside was kept as plain code. */

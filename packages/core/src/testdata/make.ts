@@ -53,11 +53,19 @@ const TREE_DEPTH = 3;
 /** A string that breaks naive escaping: `&`, `<`, `>`, `'` and `"`. */
 export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
 
-/** One dataset per mode; one that says nothing new is left out. */
-export function makeDatasets(shape: Shape): Dataset[] {
+/**
+ * One dataset per mode; one that says nothing new is left out.
+ * `quotes: false`: no quotes in the texts, for a page that prints one raw
+ * inside an attribute.
+ */
+export function makeDatasets(
+  shape: Shape,
+  { quotes = true }: { quotes?: boolean } = {},
+): Dataset[] {
   const seen = new Set<string>();
   return MODES.flatMap((mode, i) => {
-    const data = makeShape(shape, mode);
+    const made = makeShape(shape, mode);
+    const data = quotes ? made : (withoutQuotes(made) as typeof made); // the same shape
     const text = JSON.stringify(data, (_, v: unknown) =>
       v === undefined ? "(undefined)" : typeof v === "function" ? "(f)" : v,
     );
@@ -65,6 +73,19 @@ export function makeDatasets(shape: Shape): Dataset[] {
     seen.add(text);
     return [{ name: mode, data }];
   });
+}
+
+function withoutQuotes(value: unknown): unknown {
+  if (typeof value === "string")
+    return value.includes(TRICKY_STRING)
+      ? value.replace(TRICKY_STRING, TRICKY_STRING.replace(/['"]/g, ""))
+      : value;
+  if (Array.isArray(value)) return value.map(withoutQuotes);
+  if (value && Object.getPrototypeOf(value) === Object.prototype)
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, withoutQuotes(v)]),
+    );
+  return value;
 }
 
 function makeShape(
