@@ -1180,3 +1180,20 @@ describe("HTML mistakes browsers forgive (ADR-065)", () => {
     }
   });
 });
+
+it("the space before a <div> that's in the line stays (inline-flex)", async () => {
+  const files = {
+    "a.ejs":
+      '<td><%= x %>\n<div class="mt-1 inline-flex"><%= y %></div>\n<div class="flex">z</div>\n<div style="display: inline-block">w</div></td>',
+  };
+  const r = await convertTemplate({ entry: "a.ejs", load: loader(files) });
+  if (!r.ok) throw new Error(r.error.message);
+  const code = r.value.files[0]?.component.code ?? "";
+  expect(r.value.report?.verified).toBe(true);
+  expect(code).toContain(`{x} <div className="mt-1 inline-flex">`);
+  expect(
+    normalizeHtml("<section>a <div class='inline'>b</div></section>"),
+  ).not.toEqual(
+    normalizeHtml("<section>a<div class='inline'>b</div></section>"),
+  );
+});

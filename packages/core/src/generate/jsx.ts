@@ -3,10 +3,10 @@
 
 import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
-import { assertNever, type Node } from "../ir/types";
+import { assertNever, type Attr, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
-import { BLOCK_ELEMENTS, PRESERVE_WHITESPACE } from "../html/elements";
+import { isBlock, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
 import { printed } from "./printed";
@@ -494,6 +494,15 @@ function includeArgs(args: string): string {
 
 type Side = "start" | "end";
 
+/** The fixed text in an element's attribute, output left out. */
+function attrText(attrs: readonly Attr[], name: string): string {
+  return attrs
+    .filter((a) => a.name.toLowerCase() === name)
+    .flatMap((a) => a.value ?? [])
+    .map((p) => (p.kind === "text" ? p.value : " "))
+    .join(" ");
+}
+
 /**
  * Is a neighbor "layout" on the side that touches the whitespace, so that
  * line-break whitespace there is invisible? Block elements are; text and
@@ -505,7 +514,11 @@ type Side = "start" | "end";
 function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   switch (n.kind) {
     case "element":
-      return BLOCK_ELEMENTS.has(n.tag.toLowerCase());
+      return isBlock(
+        n.tag.toLowerCase(),
+        attrText(n.attrs, "class"),
+        attrText(n.attrs, "style"),
+      );
     case "text":
     case "expr":
       return false;

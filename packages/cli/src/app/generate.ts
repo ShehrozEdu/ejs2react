@@ -29,6 +29,7 @@ import {
   type PackageManager,
 } from "./package-manager";
 import type { AppScan } from "./scan";
+import { servedPackages } from "./served-packages";
 import {
   fromAlias,
   isCode,
@@ -232,6 +233,13 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     ? serverScripts(scan.entry, original.scripts ?? {}, "tsx" in listed)
     : undefined;
   if (typescript?.needsTsx) dependencies.tsx = VERSIONS.tsx;
+  // express.static("node_modules/bootstrap/dist"): npm puts it elsewhere now
+  const served = servedPackages(input.files, Object.keys(dependencies));
+  if (served.length > 0)
+    out.set(
+      "apps/server/ejs2react/link.cjs",
+      runtimeFile(input.runtime, "server/ejs2react-link.cjs"),
+    );
   const startTarget = typescript
     ? scan.entry
     : (/^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ?? scan.entry);
@@ -442,13 +450,20 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       ...(pm === "pnpm" ? {} : { workspaces }),
       // react-router 8 needs Node 22.22+
       engines: { node: ">=22.22" },
-      scripts: rootScripts(
-        pm,
-        { dir: "apps/server", name: `${slug}-server` },
-        { dir: "apps/web", name: `${slug}-web` },
-        next,
-        typescript?.build,
-      ),
+      scripts: {
+        ...rootScripts(
+          pm,
+          { dir: "apps/server", name: `${slug}-server` },
+          { dir: "apps/web", name: `${slug}-web` },
+          next,
+          typescript?.build,
+        ),
+        ...(served.length > 0
+          ? {
+              postinstall: `node apps/server/ejs2react/link.cjs ${served.join(" ")}`,
+            }
+          : {}),
+      },
       devDependencies: versions(["concurrently"]),
     }),
   );

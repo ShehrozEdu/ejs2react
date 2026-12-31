@@ -8,7 +8,7 @@ import {
   type DefaultTreeAdapterTypes as P5,
 } from "parse5";
 import {
-  BLOCK_ELEMENTS,
+  isBlock as laidOutAsBlock,
   BOOLEAN_ATTRIBUTES,
   PRESERVE_WHITESPACE,
 } from "../html/elements";
@@ -211,8 +211,12 @@ const isEmptyTbody = (n: NormNode): boolean =>
   n.attrs.length === 0 &&
   n.children.length === 0;
 
-const isBlock = (n: NormNode | undefined): boolean =>
-  n?.type === "element" && BLOCK_ELEMENTS.has(n.tag);
+const isBlock = (n: NormNode | undefined): boolean => {
+  if (n?.type !== "element") return false;
+  const attr = (name: string): string =>
+    n.attrs.find(([key]) => key === name)?.[1] ?? "";
+  return laidOutAsBlock(n.tag, attr("class"), attr("style"));
+};
 
 /**
  * Merge neighboring text, collapse whitespace, and trim it where a browser

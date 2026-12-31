@@ -18,8 +18,9 @@ const FILES: Record<string, string> = {
   "/late.js": `log("defer " + !!document.getElementById("end"));`,
   "/slow.js": `log("slow");`,
   "/ready.js": `
-document.addEventListener("DOMContentLoaded", function () { log("ready"); });
-window.addEventListener("load", { handleEvent: function () { log("load"); } });
+log(document.readyState);
+document.addEventListener("DOMContentLoaded", function () { log("ready " + document.readyState); });
+window.addEventListener("load", { handleEvent: function () { log("load " + document.readyState); } });
 window.onload = function () { log("onload"); };
 document.addEventListener("click", function () { log("click"); });
 var b = document.getElementById("button");
@@ -125,7 +126,10 @@ beforeAll(async () => {
     } else if (url === "/page.css") {
       res.setHeader("Content-Type", "text/css");
       setTimeout(
-        () => res.end(".box { color: rgb(9, 9, 9); margin-left: 7px; }"),
+        () =>
+          res.end(
+            ".box { color: rgb(9, 9, 9); margin-left: 7px; transition: margin-left 9s; }",
+          ),
         100,
       );
     } else if (url.startsWith("/api/") && req.headers["x-ejs2react"] === "1") {
@@ -161,9 +165,10 @@ const ORDER = [
   "slow",
   "sync",
   "inline 1",
+  "loading",
   "defer true",
-  "ready",
-  "load",
+  "ready interactive",
+  "load complete",
   "onload",
 ];
 const logged = (p: Page) => p.evaluate("window.logged");

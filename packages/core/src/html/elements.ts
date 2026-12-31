@@ -142,3 +142,23 @@ export const NUMERIC_ARIA = new Set([
   "aria-rowspan",
   "aria-setsize",
 ]);
+
+/** `inline-flex`, `sm:inline-block` (Tailwind), `d-md-inline` (Bootstrap). */
+const INLINE_CLASS =
+  /(?:^|\s)(?:[\w-]+:)*(?:d-(?:\w+-)?)?inline(?:-(?:block|flex|grid|table))?(?=\s|$)/;
+
+/**
+ * Is it laid out as a block? Its class or style may say it's in the line
+ * after all: `<div class="inline-flex">`. The space before it is visible then.
+ */
+export function isBlock(
+  tag: string,
+  className: string,
+  style: string,
+): boolean {
+  return (
+    BLOCK_ELEMENTS.has(tag) &&
+    !INLINE_CLASS.test(className) &&
+    !/display\s*:\s*inline/i.test(style)
+  );
+}
