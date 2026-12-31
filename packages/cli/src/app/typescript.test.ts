@@ -3,7 +3,7 @@ import { generateApp } from "./generate";
 import { parseJs } from "./js";
 import { loadRuntime } from "./runtime";
 import { scanApp } from "./scan";
-import { eraseTypes, fromAlias, serverScripts } from "./typescript";
+import { eraseTypes, fromAlias, makesFiles, serverScripts } from "./typescript";
 
 describe("eraseTypes: JavaScript with every character in its place", () => {
   it.each([
@@ -190,6 +190,25 @@ describe("the converted server", () => {
     expect(root.scripts.build).toMatch(/server.*&&.*web/);
     expect(app.replacedStart).toBeUndefined();
   });
+
+  it("the app's own build makes its stylesheet: npm run build does both", () => {
+    const css = "tailwindcss -i css/style.css -o public/style.css";
+    const { root, app } = generate({
+      scripts: { build: `tsc --noEmit && ${css}`, start: "tsx src/app.ts" },
+    });
+    expect(root.scripts.build).toMatch(/server.*&&.*web/);
+    expect(app.buildServer).toBe(true);
+  });
+});
+
+it("makesFiles: compiling isn't enough when tsx runs the source", () => {
+  expect(makesFiles(undefined)).toBe(false);
+  expect(makesFiles("echo none && exit 0")).toBe(false);
+  expect(makesFiles("webpack")).toBe(true);
+  expect(makesFiles("tsc && npx tailwindcss -o x.css", true)).toBe(true);
+  expect(makesFiles("tsc --noEmit && rimraf dist && rollup -c", true)).toBe(
+    false,
+  );
 });
 
 describe("serverScripts", () => {

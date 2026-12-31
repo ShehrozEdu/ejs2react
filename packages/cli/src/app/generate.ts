@@ -38,6 +38,7 @@ import {
   isCode,
   isTypeScript,
   readAliases,
+  makesFiles,
   serverScripts,
 } from "./typescript";
 import type { PageResult } from "./views";
@@ -106,6 +107,8 @@ export type GeneratedApp = {
   removedDependencies: string[];
   /** The lowest Node.js version that runs both apps. */
   node: string;
+  /** `npm run build` runs the app's own build script too. */
+  buildServer: boolean;
   /** process.env names the server reads (for .env.example). */
   envNames: string[];
   /** Where the converted pages ended up: template → output path. */
@@ -264,6 +267,8 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       "apps/server/ejs2react/link.cjs",
       runtimeFile(input.runtime, "server/ejs2react-link.cjs"),
     );
+  // the app's own `build` makes its stylesheet, say: `npm run build` does both
+  const buildServer = typescript?.build ?? makesFiles(original.scripts?.build);
   const startTarget = typescript
     ? scan.startFile
     : (/^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ??
@@ -484,7 +489,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
           { dir: "apps/server", name: `${slug}-server` },
           { dir: "apps/web", name: `${slug}-web` },
           next,
-          typescript?.build,
+          buildServer,
         ),
         ...(served.length > 0
           ? {
@@ -524,6 +529,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     addedDependencies,
     removedDependencies,
     node,
+    buildServer,
     envNames,
     pageFiles,
     drafts,

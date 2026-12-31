@@ -85,7 +85,7 @@ export function rootScripts(
   web: Workspace,
   /** Next.js serves the pages itself, so `start` runs both (ADR-045). */
   nextjs = false,
-  /** A TypeScript server that `start` runs compiled (ADR-061). */
+  /** The app's own `build` is needed too (ADR-061, ADR-074). */
   buildServer = false,
 ): Record<string, string> {
   const c = COMMANDS[pm];

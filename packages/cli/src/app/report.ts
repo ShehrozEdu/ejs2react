@@ -276,6 +276,8 @@ export function renderReadme(
   pm: PackageManager = "npm",
   nextjs = false,
   node = "22.22",
+  /** `build` runs the app's own build script first. */
+  buildServer = false,
 ): string {
   const c = COMMANDS[pm];
   const web = nextjs
@@ -298,7 +300,7 @@ ${c.run("dev")}        # ${web}, the API on port ${scan.port}
 Production:
 
 \`\`\`bash
-${c.run("build")}      # builds apps/web
+${c.run("build")}      # ${buildServer ? "your app's own build script, then apps/web" : "builds apps/web"}
 ${c.run("start")}          # Express serves the API and the React build on port ${scan.port}
 \`\`\`
 

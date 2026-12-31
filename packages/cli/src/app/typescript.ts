@@ -100,10 +100,33 @@ export function fromAlias(spec: string, aliases: Aliases): string[] {
 const BUNDLER =
   /\b(rollup|rolldown|esbuild|webpack|tsup|tsdown|ncc|parcel|vite)\b/;
 
+/**
+ * Does this `build` script make files the running app needs, like a stylesheet?
+ * `compiled`: the server is TypeScript, so steps that only compile it (or
+ * check, or clean up) don't count: tsx runs the source.
+ */
+export function makesFiles(build: string | undefined, compiled = false) {
+  if (build === undefined) return false;
+  return build.split(/&&|;/).some((part) => {
+    const step = part
+      .trim()
+      .replace(/^(?:npx|cross-env(?:\s+\w+=\S+)*)\s+/, "");
+    if (/^(?:echo|exit|true|$)/.test(step)) return false;
+    return !(
+      compiled &&
+      (/^(?:tsc|tsc-alias|rimraf|rm|del-cli|mkdir|shx)\b/.test(step) ||
+        BUNDLER.test(step))
+    );
+  });
+}
+
 export type ServerScripts = {
   start: string;
   dev: string;
-  /** `start` runs compiled files, so `build` has to build the server too. */
+  /**
+   * The app's own `build` is needed: `start` runs what it compiles, or it
+   * makes other files too, like a stylesheet.
+   */
   build: boolean;
   /** tsx runs it, and the project doesn't have tsx yet. */
   needsTsx: boolean;
@@ -145,7 +168,9 @@ export function serverScripts(
   const result = {
     start: works ? start : own,
     dev: dev ?? watched,
-    build: works && compiled !== undefined,
+    build:
+      (works && /\bnode(?:mon)?\s(?:.*\s)?\S+\.[cm]?js\b/.test(start)) ||
+      makesFiles(build, true),
     needsTsx: !hasTsx,
   };
   return works || start === undefined ? result : { ...result, replaced: start };

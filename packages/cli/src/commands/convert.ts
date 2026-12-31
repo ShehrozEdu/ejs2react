@@ -300,7 +300,14 @@ export async function runConvert(
   );
   app.files.set(
     "README.md",
-    renderReadme(name, scan, pm, config.output === "nextjs", app.node),
+    renderReadme(
+      name,
+      scan,
+      pm,
+      config.output === "nextjs",
+      app.node,
+      app.buildServer,
+    ),
   );
 
   // 5. Write it
