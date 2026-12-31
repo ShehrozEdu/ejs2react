@@ -29,6 +29,7 @@ import {
 import { opensDocument, parseIncludeCall } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
 import { longNames, usesAlpine } from "./html/alpine";
+import { withFirstTitle, withTableBodies } from "./html/browser-tree";
 import {
   layoutName,
   layoutPath as findLayout,
@@ -245,6 +246,16 @@ export async function convertTemplate(
   if ([...parsed.values()].some((f) => usesAlpine(f.nodes)))
     for (const [path, file] of parsed)
       parsed.set(path, { ...file, nodes: longNames(file.nodes) });
+
+  // 1d. What a browser adds to a table, and which <title> it shows
+  for (const [path, file] of parsed) {
+    const nodesOf = (included: string) =>
+      parsed.get(file.includes.get(included) ?? "")?.nodes;
+    parsed.set(path, {
+      ...file,
+      nodes: withFirstTitle(withTableBodies(file.nodes, nodesOf), nodesOf),
+    });
+  }
 
   // 2. Each template's props: its own, plus what its partials need from the
   //    shared data (minus keys the include call passes explicitly).

@@ -41,6 +41,12 @@ export type NormalizeOptions = {
    * <title> and stylesheets on their own and doesn't compare scripts.
    */
   dropTags?: ReadonlySet<string>;
+  /**
+   * Which <title> counts when there are more. A browser shows the first
+   * (the default). React 19 puts each new one before the others, so in the
+   * React app it's the last (ADR-068).
+   */
+  title?: "first" | "last";
 };
 
 export function normalizeHtml(
@@ -49,7 +55,7 @@ export function normalizeHtml(
   options: NormalizeOptions = {},
 ): NormNode[] {
   const root = asDocument ? parse(html) : parseFragment(html);
-  const parsed = convert(root.childNodes);
+  const parsed = oneTitle(convert(root.childNodes), options.title ?? "first");
   const converted = options.ignoreShellAttributes
     ? parsed.map(startToHead)
     : parsed;
@@ -58,6 +64,28 @@ export function normalizeHtml(
     false,
   );
   return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
+}
+
+/** Keep the <title> the page shows. (One inside an <svg> is a tooltip.) */
+function oneTitle(nodes: NormNode[], which: "first" | "last"): NormNode[] {
+  const titles: NormNode[] = [];
+  const find = (list: readonly NormNode[]): void => {
+    for (const n of list) {
+      if (n.type !== "element" || n.tag === "svg") continue;
+      if (n.tag === "title") titles.push(n);
+      else find(n.children);
+    }
+  };
+  find(nodes);
+  if (titles.length < 2) return nodes;
+  const shown = which === "first" ? titles[0] : titles.at(-1);
+  const keep = (list: readonly NormNode[]): NormNode[] =>
+    list.flatMap((n): NormNode[] => {
+      if (n.type !== "element" || n.tag === "svg") return [n];
+      if (n.tag === "title") return n === shown ? [n] : [];
+      return [{ ...n, children: keep(n.children) }];
+    });
+  return keep(nodes);
 }
 
 function dropTags(

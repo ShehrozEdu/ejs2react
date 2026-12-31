@@ -166,7 +166,10 @@ export function verify(input: VerifyInput): VerifyReport {
     const asDocument = isDocument(old.value) || isDocument(neu.value.html);
     const ejsTree = normalizeHtml(old.value, asDocument, input.normalize);
     const reactTree = dropInjectedPreloads(
-      normalizeHtml(neu.value.html, asDocument, input.normalize),
+      normalizeHtml(neu.value.html, asDocument, {
+        ...input.normalize,
+        title: "last",
+      }),
       ejsTree,
     );
     const diffs = diffTrees(ejsTree, reactTree);
