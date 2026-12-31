@@ -2,7 +2,9 @@
 // Added by ejs2react. The app's own routes keep running unchanged; this
 // middleware only changes what they send:
 //
-//   /api/<path>   → runs the original route for /<path>. `res.render(view, data)`
+//   /api/<path>   → only when the converted pages ask (they send X-Ejs2react;
+//                   anything else under /api is the app's own, ADR-060):
+//                   runs the original route for /<path>. `res.render(view, data)`
 //                   answers { view, data } as JSON (only the fields the template
 //                   read for this request, see reads.cjs), `res.redirect(url)` answers { redirect: url }. A view
 //                   that wasn't converted answers { legacy, html }: its EJS page.
@@ -38,7 +40,7 @@ const HAS_BUILD = fs.existsSync(path.join(WEB_DIST, "index.html"));
 module.exports = function ejs2react(app) {
   if (process.env.EJS2REACT_MODE === "original") return;
   app.use(function ejs2reactRouter(req, res, next) {
-    if (isApi(req.url)) {
+    if (isOurs(req)) {
       apiMode(req, res);
       next();
       return;
@@ -109,8 +111,13 @@ function isPageLoad(req) {
   );
 }
 
-function isApi(url) {
-  return url === "/api" || url.startsWith("/api/") || url.startsWith("/api?");
+/**
+ * A request from the converted pages. Without the header, /api/… is a route
+ * of the app itself, answered as it always was. (Another site can't send this
+ * header along with a visitor's cookies: the browser asks us first.)
+ */
+function isOurs(req) {
+  return req.headers["x-ejs2react"] === "1" && /^\/api(?:[/?]|$)/.test(req.url);
 }
 
 // A link to a page that's still EJS (ADR-057): the browser asks /api, hears

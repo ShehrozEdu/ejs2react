@@ -387,6 +387,15 @@ function inlineHandlers(handlers: Record<string, string | undefined>) {
   };
 }`;
 
+export const IMAGE_HANDLERS_SOURCE = `/** The same for an image with onerror: also when it failed before React was ready, or its src is "" (React leaves that out). */
+function imageHandlers(handlers: Record<string, string | undefined>) {
+  const set = inlineHandlers(handlers);
+  return (element: HTMLImageElement | null) => {
+    set(element);
+    if (element?.complete) element.decode().catch(() => element.dispatchEvent(new Event("error")));
+  };
+}`;
+
 export const STYLE_TO_OBJECT_SOURCE = `/** Turns a CSS string into a React style object (added by ejs2react). */
 function styleToObject(css: string): Record<string, string> {
   const out: Record<string, string> = {};

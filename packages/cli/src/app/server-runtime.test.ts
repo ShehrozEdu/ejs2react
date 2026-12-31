@@ -258,7 +258,7 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
   return app;
 }
 
-const page = { headers: { Accept: "text/html" } };
+const page = { headers: { Accept: "text/html", "X-Ejs2react": "1" } };
 
 describe("ejs2react server runtime", () => {
   it("res.render answers the view and only the fields the template reads", async () => {
@@ -290,7 +290,10 @@ describe("ejs2react server runtime", () => {
   it("res.redirect answers { redirect }", async () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
-    const res = await fetch(`${base}/api/login`, { method: "POST" });
+    const res = await fetch(`${base}/api/login`, {
+      method: "POST",
+      headers: { "X-Ejs2react": "1" },
+    });
     expect(await res.json()).toEqual({ redirect: "/users" });
   });
 
@@ -446,7 +449,10 @@ describe("ejs2react server runtime", () => {
       legacy: "views/legacy.ejs",
       html: "<p>Still EJS, &lt;Ann&gt; & Example</p>",
     });
-    const posted = await fetch(`${base}/api/legacy`, { method: "POST" });
+    const posted = await fetch(`${base}/api/legacy`, {
+      method: "POST",
+      headers: { "X-Ejs2react": "1" },
+    });
     expect(await posted.json()).toMatchObject({
       html: "<p>Still EJS, posted & Example</p>",
     });
@@ -456,7 +462,9 @@ describe("ejs2react server runtime", () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));
     for (const name of ["object", "printed", "toJSON"]) {
-      const api = await (await fetch(`${base}/api/untyped/${name}`)).text();
+      const api = await (
+        await fetch(`${base}/api/untyped/${name}`, page)
+      ).text();
       expect(api).not.toMatch(/hunter2|password/);
       expect(JSON.parse(api)).toMatchObject({ legacy: "views/untyped.ejs" });
       const html = await (await openPage(`${base}/untyped/${name}`)).text();
@@ -465,14 +473,14 @@ describe("ejs2react server runtime", () => {
     }
     // only counted by the page: how many there are, nothing in them
     expect(
-      await (await fetch(`${base}/api/untyped/list`)).json(),
+      await (await fetch(`${base}/api/untyped/list`, page)).json(),
     ).toMatchObject({ data: { label: "Team", groups: [{}] } });
   });
 
   it("picks the same fields at every level of a tree; sends printed data whole", async () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
-    expect(await (await fetch(`${base}/api/tree`)).json()).toMatchObject({
+    expect(await (await fetch(`${base}/api/tree`, page)).json()).toMatchObject({
       data: {
         root: {
           name: "a",
@@ -486,7 +494,7 @@ describe("ejs2react server runtime", () => {
         chart: { any: { thing: 1 } },
       },
     });
-    const text = await (await fetch(`${base}/api/tree`)).text();
+    const text = await (await fetch(`${base}/api/tree`, page)).text();
     expect(text).not.toContain("hash");
   });
 
@@ -494,7 +502,7 @@ describe("ejs2react server runtime", () => {
     const { root, middleware } = project();
     const base = await start(exampleApp(root, middleware));
     const get = async (name: string): Promise<unknown> =>
-      (await fetch(`${base}/api/untyped/${name}`)).json();
+      (await fetch(`${base}/api/untyped/${name}`, page)).json();
     expect(await get("plain")).toMatchObject({
       data: { label: "Team", groups: [null, null, null] }, // only counted
     });
@@ -578,9 +586,7 @@ describe("ejs-mate layouts (ADR-059)", () => {
     });
     const url = await start(app);
     const ask = async (path: string): Promise<unknown> =>
-      (
-        await fetch(`${url}${path}`, { headers: { Accept: "text/html" } })
-      ).json();
+      (await fetch(`${url}${path}`, page)).json();
     expect(await ask("/api/users")).toEqual({
       view: "views/users.ejs",
       data: { site: "Example", title: "Users", user: { admin: false } },

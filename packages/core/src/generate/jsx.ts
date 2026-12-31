@@ -11,7 +11,8 @@ import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
 import { printed } from "./printed";
 
-export type Helper = "styleToObject" | "escapeHtml" | "inlineHandlers";
+export type Helper =
+  "styleToObject" | "escapeHtml" | "inlineHandlers" | "imageHandlers";
 
 /** Where an included partial lives as a component. */
 export type IncludeTarget = {
@@ -280,7 +281,15 @@ export class JsxPrinter {
     if (extraAttr) attrs.unshift(extraAttr);
     if (handlers.length > 0) {
       this.helpers.add("inlineHandlers");
-      attrs.push(`ref={inlineHandlers({ ${handlers.join(", ")} })}`);
+      const failing =
+        lower === "img" &&
+        ["src", "onerror"].every((name) =>
+          n.attrs.some((a) => a.name.toLowerCase() === name),
+        );
+      if (failing) this.helpers.add("imageHandlers");
+      attrs.push(
+        `ref={${failing ? "imageHandlers" : "inlineHandlers"}({ ${handlers.join(", ")} })}`,
+      );
     }
 
     let children = n.children;

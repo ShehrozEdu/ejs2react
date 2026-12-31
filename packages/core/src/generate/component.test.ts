@@ -171,6 +171,20 @@ describe("generateComponent", () => {
     expect(out).toContain('<input name="q" defaultValue="x" />');
   });
 
+  it("an image's onerror also counts when it failed early; one without src waits", async () => {
+    const out = await code(
+      '<img src="<%= photo %>" onerror="this.hidden=true"><img onerror="late()">',
+    );
+    expect(out).toContain("ref={imageHandlers({ onerror:");
+    expect(out).toContain(
+      '<img ref={inlineHandlers({ onerror: "late()" })} />',
+    );
+    // it uses the other helper, so a page with only this image has both
+    const one = await code('<img src="/a.png" onerror="go()">');
+    expect(one).toContain("function imageHandlers(");
+    expect(one).toContain("function inlineHandlers(");
+  });
+
   it("inline handlers are put back on the element by a ref, with their data", async () => {
     const r = await generate(
       `<ul><% todos.forEach(function (t) { %><li><label ondblclick="edit('<%= t.title %>')" onKeyUp="esc(event)"><%= t.title %></label></li><% }) %></ul><input onchange="<%= code %>">`,
@@ -182,6 +196,7 @@ describe("generateComponent", () => {
       "<input ref={inlineHandlers({ onchange: String(code) })} />",
     );
     expect(r.code).toContain("function inlineHandlers(");
+    expect(r.code).not.toContain("imageHandlers");
     expect(r.warnings.map((w) => w.code)).toEqual([
       "INLINE_EVENT_HANDLER",
       "INLINE_EVENT_HANDLER",

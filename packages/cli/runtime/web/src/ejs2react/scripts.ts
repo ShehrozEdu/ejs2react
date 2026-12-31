@@ -46,6 +46,7 @@ export function runPageScripts(rendered: HTMLScriptElement[]): void {
 
 async function run(scripts: HTMLScriptElement[]): Promise<void> {
   const release = holdLoadEvents();
+  await stylesToHead();
   const write = document.write.bind(document);
   for (const script of scripts) {
     const copy = document.createElement("script");
@@ -62,6 +63,7 @@ async function run(scripts: HTMLScriptElement[]): Promise<void> {
       copy.addEventListener("load", resolve);
       copy.addEventListener("error", resolve);
     });
+    const tailwind = tailwindConfig();
     script.after(copy); // an inline script runs right here
     if (copy.src === "") copy.remove();
     else if (isAsync(script))
@@ -72,9 +74,96 @@ async function run(scripts: HTMLScriptElement[]): Promise<void> {
       await done;
       copy.remove();
     }
+    if (tailwindConfig() !== tailwind) await nextStyle();
   }
   document.write = write;
   release();
+}
+
+const HEAD_TAGS = /^(base|link|meta|noscript|script|style|title)$/i;
+
+/** An element at the top of the page, with nothing visible before it: it was in <head>. */
+function wasInHead(s: Element): boolean {
+  const { parentElement: parent } = s;
+  if (parent !== document.body && parent?.id !== "root") return false;
+  for (let e = s.previousElementSibling; e; e = e.previousElementSibling)
+    if (!HEAD_TAGS.test(e.tagName) && !(e.hasAttribute("hidden") && !e.id))
+      return false;
+  return true;
+}
+
+/**
+ * The page's stylesheets were in <head>, but React leaves them inside the
+ * page. Then a style that a script adds to <head> (Tailwind's) comes before
+ * them and loses, where it used to win. So copies go in <head>, and the
+ * originals, which stay React's, are switched off when the copies are there.
+ * The scripts wait for this, like a browser's scripts wait for stylesheets.
+ */
+async function stylesToHead(): Promise<void> {
+  const styles = [
+    ...document.body.querySelectorAll<HTMLLinkElement | HTMLStyleElement>(
+      'link[rel="stylesheet" i], style',
+    ),
+  ].filter((s) => isReacts(s) && wasInHead(s));
+  await Promise.all(
+    styles.map(async (style) => {
+      const copy = style.cloneNode(true) as typeof style;
+      const loaded = atMost(
+        5_000,
+        new Promise((resolve) => {
+          copy.addEventListener("load", resolve);
+          copy.addEventListener("error", resolve);
+        }),
+      );
+      document.head.append(copy);
+      if (style instanceof HTMLLinkElement) {
+        if (!style.disabled) await loaded;
+        style.disabled = true;
+      } else style.type = "text/plain";
+    }),
+  );
+}
+
+const atMost = (ms: number, wait: Promise<unknown>) =>
+  Promise.race([wait, new Promise((resolve) => setTimeout(resolve, ms))]);
+
+/** The settings of Tailwind's CDN script (it makes the CSS in the browser), as text. */
+function tailwindConfig(): string | undefined {
+  if (!("tailwind" in window) || !isObject(window.tailwind)) return undefined;
+  try {
+    return JSON.stringify(window.tailwind.config);
+  } catch {
+    return "";
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null;
+
+/**
+ * Tailwind's CSS takes a moment, when it starts and after `tailwind.config =`.
+ * A change to the page meanwhile (our next <script>, or a class it adds)
+ * makes it forget the classes it was working on, and their CSS is never made.
+ * Once its <style> is written, that's safe.
+ */
+async function nextStyle(): Promise<void> {
+  let observer: MutationObserver | undefined;
+  await atMost(
+    3_000,
+    new Promise<void>((resolve) => {
+      observer = new MutationObserver((changes) => {
+        const isStyle = (n: Node) => n instanceof HTMLStyleElement;
+        if (
+          changes.some(
+            (c) => isStyle(c.target) || [...c.addedNodes].some(isStyle),
+          )
+        )
+          resolve();
+      });
+      observer.observe(document.head, { childList: true, subtree: true });
+    }),
+  );
+  observer?.disconnect();
 }
 
 /**

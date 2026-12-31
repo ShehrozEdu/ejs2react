@@ -131,6 +131,10 @@ beforeAll(async () => {
   app.get("/document", (_req, res) => {
     res.json({ redirect: "javascript:alert(1)" });
   });
+  // the app has an API of its own, next to a page with the same name
+  app.get("/api/person", (_req, res) => {
+    res.json({ own: true });
+  });
   const onError = (...[, , res]: [Error, Req, Res]) => {
     res.status(500).send("Sorry, something broke.");
   };
@@ -147,8 +151,11 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** What the converted pages send (ADR-060) */
+const OURS = { headers: { "X-Ejs2react": "1" } };
+
 const both = async (path: string): Promise<string[]> => [
-  await (await fetch(`${base}/api${path}`)).text(),
+  await (await fetch(`${base}/api${path}`, OURS)).text(),
   await (await openPage(base + path)).text(),
 ];
 
@@ -168,7 +175,7 @@ describe("the server sends what the old page read for this request, no more", ()
   });
 
   it("a filtered-out item keeps its place, not its fields; the order stays", async () => {
-    const { data } = (await (await fetch(`${base}/api/list`)).json()) as {
+    const { data } = (await (await fetch(`${base}/api/list`, OURS)).json()) as {
       data: unknown;
     };
     expect(data).toEqual({
@@ -202,14 +209,24 @@ describe("answers", () => {
   });
 
   it("ours are marked, so the app's own JSON is never taken for one", async () => {
-    const ours = await fetch(`${base}/api/text?t=a`);
+    const ours = await fetch(`${base}/api/text?t=a`, OURS);
     expect(ours.headers.get("x-ejs2react")).toBe("1");
-    const own = await fetch(`${base}/api/document`);
+    const own = await fetch(`${base}/api/document`, OURS);
     expect(own.headers.get("x-ejs2react")).toBeNull();
   });
 
+  it("the app's own /api answers as before; only our pages' requests are ours (ADR-060)", async () => {
+    const own = await fetch(`${base}/api/person`);
+    expect(await own.json()).toEqual({ own: true });
+    expect(own.headers.get("x-ejs2react")).toBeNull();
+    const ours = await fetch(`${base}/api/person`, OURS);
+    expect(await ours.json()).toMatchObject({ view: "views/person.ejs" });
+    const nested = await fetch(`${base}/api/api/person`, OURS);
+    expect(await nested.json()).toEqual({ own: true });
+  });
+
   it("page data isn't kept by a cache, and is never read as HTML", async () => {
-    const { headers } = await fetch(`${base}/api/person`);
+    const { headers } = await fetch(`${base}/api/person`, OURS);
     expect(headers.get("cache-control")).toBe("private, no-store");
     expect(headers.get("x-content-type-options")).toBe("nosniff");
   });

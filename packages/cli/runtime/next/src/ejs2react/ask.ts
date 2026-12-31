@@ -33,7 +33,7 @@ export function askRoute(
   search: string,
   visitor: Headers,
 ): Promise<Response> {
-  const headers = new Headers({ accept: "text/html" });
+  const headers = new Headers({ accept: "text/html", "x-ejs2react": "1" });
   for (const name of PASSED) {
     const value = visitor.get(name);
     if (value !== null) headers.set(name, value);
