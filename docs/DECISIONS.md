@@ -578,3 +578,24 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Also for JavaScript:** `BASE + "/users"` is a known path (a setting from the environment counts as not set), `http.createServer(app)` is found with its port, and a router exported by name is followed.
 - **Alternatives:** Node's `stripTypeScriptTypes` (experimental, and it stops at an enum); an acorn plugin (another parser to keep up with TypeScript); compile first and scan the result (positions change, so we couldn't edit the original).
 - **Limit:** an app made in a class (`this.app = express()`) isn't found. Only the root tsconfig.json is read, without `extends`.
+
+## ADR-062: Functions that stay on the server send their answers
+
+- **Context:** no page of DVinyl could be React, because all of them call `t("login.title")`. That function needs the server: the language files, the visitor's language. The same goes for `asset("app.css")` or `can("edit")`.
+- **Decision (server):** it already renders the EJS page to see which fields it reads (ADR-052). It now also notes what each function answered, by its arguments: `{ t: { '["login.title"]': ["Sign in"] } }`. That table goes with the page's data. The function, its other texts and the language files stay.
+- **Decision (browser):** the component still calls `t("login.title")`. It gets a stand-in that looks the answer up (`answers.ts`, the same file on Vite and Next.js).
+- **Decision (what may go in):** page data only goes into translation functions (`t`, `__`, `gettext`…, by name). `gravatar(user.email)` prints a hash; a component that calls it would need the address, and the EJS page never showed that. Every other function's arguments must be written in the template, or the page stays EJS.
+- **Decision (what may come out):** text, numbers and booleans. A list or an object keeps the page EJS. If that only shows at run time, or a function answers differently each time, that request gets the EJS page: the one just rendered, because running a one-time message again would lose it.
+- **Decision (proof):** React is rendered with the same tables. A call that EJS didn't make fails the proof.
+- **Alternatives:** send the language files (all texts, also those of admin pages; and only for i18next); a request per call (slow, and a component can't wait for it); answers in the order of the calls (React renders partials later than EJS does).
+- **Also fixed:** three things that held back DVinyl's login page: the order of an icon link and stylesheets in `<head>`, `texts[error]` typed as a boolean, and `autocorrect`.
+- **Checked:** an app with the real i18next, in English and German: 12 of 12 steps the same in Chrome on Vite and on Next.js. DVinyl: 6 of 33 pages are React (0 before), 26 of 28 steps the same; the other two are a random id and a colour that fades in later.
+- **Limit:** a function called `t` that isn't a translation gets page data too. Handlebars pages aren't watched, so they keep needing helpers the browser has. DVinyl's other pages use `registry.getAll()` (a list of objects) or parts we refuse.
+
+## ADR-063: Clicks wait for the page's own scripts
+
+- **Context:** on a busy computer, a test clicked "Sign In" on DVinyl's converted login page before the page's script had started. That script sends the form; without it the browser did, as a GET, and the password was in the address (and so in the history and the server's log). An EJS page runs its scripts while it loads. A converted one shows first and runs them a moment later (ADR-054, ADR-060), so the gap is ours. 0.1.3 has it too.
+- **Decision:** until the page's scripts have run, a click on a button and a form sent with Enter are kept, and done again afterwards. Twice on the same button counts once. Links to other pages and fields work at once.
+- **Decision (Next.js):** its HTML is there even before React, so the code that keeps the clicks is a small script in `<head>`, with the nonce when the app has a strict policy. A page without scripts of its own isn't held.
+- **Alternatives:** hide the page until its scripts have run (every page appears later); run the scripts before the stylesheets (the bugs of ADR-060 again); keep forms only (a button whose script opens a dialog would do nothing).
+- **Limit:** a script that never finishes loading keeps the buttons waiting too.

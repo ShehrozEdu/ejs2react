@@ -102,6 +102,17 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-31: `t()` and other functions that stay on the server
+
+- **Done:** ADR-062 and ADR-063, on the local branch `typescript-servers`.
+- **How it works:** the server notes what `t("login.title")` answered while it renders the EJS page, and sends those answers. The React page looks them up. The function and the language files stay on the server.
+- **Safety rule:** page data only goes into translation functions. `gravatar(user.email)` keeps its page EJS, because the browser would need the address.
+- **Results in Chrome:** an app with the real i18next (English and German): 12 of 12 steps the same on Vite and on Next.js. DVinyl: 6 of 33 pages are React (0 before), 26 of 28 steps the same.
+- **Found on the way:** a quick click on "Sign in" could put the password in the address, because the page's script wasn't ready. Clicks wait for the scripts now. 0.1.3 on npm still has this.
+- **TS concepts:** `declare global { interface Window }`, a function's own source with `toString()`, `Parameters<SendPage>[0]`.
+- **Tests:** 644, `npm run check` green.
+- **Next task:** release as 0.1.4 (the developer approves). Later: functions that give a list or an object (`registry.getAll()`), and `this.app = express()` in a class.
+
 ### 2026-12-31: servers written in TypeScript, DVinyl
 
 - **Done:** 0.1.3 is on npm. ADR-061, on the local branch `typescript-servers`.
