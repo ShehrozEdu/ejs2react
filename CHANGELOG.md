@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3
+
+- **Fixed: an app with its own `/api` routes.** The converted server answered them as if they were pages. Now only requests from the converted pages are (they send `X-Ejs2react: 1`).
+- **Fixed: missing styles with Tailwind's CDN script**, and stylesheets that lost to a style they used to win from.
+- An image's `onerror` works when its `src` is empty or it failed early.
+- An `if` inside a tag can print values: `<div <% if (x) { %>data-id="<%= id %>"<% } %>>`. So can `if` and loops inside `<script>`, `<style>`, `<title>` and `<textarea>`.
+- `ejs-mate` layouts: `<% layout('main') %>`.
+- Helpers grouped in an object: `app.locals.helpers = { money }`.
+- Fewer pages held back by type errors that weren't real.
+
 ## 0.1.2
 
 - **Security fix: `convert` could switch off code in the server.** The line it adds ends in a comment. Code after `const app = express();` on the same line, such as `app.use(requireLogin)`, became part of that comment. If you converted an app with 0.1.1 or older, check that line in `apps/server`.

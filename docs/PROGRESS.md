@@ -102,6 +102,20 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-31: real apps we didn't write, StreamFlow first
+
+- **Done:** ADR-058, ADR-059 and ADR-060. 0.1.2 is on npm. The changes since are on the local branch `fix-if-in-tag`.
+- **Results on 198 templates from three open-source apps:** refused 68 → 28. The rest is mostly tag names and plugin partials chosen while the page runs.
+- **StreamFlow in Chrome:** 11 of 12 pages React. The same 25 steps in both apps: 3 the same at first, 23 now, also comparing colours, sizes and visibility. The other two differ by a random user id and by 1 px on a donor's name (the same on the next visit).
+- **Older apps:** 171 of 171 URLs the same, and TeamHub's 16 logged-in steps on Vite and on Next.js.
+- **Not tested:** StreamFlow as a Next.js app, its dev server, uploads and real streams (they need ffmpeg and stream keys). DVinyl and TypeScript servers.
+- **Lessons:**
+  - "Verified" compares HTML. An app's own API, its CSS and its image fallbacks only show in a browser, with an app we didn't write.
+  - A leak check that only gets 404s also says "0 leaks". Check that it looked at something.
+- **TS concepts:** `document.body.querySelectorAll<HTMLLinkElement | HTMLStyleElement>(…)` (the type argument is a promise by us, not a check), narrowing `window` with `"tailwind" in window`, `Promise.race` for a time limit.
+- **Tests:** 607, `npm run check` green.
+- **Next task:** the developer decides on the PR and 0.1.3; then DVinyl and servers written in TypeScript.
+
 ### 2026-12-28: a second review of 0.1.1, six bugs
 
 - **Done:** ADR-057, all six fixed with tests. 0.1.1 is on npm.
