@@ -80,9 +80,9 @@ const Styled = () => <>
 </>;
 const Login = () => <>
   <h1>login</h1>
-  <form action="/plain"><input name="password" /><button id="send">send</button></form>
+  <form action="/plain"><input name="password" /><select><option>en</option><option>de</option></select><button id="send">send</button></form>
   <script src="/held.js" />
-  {inline("document.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); log('sent ' + e.target.password.value); })")}
+  {inline("document.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); log('sent ' + e.target.password.value); }); for (const type of ['input', 'change']) document.addEventListener(type, (e) => log(type + ' ' + e.target.value))")}
 </>;
 const VIEWS = { login: { component: Login, props: {} }, styled: { component: Styled, props: {} }, scripted: { component: Scripted, props: {} }, plain: { component: Plain, props: {} } };
 createRoot(document.getElementById("root")).render(<StrictMode><Ejs2ReactApp views={VIEWS} helpers={{}} /></StrictMode>);`;
@@ -276,14 +276,24 @@ describe("a page's own scripts", () => {
     await open("/login", ctx.skip);
     await page.fill("input", "secret");
     await page.press("input", "Enter");
+    await page.press("select", "ArrowDown"); // a language is chosen
     await page.click("#send");
     await page.click("#send");
     expect(await logged(page)).toEqual(["lib"]);
     await expect.poll(() => sendHeld).toBeDefined();
     sendHeld?.();
-    await page.waitForFunction("window.logged.length > 2");
+    await page.waitForFunction("window.logged.length > 5");
     await page.waitForTimeout(100);
-    expect(await logged(page)).toEqual(["lib", "held", "sent secret"]);
+    // the scripts also hear what was typed and chosen, before the button
+    expect(await logged(page)).toEqual([
+      "lib",
+      "held",
+      "input secret",
+      "input de",
+      "change secret",
+      "change de",
+      "sent secret",
+    ]);
     expect(page.url()).toBe(`${base}/login`);
     await page.close();
   });

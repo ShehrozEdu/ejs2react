@@ -1,7 +1,9 @@
 // Added by ejs2react (ADR-063). A page is on screen a moment before its own
 // scripts have run (scripts.ts). A form that its script sends would be sent by
 // the browser instead: often as a GET, with a password in the address. So a
-// click on a button, or a form sent with Enter, waits for the scripts.
+// click on a button, or a form sent with Enter, waits for the scripts. So does
+// the news that a field changed: a script that sends the form when a language
+// is chosen would never hear of it.
 
 declare global {
   interface Window {
@@ -18,7 +20,8 @@ declare global {
  */
 export function holdClicks(scripts: string): void {
   if (window.ejs2reactReady) return;
-  const held = new Map<EventTarget, () => void>();
+  const held = new Map<string, Map<EventTarget, () => void>>();
+  const types = ["input", "change", "click", "submit"];
   const onEvent = (e: Event) => {
     const { target } = e;
     if (!e.isTrusted || !(target instanceof Element)) return;
@@ -29,6 +32,17 @@ export function holdClicks(scripts: string): void {
       !document.querySelector(scripts)
     )
       return;
+    const again = held.get(e.type) ?? new Map<EventTarget, () => void>();
+    held.set(e.type, again);
+    if (e.type === "input" || e.type === "change") {
+      // the field has its new value already, only the news waits
+      e.stopImmediatePropagation();
+      again.set(target, () => {
+        if (target.isConnected)
+          target.dispatchEvent(new Event(e.type, { bubbles: true }));
+      });
+      return;
+    }
     if (e.type === "click") {
       // a link to another page, a field: these need no script
       const link = target.closest("a[href]");
@@ -44,7 +58,7 @@ export function holdClicks(scripts: string): void {
     e.preventDefault();
     e.stopImmediatePropagation();
     // twice on the same button: once
-    held.set(target, () => {
+    again.set(target, () => {
       if (!target.isConnected) return;
       if (e.type === "click")
         target.dispatchEvent(
@@ -59,13 +73,13 @@ export function holdClicks(scripts: string): void {
     });
   };
   const release = () => {
-    window.removeEventListener("click", onEvent, true);
-    window.removeEventListener("submit", onEvent, true);
+    for (const type of types) window.removeEventListener(type, onEvent, true);
     window.ejs2reactReady = undefined;
-    for (const again of held.values()) again();
+    // what was typed or chosen first, then the button
+    for (const type of types)
+      for (const again of held.get(type)?.values() ?? []) again();
   };
-  window.addEventListener("click", onEvent, true);
-  window.addEventListener("submit", onEvent, true);
+  for (const type of types) window.addEventListener(type, onEvent, true);
   // after what the scripts themselves left for a moment later (jQuery's ready)
   window.ejs2reactReady = () => setTimeout(release);
 }
