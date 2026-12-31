@@ -176,10 +176,11 @@ beforeAll(async () => {
     join(RUNTIME, "../web/src/ejs2react/scripts.ts"),
     join(APP, "src/ejs2react/scripts-run.ts"),
   );
-  cpSync(
-    join(RUNTIME, "../web/src/ejs2react/answers.ts"),
-    join(APP, "src/ejs2react/answers.ts"),
-  );
+  for (const file of ["answers.ts", "hold.ts"])
+    cpSync(
+      join(RUNTIME, "../web/src/ejs2react", file),
+      join(APP, "src/ejs2react", file),
+    );
   const write = (path: string, text: string) => {
     writeFileSync(join(APP, path), text);
   };
@@ -346,7 +347,19 @@ describe("the Next.js front end", () => {
       const tab = await browser.newPage();
       const errors: string[] = [];
       tab.on("pageerror", (e) => errors.push(e.message));
-      await tab.goto(`http://127.0.0.1:${port}/scripted`);
+      // a click before React and the script are there waits for them
+      await tab.route(/_next.*\.js/, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await route.continue();
+      });
+      await tab.goto(`http://127.0.0.1:${port}/scripted`, {
+        waitUntil: "commit",
+      });
+      await tab.click("#button");
+      expect(await tab.evaluate("window.ready")).toBeUndefined();
+      await tab.waitForFunction(
+        "document.querySelector('#button').textContent === 'clicked'",
+      );
       await tab.waitForSelector("text=LIVE");
       await tab.waitForFunction("window.ready");
       await tab.click("#button");

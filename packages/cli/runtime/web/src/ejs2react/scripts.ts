@@ -6,7 +6,11 @@
 // next page is a real page load (see runtime.tsx): nothing runs twice, and
 // no listener or timer of one page is left behind on another.
 
+import { holdClicks } from "./hold";
+
 let started = false;
+/** They haven't all run yet. */
+let running = false;
 
 /** Has a page's own script run here? Then links and forms load pages for real. */
 export function scriptsHaveRun(): boolean {
@@ -32,16 +36,24 @@ export function runPageScripts(rendered: HTMLScriptElement[]): void {
   const scripts = rendered.filter(
     (s) => !seen.has(s) && isJavaScript(s) && isReacts(s) && !isLoaded(s),
   );
-  if (scripts.length === 0) return;
+  if (scripts.length === 0) {
+    if (!running) window.ejs2reactReady?.(); // Next.js: nothing to wait for
+    return;
+  }
   for (const s of scripts) seen.add(s);
   started = true;
   // defer and type="module" wait for the whole page; the others don't
   const waits = (s: HTMLScriptElement) =>
     typeOf(s) === "module" || (s.defer && s.src !== "");
+  running = true;
+  holdClicks("");
   void run([
     ...scripts.filter((s) => !waits(s)),
     ...scripts.filter((s) => waits(s)),
-  ]);
+  ]).finally(() => {
+    running = false;
+    window.ejs2reactReady?.();
+  });
 }
 
 async function run(scripts: HTMLScriptElement[]): Promise<void> {
