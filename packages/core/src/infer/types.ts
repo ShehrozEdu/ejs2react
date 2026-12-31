@@ -47,6 +47,7 @@ type InferredKind =
       oneOf?: readonly string[];
       json?: Inferred;
       values?: Values;
+      text?: true;
     }
   | { kind: "number"; values?: Values }
   | { kind: "boolean" }
@@ -54,8 +55,17 @@ type InferredKind =
    * Only ever printed (`<%= x %>`): string or number, we can't tell which.
    * `used`: also tested, compared or given to a function, so the server must
    * send the value itself and not the text EJS prints for it.
+   * `text` (a string has it too): it's printed, and maybe tested, but nothing
+   * else. Then the text EJS prints does as well as a value that's there
+   * (`true`, a date), and React would print those differently (ADR-071).
    */
-  | { kind: "printable"; opaque?: string; used?: boolean; values?: Values }
+  | {
+      kind: "printable";
+      opaque?: string;
+      used?: boolean;
+      values?: Values;
+      text?: true;
+    }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
   /**
@@ -269,7 +279,7 @@ function mergeKinds(
     return out;
   }
   if (a.kind === "printable" && b.kind === "printable")
-    return b.used ? { ...a, used: true } : a;
+    return bothText(a, b, b.used ? { ...a, used: true } : a);
   if (a.kind === "self") return a;
   if (b.kind === "self") return b;
   if (a.kind === "object" && b.kind === "object") {
@@ -294,18 +304,36 @@ function mergeKinds(
     return { kind: "array", of: mergeInferred(a.of, b.of, merge) };
   }
   if (a.kind === "printable" && (b.kind === "string" || b.kind === "number"))
-    return b;
+    return bothText(a, b, b);
   if (b.kind === "printable" && (a.kind === "string" || a.kind === "number"))
-    return a;
+    return bothText(a, b, a);
   // `new Date(created)` and `<%= created %>`: an ISO string, most likely
   if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
   if (a.kind === "string" && b.kind === "string") {
     const out = { ...b, ...a };
     if (a.json && b.json) out.json = mergeInferred(a.json, b.json, merge);
-    return out;
+    return bothText(a, b, out);
   }
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
+}
+
+/** Does the text of the value do as well as the value? */
+function onlyText(t: Inferred): boolean {
+  return (
+    (t.kind === "string" && t.text === true) ||
+    (t.kind === "printable" && (t.text === true || !t.used))
+  );
+}
+
+/** `merged`, marked `text` only when that's true in both places. */
+function bothText(a: Inferred, b: Inferred, merged: Inferred): Inferred {
+  if (merged.kind !== "string" && merged.kind !== "printable") return merged;
+  const out = { ...merged };
+  delete out.text;
+  if ((out.kind === "string" || out.used) && onlyText(a) && onlyText(b))
+    out.text = true;
+  return out;
 }
 
 function isText(t: Inferred): boolean {

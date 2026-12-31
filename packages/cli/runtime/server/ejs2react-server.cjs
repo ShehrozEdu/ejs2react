@@ -31,6 +31,7 @@ const {
   takeAnswers,
   UntypedError,
   AnswerError,
+  PrintedError,
   toWire,
 } = require("./reads.cjs");
 
@@ -410,7 +411,8 @@ function pageBody(app, res, view, own, frame) {
   } catch (e) {
     if (!(e instanceof AnswerError)) {
       // data that can't be sent (its own toJSON fails, say): the EJS page
-      warnUntyped(file);
+      if (e instanceof PrintedError) warnPrinted(file, e.message);
+      else warnUntyped(file);
       return { untyped: true, html: seen?.html };
     }
     // The page as it was rendered just now: a function that uses something
@@ -533,6 +535,14 @@ function warnUntyped(file) {
   warned.add(file);
   console.warn(
     `ejs2react: ${file} is served as EJS: its data has an object whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
+  );
+}
+
+function warnPrinted(file, field) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS when "${field}" is true, false, a date or a list: the page prints it, and React prints those differently. Write String(…) around it in the page, or give it as text.`,
   );
 }
 

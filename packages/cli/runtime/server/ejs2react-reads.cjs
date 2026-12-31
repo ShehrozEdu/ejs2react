@@ -17,6 +17,10 @@ class Reads {
     this.asked = new Set();
     /** Its keys were listed (Object.keys, for…in). */
     this.listed = false;
+    /** Keys whose value was printed as `true` or `false`. */
+    this.printed = new Set();
+    /** The object itself was printed: a date, a list. */
+    this.shown = false;
   }
 }
 
@@ -106,6 +110,24 @@ class Tracker {
     this.reads = new WeakMap();
     this.proxies = new WeakMap(); // raw → proxy: the same object stays one object
     this.own = new WeakSet(); // our proxies
+    this.raws = new WeakMap(); // proxy → raw
+    this.last = undefined; // what was read last
+  }
+
+  /**
+   * EJS is about to print this. React prints nothing for `true`, and a date
+   * or a list in another way: remember which field it came from.
+   */
+  print(value) {
+    if (typeof value === "boolean") {
+      const { last } = this;
+      if (last?.value === value) last.reads.printed.add(last.key);
+    } else if (value !== null && typeof value === "object") {
+      const raw = this.raws.get(value) ?? value;
+      let reads = this.reads.get(raw);
+      if (!reads) this.reads.set(raw, (reads = new Reads()));
+      reads.shown = true;
+    }
   }
 
   /**
@@ -188,7 +210,10 @@ class Tracker {
       get: (_, key) => {
         if (changed.has(key)) return Reflect.get(copy, key);
         const value = Reflect.get(raw, key, raw);
-        if (typeof key === "string") reads.got.add(key);
+        if (typeof key === "string") {
+          reads.got.add(key);
+          this.last = { reads, key, value };
+        }
         // a class's method needs its own object (a private field, a model)
         if (typeof value === "function") {
           const bound = simple ? value : value.bind(raw);
@@ -230,6 +255,7 @@ class Tracker {
     this.reads.set(raw, reads);
     this.proxies.set(raw, proxy);
     this.own.add(proxy);
+    this.raws.set(proxy, raw);
     return proxy;
   }
 }
@@ -244,9 +270,18 @@ class Tracker {
  */
 function readBy(ejs, entry, files, data, options = {}) {
   const tracker = new Tracker();
+  // EJS hands every value it prints to this function
+  const escape = options.escape ?? options.escapeFunction ?? ejs.escapeXML;
+  const printed = escape && {
+    escape: (value) => {
+      tracker.print(value);
+      return escape(value);
+    },
+  };
   const run = (path, scope) =>
     ejs.compile(files.load(path), {
       ...options,
+      ...printed,
       filename: path,
       compileDebug: false,
       // EJS 7 copies the data first otherwise, which reads all of it
@@ -357,6 +392,9 @@ function layoutLocals(html, takes = []) {
   out.defineContent = (name) => out[name] ?? "";
   return out;
 }
+
+/** A value whose text React would print differently: see `asPrinted`. */
+class PrintedError extends Error {}
 
 /** An object where ejs2react doesn't know which fields the page reads. */
 class UntypedError extends Error {}
@@ -559,9 +597,35 @@ function put(out, value, key, type, reads, trees) {
   const v = value[key];
   if (v === undefined) return;
   const read = reads?.get(value);
-  if (!reads || read?.got.has(key)) out[key] = pick(v, type, reads, trees);
+  if (!reads || read?.got.has(key))
+    out[key] = pickOne(v, type, key, reads, trees, read);
   else if (read?.asked.has(key) && type.kind !== "function")
     out[key] = placeholder(v);
+}
+
+/** One field, or one item of a list: its value or its text. */
+function pickOne(value, type, key, reads, trees, read) {
+  return asPrinted(value, type, key, read, reads)
+    ? String(value)
+    : pick(value, type, reads, trees);
+}
+
+/**
+ * Is the text EJS prints for this value what the browser needs (ADR-071)?
+ * `src="<%= logo %>"` with `logo: true` is src="true"; React would leave the
+ * attribute out. When the page needs both the value and its text, React can't
+ * have it right: this request gets the EJS page.
+ */
+function asPrinted(value, type, key, read, reads) {
+  const odd =
+    typeof value === "boolean" || Array.isArray(value) || value instanceof Date;
+  if (!odd || !(type.kind === "string" || type.kind === "number" || type.used))
+    return false;
+  // it's there, and so is its text: a test says the same of both
+  if (type.text && value && String(value)) return true;
+  if (read?.printed.has(key) || reads?.get(value)?.shown)
+    throw new PrintedError(key);
+  return false;
 }
 
 function pick(value, type, reads, trees) {
@@ -599,7 +663,9 @@ function pick(value, type, reads, trees) {
       return pickFields(value, type.fields, reads, trees);
     case "array":
       return Array.isArray(value)
-        ? items(value, reads, (v) => pick(v, type.of, reads, trees))
+        ? items(value, reads, (v, i) =>
+            pickOne(v, type.of, String(i), reads, trees, reads?.get(value)),
+          )
         : plain(value, reads);
     case "printable":
       // The page only prints it, so the text EJS prints is all it needs. As
@@ -630,7 +696,7 @@ function items(list, reads, each) {
   const read = reads.get(list);
   if (!read) return [];
   return list.map((v, i) => {
-    const item = read.got.has(String(i)) ? each(v) : placeholder(v);
+    const item = read.got.has(String(i)) ? each(v, i) : placeholder(v);
     return item === undefined ? null : item;
   });
 }
@@ -673,6 +739,7 @@ function plain(value, reads) {
 }
 
 module.exports = {
+  PrintedError,
   readBy,
   pickFields,
   sealFields,

@@ -76,6 +76,8 @@ class Facts {
   tested = false;
   /** Compared with another value (`a === b`), or either of them is printed. */
   compared = false;
+  /** Used for more than printing and testing it: only the value itself does. */
+  exact = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
   /** What the template compares it with: `status === "paid"`. */
@@ -1511,6 +1513,7 @@ function applyUsage(f: Facts, usage: Usage): void {
       f.items();
       return;
     case "none":
+      f.exact = true;
       return;
     default:
       assertNever(usage);
@@ -1530,6 +1533,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   for (const h of from.hints) into.hints.add(h);
   for (const v of from.values) into.values.add(v);
   into.tested ||= from.tested;
+  into.exact ||= from.exact;
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
   into.oneOf ??= from.oneOf;
@@ -1613,7 +1617,11 @@ function applyInferred(
         if (t.result)
           applyInferred((f.result ??= new Facts()), t.result, false);
       }
-      if (t.kind === "printable" && t.used) f.compared = true;
+      if (t.kind === "printable" && t.used) {
+        if (t.text) f.tested = true;
+        else f.compared = true;
+      }
+      if (t.kind === "string" && !t.text) f.exact = true;
       if (t.kind === "string" && t.oneOf) f.oneOf ??= t.oneOf;
       if (t.kind === "string" && t.json)
         applyInferred((f.json ??= new Facts()), t.json, false);
@@ -1812,6 +1820,7 @@ function resolve(f: Facts): Inferred {
       known.kind === "printable")
   )
     known.values = [...f.values];
+  if (isOnlyText(f, known)) known.text = true;
   const type = f.opaque === undefined ? known : asOpaque(known, f.opaque);
   if (f.given.size > 0) type.given = [...f.given];
   if ((f.given.size > 0 || hasGiven(type)) && isOpen(f, type)) type.open = true;
@@ -1819,6 +1828,29 @@ function resolve(f: Facts): Inferred {
   if (type.kind === "object" && f.id !== undefined && refersTo(type, f.id))
     type.id = f.id;
   return f.hints.has("whole") ? asWhole(type) : type;
+}
+
+const ONLY_TEXT: ReadonlySet<Hint> = new Set<Hint>([
+  "printable",
+  "string",
+  "null",
+  "strictNull",
+]);
+
+/** Only printed and tested: the text EJS prints for it is all the page needs. */
+function isOnlyText(
+  f: Facts,
+  t: Inferred,
+): t is Extract<Inferred, { kind: "string" | "printable" }> {
+  if (t.kind !== "string" && !(t.kind === "printable" && t.used)) return false;
+  return (
+    !f.exact &&
+    !f.compared &&
+    !f.oneOf &&
+    !f.json &&
+    f.values.size === 0 &&
+    [...f.hints].every((h) => ONLY_TEXT.has(h))
+  );
 }
 
 /** Is it used for more than a test, its fields, or to hand it on? */
