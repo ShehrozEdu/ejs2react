@@ -12,6 +12,7 @@ import {
   type AnyNode,
   type Expression,
   type Pattern,
+  type Program,
   type VariableDeclarator,
 } from "acorn";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
@@ -72,6 +73,8 @@ class Facts {
   compared = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
+  /** Written in the template: `const links = [{ text: user.name }]`. */
+  literal = false;
 
   anyKey(): Facts {
     this.hints.add("object");
@@ -311,8 +314,10 @@ class Scope {
   /** `let xs = []; xs = data.list`: from here on it stands for that. */
   assign(name: string, facts: Facts): void {
     if (!this.vars.has(name)) this.parent?.assign(name, facts);
-    else if (this.vars.get(name) === null && !this.functions.has(name))
-      this.vars.set(name, facts);
+    else if (!this.functions.has(name)) {
+      const now = this.vars.get(name);
+      if (now === null || now?.literal) this.vars.set(name, facts);
+    }
   }
 
   declareFunction(name: string, fn: FunctionNode): void {
@@ -440,6 +445,12 @@ export class PropsInference {
 
   /** Add one template's nodes. Call several times to combine partials. */
   addNodes(nodes: readonly Node[], scope: Scope = new Scope()): void {
+    // JavaScript knows a `function` above the line that declares it too
+    for (const n of nodes)
+      if (n.kind === "code" && n.code.includes("function"))
+        for (const s of statementsOf(n.code))
+          if (s.type === "FunctionDeclaration")
+            scope.declareFunction(s.id.name, s);
     for (const n of nodes) this.node(n, scope);
   }
 
@@ -723,19 +734,49 @@ export class PropsInference {
       d.init.callee.name === "URLSearchParams"
     )
       this.searchParams.add(d.id.name);
+    if (d.init) facts ??= this.literalList(d.init, scope);
     if (d.id.type === "Identifier") scope.declare(d.id.name, facts ?? null);
     else for (const name of patternNames(d.id)) scope.declare(name, null);
   }
 
+  /**
+   * `[{ text: user.name }, { text: "Edit" }]`: a list the template writes
+   * itself. What the page or a partial does with its items' `text` says what
+   * `user.name` is.
+   */
+  private literalList(n: AnyNode, scope: Scope): Facts | undefined {
+    if (n.type !== "ArrayExpression" || n.elements.length === 0)
+      return undefined;
+    const list = new Facts();
+    list.literal = true;
+    for (const e of n.elements) {
+      if (e?.type !== "ObjectExpression") return undefined;
+      this.literalItem(list, e, scope);
+    }
+    return list;
+  }
+
+  private literalItem(
+    list: Facts,
+    item: Extract<AnyNode, { type: "ObjectExpression" }>,
+    scope: Scope,
+  ): void {
+    for (const p of item.properties)
+      if (
+        p.type === "Property" &&
+        !p.computed &&
+        p.key.type === "Identifier" &&
+        !isFunctionNode(p.value)
+      ) {
+        const field = list.items().field(p.key.name);
+        for (const value of this.values(p.value, scope))
+          this.same.push([field, value]);
+      }
+  }
+
   /** Plain scriptlet code: declares locals for the rest of this block. */
   private code(code: string, scope: Scope): void {
-    let program;
-    try {
-      program = parse(code, { ...OPTIONS, sourceType: "script" });
-    } catch {
-      return;
-    }
-    for (const s of program.body) {
+    for (const s of statementsOf(code)) {
       if (s.type === "VariableDeclaration") {
         for (const d of s.declarations) this.declare(d, scope);
       } else if (s.type === "FunctionDeclaration") {
@@ -974,6 +1015,10 @@ export class PropsInference {
           )
             obj.unguarded = true;
           const [first, ...rest] = n.arguments;
+          if (obj?.literal && method === "push")
+            for (const a of n.arguments)
+              if (a.type === "ObjectExpression")
+                this.literalItem(obj, a, scope);
           if (
             callee.object.type === "Identifier" &&
             callee.object.name === "Math" &&
@@ -1284,6 +1329,15 @@ function stringified(n: AnyNode): AnyNode | undefined {
   // JSON.stringify(x, ["id"]) shows less than x; (x, null, 2) shows all of it
   if (filter && !isNullish(filter)) return undefined;
   return value;
+}
+
+/** A scriptlet's statements; none if it can't be read alone. */
+function statementsOf(code: string): Program["body"] {
+  try {
+    return parse(code, { ...OPTIONS, sourceType: "script" }).body;
+  } catch {
+    return [];
+  }
 }
 
 /** Convenience: infer the props of one template. */

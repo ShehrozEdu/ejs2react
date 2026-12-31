@@ -7,6 +7,9 @@
 // - `new Date() - new Date(x)`: a date in arithmetic becomes a number by
 //   itself; TypeScript wants to see it: `+new Date() - +new Date(x)`.
 // - `const cap = (s) => …`: a parameter nobody typed is `any`.
+// - `const links = [{ text }, { text, badge }]`: objects that aren't alike, or
+//   get others pushed next to them. TypeScript would fix the list's type to
+//   exactly the first ones.
 
 import ts from "typescript";
 
@@ -24,6 +27,7 @@ export function satisfyStrict(source: string): string {
   );
   const parsed = parsedNames(file);
   const inserts: { at: number; text: string }[] = [];
+  const pushed = pushedTo(file);
   const visit = (node: ts.Node): void => {
     if (
       (ts.isPropertyAccessExpression(node) ||
@@ -56,6 +60,14 @@ export function satisfyStrict(source: string): string {
       node.initializer.properties.length === 0
     )
       inserts.push({ at: node.name.getEnd(), text: ": Record<string, any>" });
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      !node.type &&
+      node.initializer &&
+      isMixedList(node.initializer, pushed.has(node.name.text))
+    )
+      inserts.push({ at: node.name.getEnd(), text: ": any[]" });
     // `false ? a && a.b : c`: TypeScript doesn't narrow in code that never runs
     if (
       ts.isConditionalExpression(node) &&
@@ -74,6 +86,40 @@ export function satisfyStrict(source: string): string {
   for (const { at, text } of inserts.sort((a, b) => b.at - a.at))
     out = `${out.slice(0, at)}${text}${out.slice(at)}`;
   return out;
+}
+
+/** Lists that get an object later: `links.push({ … })`. */
+function pushedTo(file: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      ["push", "unshift"].includes(n.expression.name.text) &&
+      ts.isIdentifier(n.expression.expression) &&
+      n.arguments.some(ts.isObjectLiteralExpression)
+    )
+      names.add(n.expression.expression.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(file);
+  return names;
+}
+
+/** A list of object literals with different keys, or that gets more of them. */
+function isMixedList(e: ts.Expression, grows: boolean): boolean {
+  if (!ts.isArrayLiteralExpression(e) || e.elements.length === 0) return false;
+  const keys = new Set<string>();
+  for (const item of e.elements) {
+    if (!ts.isObjectLiteralExpression(item)) return false;
+    keys.add(
+      item.properties
+        .map((p) => p.name?.getText() ?? "...")
+        .sort()
+        .join(),
+    );
+  }
+  return grows || keys.size > 1;
 }
 
 /** The `new Date(…)`s of `new Date() - new Date(x)`. */
