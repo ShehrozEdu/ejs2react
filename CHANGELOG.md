@@ -25,6 +25,12 @@
 - **Fixed: TypeScript apps where one file makes the server and another starts it.** `npm run dev` ran the wrong file and stopped at once. The port is read from the file that starts it too.
 - **Fixed: TypeScript servers built with a bundler** (Rollup, esbuild, webpack…) crashed at `npm start`. They run from source with tsx now, and the report says so.
 - The converted app asks for the Node.js version the original asks for, when that's newer than ours.
+- **Fixed: lost spaces.** A space at the edge of a link, or next to a partial or a list, could be missing in React, and the proof didn't notice. It does now.
+- **Fixed: data of another type than expected.** `src="<%= logo %>"` with `logo: true` lost its attribute, and dates could be printed differently. Such a value goes as the text EJS prints, or that request gets the EJS page.
+- **Fixed: `BigInt`, `NaN` and invalid dates** in the page's data gave an error 500 or `null`.
+- **Fixed: `npm run build`** also runs the app's own build, for its stylesheet or compiled server.
+- **Fixed:** a menu or field changed before the page's scripts were ready did nothing.
+- **More pages convert:** page data in functions that stay on the server (the browser gets a placeholder, never the value), an `if` that opens an element and doesn't close it, a page that closes its layout's `<div>`, `data-` attributes named by the data, SVG attributes, and pages held back only by type errors.
 
 ## 0.1.3
 

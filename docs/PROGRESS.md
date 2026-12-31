@@ -102,6 +102,30 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2027-01-01: quality first, no new apps
+
+- **Done:** ADR-070 to ADR-074. No new apps: the eight we have, converted and compared in Chrome again after each fix.
+
+| App            | Pages in React | Before |
+| -------------- | -------------- | ------ |
+| Skyport        | 42 of 42       | 35     |
+| UniFi Voucher  | 11 of 11       | 6      |
+| StreamFlow     | 12 of 12       | 11     |
+| commerce shop  | 8 of 8         | 8      |
+| DynamoDB Admin | 7 of 7         | 1      |
+| Airlink        | 84 of 87       | 66     |
+| TradeByte      | 12 of 13       | 10     |
+| DVinyl         | 6 of 33        | 6      |
+
+- **Found by the proof itself being checked:** spaces at the edges of links were lost, and the proof dropped them on both sides.
+- **Found in Chrome only:** the app's own build didn't run, a `BigInt` gave a 500, a menu used too early did nothing.
+- **Found by a wrong guess:** Skyport's logo box has another width. I thought the setting was `true`; it's missing (`src=""`, invisible in both). The case with `true` was a real bug too.
+- **Stays EJS:** DVinyl (whole objects go into server functions; partials chosen at runtime), two Airlink pages that include a file the app doesn't have, one with `Array.from(set)`, TradeByte's portfolio (prints `Math.random()`).
+- **Not verified:** fonts and CDNs were blocked; the Wi-Fi controller, DynamoDB, the stock prices and Skyport's node were stand-ins. DynamoDB Admin wasn't compared again after ADR-071.
+- **TS concepts learned:** type predicates that narrow to a union member (`t is Extract<Inferred, { kind: "string" | "printable" }>`), literal `true` as an optional flag (`text?: true`), `delete` on an optional property, `ReadonlySet<Hint>` for constants.
+- **Open questions:** none.
+- **Next task:** the user's yes for 0.1.4, then the walkthrough.
+
 ### 2026-12-31: all eight real apps again in Chrome
 
 - **Done:** ADR-069. All eight apps converted again and compared, old and new, without outside internet.

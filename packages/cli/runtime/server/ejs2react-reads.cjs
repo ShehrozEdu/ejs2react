@@ -617,15 +617,23 @@ function pickOne(value, type, key, reads, trees, read) {
  * have it right: this request gets the EJS page.
  */
 function asPrinted(value, type, key, read, reads) {
-  const odd =
-    typeof value === "boolean" || Array.isArray(value) || value instanceof Date;
-  if (!odd || !(type.kind === "string" || type.kind === "number" || type.used))
+  if (
+    !reactDiffers(value) ||
+    !(type.kind === "string" || type.kind === "number" || type.used)
+  )
     return false;
   // it's there, and so is its text: a test says the same of both
   if (type.text && value && String(value)) return true;
   if (read?.printed.has(key) || reads?.get(value)?.shown)
     throw new PrintedError(key);
   return false;
+}
+
+/** A list with one text in it (connect-flash) looks the same in both. */
+function reactDiffers(value) {
+  return Array.isArray(value)
+    ? value.length > 1 || value.some((v) => typeof v !== "string")
+    : typeof value === "boolean" || value instanceof Date;
 }
 
 function pick(value, type, reads, trees) {

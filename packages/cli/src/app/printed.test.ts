@@ -57,7 +57,7 @@ describe("a value of another type than the template suggests (ADR-071)", () => {
   }
 
   it("printed, and maybe tested: the text EJS prints", async () => {
-    // Skyport: a logo that's only switched on. React leaves out src={true}.
+    // a logo that's only switched on: React leaves out src={true}
     expect(await send('<img src="<%= x %>">', { x: true })).toEqual({
       x: "true",
     });
@@ -80,9 +80,19 @@ describe("a value of another type than the template suggests (ADR-071)", () => {
       "<i><%= x %></i><% if (!x) { %>-<% } %>",
       false,
     ],
-    ["an empty list", "<i><%= x %></i><% if (x) { %>-<% } %>", []],
+    [
+      "compared, a list of two",
+      "<% if (x != '') { %><b><%= x %></b><% } %>",
+      ["a", "b"],
+    ],
   ])("%s: React can't have it right, so not sent", async (_, source, x) => {
     await expect(send(source, { x })).rejects.toThrow(PrintedError);
+  });
+
+  it("a flash message, a list with one text: the list", async () => {
+    const source = "<% if (x != '') { %><b><%= x %></b><% } %>";
+    expect(await send(source, { x: ["Saved"] })).toEqual({ x: ["Saved"] });
+    expect(await send(source, { x: [] })).toEqual({ x: [] });
   });
 
   it("compared but not printed: the value", async () => {
