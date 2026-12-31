@@ -8,7 +8,11 @@ import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
 import { BOOLEAN_ATTRIBUTES } from "../html/elements";
-import { isTypedAttribute } from "./known-attributes";
+import {
+  isTypedAttribute,
+  isTypedSvgAttribute,
+  svgName,
+} from "./known-attributes";
 import { printed } from "./printed";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
@@ -73,9 +77,17 @@ const RENAMED: Readonly<Record<string, string>> = {
   srcset: "srcSet",
   tabindex: "tabIndex",
   usemap: "useMap",
+  "xlink:actuate": "xlinkActuate",
+  "xlink:arcrole": "xlinkArcrole",
   "xlink:href": "xlinkHref",
+  "xlink:role": "xlinkRole",
+  "xlink:show": "xlinkShow",
+  "xlink:title": "xlinkTitle",
+  "xlink:type": "xlinkType",
+  "xml:base": "xmlBase",
   "xml:lang": "xmlLang",
   "xml:space": "xmlSpace",
+  "xmlns:xlink": "xmlnsXlink",
 };
 
 /** Form fields: React wants `defaultValue` / `defaultChecked` for initial values. */
@@ -172,7 +184,9 @@ export function printAttribute(
 
   const name = propName(a.name, ctx);
 
-  const direct = ctx.inSvg || isTypedAttribute(ctx.tag, name);
+  const direct = ctx.inSvg
+    ? isTypedSvgAttribute(name)
+    : isTypedAttribute(ctx.tag, name);
 
   // Boolean attributes: presence means true, whatever the value says.
   if (BOOLEAN_ATTRIBUTES.has(lower)) {
@@ -229,8 +243,8 @@ function propName(name: string, ctx: AttrContext): string {
   if (lower.startsWith("data-") || lower.startsWith("aria-")) return lower;
   // SVG presentation attributes: stroke-width → strokeWidth
   if (ctx.inSvg && name.includes("-") && !lower.startsWith("x-"))
-    return name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-  return ctx.inSvg ? name : lower;
+    return lower.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+  return ctx.inSvg ? svgName(name) : lower;
 }
 
 /** React types these props as numbers, so `tabindex="1"` must become `{1}`. */

@@ -82,3 +82,32 @@ export function isTypedAttribute(tag: string, prop: string): boolean {
     (PER_ELEMENT.get(tag)?.has(prop) ?? false)
   );
 }
+
+/** On every element inside <svg>. */
+const SVG = list(
+  "className color height id lang max media method min name nonce part slot style target type width role tabIndex crossOrigin accentHeight accumulate additive alignmentBaseline allowReorder alphabetic amplitude arabicForm ascent attributeName attributeType autoReverse azimuth baseFrequency baselineShift baseProfile bbox begin bias by calcMode capHeight clip clipPath clipPathUnits clipRule colorInterpolation colorInterpolationFilters colorProfile colorRendering contentScriptType contentStyleType cursor cx cy d decelerate descent diffuseConstant direction display divisor dominantBaseline dur dx dy edgeMode elevation enableBackground end exponent externalResourcesRequired fill fillOpacity fillRule filter filterRes filterUnits floodColor floodOpacity focusable fontFamily fontSize fontSizeAdjust fontStretch fontStyle fontVariant fontWeight format fr from fx fy glyphName glyphOrientationHorizontal glyphOrientationVertical glyphRef gradientTransform gradientUnits hanging horizAdvX horizOriginX href ideographic imageRendering in intercept k kernelMatrix kernelUnitLength kerning keyPoints keySplines keyTimes lengthAdjust letterSpacing lightingColor limitingConeAngle local markerEnd markerHeight markerMid markerStart markerUnits markerWidth mask maskContentUnits maskUnits mathematical mode numOctaves offset opacity operator order orient orientation origin overflow overlinePosition overlineThickness paintOrder path pathLength patternContentUnits patternTransform patternUnits pointerEvents points pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits r radius refX refY renderingIntent repeatCount repeatDur requiredExtensions requiredFeatures restart result rotate rx ry scale seed shapeRendering slope spacing specularConstant specularExponent speed spreadMethod startOffset stdDeviation stemh stemv stitchTiles stopColor stopOpacity strikethroughPosition strikethroughThickness string stroke strokeDasharray strokeDashoffset strokeLinecap strokeLinejoin strokeMiterlimit strokeOpacity strokeWidth surfaceScale systemLanguage tableValues targetX targetY textAnchor textDecoration textLength textRendering to transform underlinePosition underlineThickness unicode unicodeBidi unicodeRange unitsPerEm vAlphabetic values vectorEffect version vertAdvY vertOriginX vertOriginY vHanging vIdeographic viewBox viewTarget visibility vMathematical widths wordSpacing writingMode x xChannelSelector xHeight xlinkActuate xlinkArcrole xlinkHref xlinkRole xlinkShow xlinkTitle xlinkType xmlBase xmlLang xmlns xmlnsXlink xmlSpace y yChannelSelector z zoomAndPan",
+);
+
+/** The same inside an <svg>, where React has one list for every element. */
+export function isTypedSvgAttribute(prop: string): boolean {
+  return prop.includes("-") || SVG.has(prop);
+}
+
+/** The names an HTML parser gives capitals inside <svg>, however written. */
+const SVG_CASE: ReadonlyMap<string, string> = new Map(
+  [
+    ...list(
+      "attributeName attributeType baseFrequency baseProfile calcMode clipPathUnits diffuseConstant edgeMode filterUnits glyphRef gradientTransform gradientUnits kernelMatrix kernelUnitLength keyPoints keySplines keyTimes lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth maskContentUnits maskUnits numOctaves pathLength patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits refX refY repeatCount repeatDur requiredExtensions requiredFeatures specularConstant specularExponent spreadMethod startOffset stdDeviation stitchTiles surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector zoomAndPan",
+    ),
+  ].map((name) => [name.toLowerCase(), name]),
+);
+
+/**
+ * An attribute of an SVG element as the browser reads it: `viewbox` is
+ * `viewBox`, and `strokeWidth` is `strokewidth`, which means nothing.
+ * React writes a name as it's given, so it must be right in the code.
+ */
+export function svgName(name: string): string {
+  const lower = name.toLowerCase();
+  return SVG_CASE.get(lower) ?? lower;
+}
