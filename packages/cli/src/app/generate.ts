@@ -28,6 +28,13 @@ import {
   type PackageManager,
 } from "./package-manager";
 import type { AppScan } from "./scan";
+import {
+  fromAlias,
+  isCode,
+  isTypeScript,
+  readAliases,
+  serverScripts,
+} from "./typescript";
 import type { PageResult } from "./views";
 
 /** Versions the generated app is tested with (see ADR-026). */
@@ -41,6 +48,8 @@ export const VERSIONS = {
   "@types/react": "^19.3.3",
   "@types/react-dom": "^19.3.0",
   concurrently: "^10.0.7",
+  // runs a server written in TypeScript (ADR-061)
+  tsx: "^4.22.4",
   express: "^5.3.0",
   ejs: "^7.0.2",
   // pages that sanitize raw HTML (rawHtml: "sanitize", ADR-042)
@@ -94,6 +103,8 @@ export type GeneratedApp = {
   pageFiles: Map<string, string>;
   /** What ejs2react made of a page that stays EJS: template → output path. */
   drafts: Map<string, string>;
+  /** The server's own `start` script, when it couldn't work here (ADR-061). */
+  replacedStart?: string;
 };
 
 /** Where drafts go: outside the apps, so nothing builds them. */
@@ -168,6 +179,13 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     );
   }
 
+  // The types of our file, for a server written in TypeScript
+  if (isTypeScript(scan.entry))
+    out.set(
+      "apps/server/ejs2react/server.d.cts",
+      runtimeFile(input.runtime, "server/ejs2react-server.d.cts"),
+    );
+
   const viewProps: Record<string, { props: Shape }> = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
@@ -200,8 +218,13 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       d in VERSIONS ? VERSIONS[d as keyof typeof VERSIONS] : "latest";
   // ejs stays: Express's view lookup loads the engine to find templates
   for (const d of ["express", "ejs"] as const) dependencies[d] ??= VERSIONS[d];
-  const startTarget =
-    /^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ?? scan.entry;
+  const typescript = isTypeScript(scan.entry)
+    ? serverScripts(scan.entry, original.scripts ?? {}, "tsx" in listed)
+    : undefined;
+  if (typescript?.needsTsx) dependencies.tsx = VERSIONS.tsx;
+  const startTarget = typescript
+    ? scan.entry
+    : (/^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ?? scan.entry);
   out.set(
     "apps/server/package.json",
     json({
@@ -215,8 +238,9 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       private: true,
       scripts: {
         ...original.scripts,
-        start: original.scripts?.start ?? `node ${startTarget}`,
-        dev: `node --watch ${startTarget}`,
+        start:
+          typescript?.start ?? original.scripts?.start ?? `node ${startTarget}`,
+        dev: typescript?.dev ?? `node --watch ${startTarget}`,
       },
       dependencies: sortKeys(dependencies),
     }),
@@ -410,6 +434,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
         { dir: "apps/server", name: `${slug}-server` },
         { dir: "apps/web", name: `${slug}-web` },
         next,
+        typescript?.build,
       ),
       devDependencies: versions(["concurrently"]),
     }),
@@ -438,7 +463,16 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       `# Variables the server reads (names only; ejs2react never copies .env)\n${envNames.map((n) => `${n}=`).join("\n")}\n`,
     );
 
-  return { files: out, addedDependencies, envNames, pageFiles, drafts };
+  return {
+    files: out,
+    addedDependencies,
+    envNames,
+    pageFiles,
+    drafts,
+    ...(typescript?.replaced !== undefined
+      ? { replacedStart: typescript.replaced }
+      : {}),
+  };
 }
 
 /** ejs2react.json: what `ejs2react check` needs to run the converted app. */
@@ -535,11 +569,15 @@ function parsePackage(bytes: Uint8Array | undefined): PackageJson {
   return result;
 }
 
-/** npm packages the server's JS imports (not Node built-ins, not relative). */
+const tsconfigOf = (files: ReadonlyMap<string, Uint8Array>) =>
+  files.has("tsconfig.json") ? text(files.get("tsconfig.json")) : undefined;
+
+/** npm packages the server's code imports (not Node built-ins, not relative). */
 function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
   const found = new Set<string>();
+  const aliases = readAliases(tsconfigOf(files));
   for (const [path, bytes] of files) {
-    if (!/\.(c|m)?js$/.test(path)) continue;
+    if (!isCode(path)) continue;
     const parsed = parseJs(path, text(bytes));
     if (!parsed) continue;
     walkJs(parsed.program, (n) => {
@@ -548,8 +586,8 @@ function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
         (n.type === "ImportDeclaration" || n.type === "ImportExpression"
           ? stringValue(n.source)
           : undefined);
-      if (spec === undefined || spec.startsWith(".") || spec.startsWith("/"))
-        return undefined;
+      if (spec === undefined || /^[./#]/.test(spec)) return undefined;
+      if (fromAlias(spec, aliases).length > 0) return undefined;
       if (isBuiltin(spec)) return undefined;
       const parts = spec.split("/");
       found.add(
@@ -565,7 +603,7 @@ function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
 function environmentNames(files: ReadonlyMap<string, Uint8Array>): string[] {
   const names = new Set<string>();
   for (const [path, bytes] of files) {
-    if (!/\.(c|m)?js$/.test(path)) continue;
+    if (!isCode(path)) continue;
     const parsed = parseJs(path, text(bytes));
     if (!parsed) continue;
     walkJs(parsed.program, (n) => {

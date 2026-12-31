@@ -20,6 +20,7 @@ import {
   type ModuleType,
   type ParsedFile,
 } from "./js";
+import { isCode, readAliases, readOutDir, type Aliases } from "./typescript";
 
 export type HttpMethod = "get" | "post" | "put" | "patch" | "delete" | "all";
 
@@ -131,7 +132,10 @@ type FileModel = {
   exports: Map<string, Binding>;
 };
 
-/** Scan a project. `files` maps "/"-separated project paths to JS sources. */
+/**
+ * Scan a project. `files` maps "/"-separated project paths to JS and TS
+ * sources (and tsconfig.json, for its path aliases).
+ */
 export function scanApp(
   files: ReadonlyMap<string, string>,
   packageMain?: string,
@@ -140,16 +144,23 @@ export function scanApp(
   const models = new Map<string, FileModel>();
   const containers = new Map<string, Container>();
   const exists = (p: string) => files.has(p);
+  const tsconfig = files.get("tsconfig.json");
+  const aliases = readAliases(tsconfig);
+  const outDir = readOutDir(tsconfig);
+  const resolveSpec = (from: string, spec: string) =>
+    resolveModule(from, spec, exists, aliases);
   const externalExpress: AppScan["externalExpress"] = [];
 
   // ── pass 1: bindings, exports and containers per file ─────────────────────
   for (const [path, source] of files) {
-    if (!/\.(c|m)?js$/.test(path)) continue;
+    if (!isCode(path)) continue;
+    // the same server again, compiled
+    if (outDir !== undefined && path.startsWith(`${outDir}/`)) continue;
     const parsed = parseJs(path, source);
     if (!parsed) {
       issues.push({
         code: "PARSE_ERROR",
-        message: "Not valid JavaScript; skipped.",
+        message: "Not valid JavaScript or TypeScript; skipped.",
         file: path,
       });
       continue;
@@ -179,7 +190,7 @@ export function scanApp(
           line: lineOf(specNode),
         });
       } else {
-        const target = resolveModule(path, spec, exists);
+        const target = resolveSpec(path, spec);
         if (target) model.bindings.set(name, { kind: "module", path: target });
       }
     };
@@ -237,7 +248,7 @@ export function scanApp(
             else bindRequire(local, spec, n.source);
             continue;
           }
-          const target = resolveModule(path, spec, exists);
+          const target = resolveSpec(path, spec);
           if (!target) continue;
           model.bindings.set(
             local,
@@ -249,7 +260,7 @@ export function scanApp(
           );
         }
       } else if (n.type === "AssignmentExpression" && n.operator === "=") {
-        recordExport(n.left, n.right, model, exists);
+        recordExport(n.left, n.right, model, resolveSpec);
       } else if (n.type === "ExportNamedDeclaration") {
         const d = n.declaration;
         if (d?.type === "FunctionDeclaration")
@@ -259,7 +270,7 @@ export function scanApp(
             if (v.id.type === "Identifier" && v.init)
               model.exports.set(v.id.name, {
                 kind: "value",
-                node: v.init,
+                node: v.id, // its name: it may be a router
                 file: path,
               });
           }
@@ -287,6 +298,14 @@ export function scanApp(
   for (const model of models.values()) {
     const path = model.parsed.path;
     walkJs(model.parsed.program, (n) => {
+      // http.createServer(app), createServer(app): what listens, later
+      if (n.type === "CallExpression" && calledName(n) === "createServer")
+        for (const a of n.arguments)
+          containerOf(a, model, containers)?.calls.push({
+            method: "createServer",
+            args: [],
+            line: lineOf(n),
+          });
       if (n.type !== "CallExpression" || n.callee.type !== "MemberExpression")
         return;
       const prop = n.callee.property;
@@ -314,10 +333,13 @@ export function scanApp(
         const pathNode = routePath ?? first;
         const hasPath =
           routePath !== undefined ||
-          (first !== undefined && isPathLike(first, model));
+          (first !== undefined &&
+            isPathLike(first, (x) => constantText(x, model, models)));
         target.registrations.push({
           method: method as HttpMethod | "use",
-          path: hasPath ? pathValue(pathNode) : undefined,
+          path: hasPath
+            ? (constantText(pathNode, model, models) ?? null)
+            : undefined,
           handlers: routePath !== undefined ? args : hasPath ? rest : args,
           file: path,
           line,
@@ -335,11 +357,19 @@ export function scanApp(
     c.registrations.sort((x, y) => x.order - y.order);
 
   // ── the main app ──────────────────────────────────────────────────────────
-  const apps = [...containers.values()].filter((c) => c.isApp);
+  const all = [...containers.values()].filter((c) => c.isApp);
+  // a test may start an app of its own
+  const isTest = (file: string) =>
+    /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[^/]*$/.test(file);
+  const own = all.filter((a) => !isTest(a.file));
+  const apps = own.length > 0 ? own : all;
+  const calls = (a: Container, method: string) =>
+    a.calls.some((c) => c.method === method);
   const main =
-    apps.find((a) => a.calls.some((c) => c.method === "listen")) ??
+    apps.find((a) => calls(a, "listen")) ??
+    apps.find((a) => calls(a, "createServer")) ??
     apps.find((a) => a.file === packageMain) ??
-    apps.find((a) => /^(app|server|index)\.(c|m)?js$/.test(a.file)) ??
+    apps.find((a) => /^(src\/)?(app|server|index)\.[^/]*$/.test(a.file)) ??
     apps[0];
   if (!main) {
     return err({
@@ -415,7 +445,7 @@ export function scanApp(
       let dynamicView = false;
       let redirects = false;
       for (const h of r.handlers) {
-        const b = resolveValue(h, model, models, 0);
+        const b = resolveValue(h, model, models, 0, aliases);
         if (b?.kind === "container" && r.method === "use") {
           const child = containers.get(b.id);
           if (child) visit(child, full, seen);
@@ -469,7 +499,7 @@ export function scanApp(
     port,
     routes,
     helpers: findHelpers(mainModel.parsed, main.name, {
-      resolve: (from, spec) => resolveModule(from, spec, exists),
+      resolve: resolveSpec,
       get: (path) => models.get(path)?.parsed,
     }),
     issues,
@@ -559,7 +589,7 @@ function recordExport(
   left: AnyNode,
   right: AnyNode,
   model: FileModel,
-  exists: (path: string) => boolean,
+  resolveSpec: (from: string, spec: string) => string | undefined,
 ): void {
   const file = model.parsed.path;
   const value = (node: AnyNode): Binding => {
@@ -569,11 +599,14 @@ function recordExport(
     }
     const spec = requiredPath(node);
     if (spec !== undefined) {
-      const target = resolveModule(file, spec, exists);
+      const target = resolveSpec(file, spec);
       if (target) return { kind: "module", path: target };
     }
     return { kind: "value", node, file };
   };
+  // TypeScript's `export = x` (see eraseTypes)
+  if (left.type === "Identifier" && left.name === "exports")
+    model.exports.set("default", value(right));
   if (left.type !== "MemberExpression" || left.property.type !== "Identifier")
     return;
   const obj = left.object;
@@ -650,22 +683,90 @@ function containerOf(
 }
 
 /** Paths are strings, arrays of them, or regexes; handlers are everything else. */
-function isPathLike(n: AnyNode, model: FileModel): boolean {
-  if (stringValue(n) !== undefined) return true;
+function isPathLike(
+  n: AnyNode,
+  textOf: (n: AnyNode) => string | undefined,
+): boolean {
   if (n.type === "TemplateLiteral" || n.type === "ArrayExpression") return true;
   if (n.type === "Literal" && "regex" in n && n.regex) return true;
-  if (n.type === "Identifier") {
-    const b = model.bindings.get(n.name);
-    return (
-      b?.kind === "value" &&
-      (stringValue(b.node) !== undefined || b.node.type === "TemplateLiteral")
-    );
-  }
-  return false;
+  // BASE_URL + "/users": text, whatever BASE_URL is
+  if (n.type === "BinaryExpression") return true;
+  return textOf(n) !== undefined;
 }
 
-function pathValue(n: AnyNode | undefined): string | null {
-  return stringValue(n) ?? null;
+/**
+ * Text that is known without running the app: a literal, a constant (also
+ * one from another file), `BASE + "/users"`. A setting from the environment
+ * counts as not set: `process.env.BASE_URL || ""` → "".
+ */
+function constantText(
+  n: AnyNode | undefined,
+  model: FileModel,
+  models: ReadonlyMap<string, FileModel>,
+  depth = 0,
+): string | undefined {
+  if (!n || depth > 8) return undefined;
+  const text = (x: AnyNode | undefined, m = model) =>
+    constantText(x, m, models, depth + 1);
+  const literal = stringValue(n);
+  if (literal !== undefined) return literal;
+  switch (n.type) {
+    case "Identifier": {
+      const b = model.bindings.get(n.name);
+      const found =
+        b?.kind === "import" ? models.get(b.path)?.exports.get(b.name) : b;
+      if (found?.kind !== "value") return undefined;
+      return text(found.node, models.get(found.file) ?? model);
+    }
+    case "BinaryExpression": {
+      if (n.operator !== "+") return undefined;
+      const left =
+        n.left.type === "PrivateIdentifier" ? undefined : text(n.left);
+      const right = text(n.right);
+      return left === undefined || right === undefined
+        ? undefined
+        : left + right;
+    }
+    case "TemplateLiteral": {
+      let out = "";
+      for (const [i, q] of n.quasis.entries()) {
+        out += q.value.cooked ?? "";
+        const inner = n.expressions[i];
+        if (!inner) continue;
+        const value = text(inner);
+        if (value === undefined) return undefined;
+        out += value;
+      }
+      return out;
+    }
+    case "LogicalExpression":
+      return isEnv(n.left) ? text(n.right) : undefined;
+    case "ConditionalExpression":
+      return isEnv(n.test) ? text(n.alternate) : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** `process.env.NAME` */
+function isEnv(n: AnyNode): boolean {
+  return (
+    n.type === "MemberExpression" &&
+    n.object.type === "MemberExpression" &&
+    n.object.object.type === "Identifier" &&
+    n.object.object.name === "process" &&
+    n.object.property.type === "Identifier" &&
+    n.object.property.name === "env"
+  );
+}
+
+/** `f(…)` and `x.f(…)` → "f" */
+function calledName(
+  n: Extract<AnyNode, { type: "CallExpression" }>,
+): string | undefined {
+  const name =
+    n.callee.type === "MemberExpression" ? n.callee.property : n.callee;
+  return name.type === "Identifier" ? name.name : undefined;
 }
 
 function joinRoute(prefix: string, path: string): string {
@@ -679,6 +780,7 @@ function resolveValue(
   model: FileModel,
   models: ReadonlyMap<string, FileModel>,
   depth: number,
+  aliases: Aliases,
 ): Binding | undefined {
   if (depth > 8) return undefined;
   const again = (b: Binding | undefined): Binding | undefined => {
@@ -701,13 +803,13 @@ function resolveValue(
           b.node.type === "MemberExpression" ||
           b.node.type === "CallExpression")
       )
-        return resolveValue(b.node, owner, models, depth + 1) ?? b;
+        return resolveValue(b.node, owner, models, depth + 1, aliases) ?? b;
     }
     return b;
   };
   const follow = (b: Binding, owner: FileModel): Binding | undefined =>
     b.kind === "value"
-      ? (resolveValue(b.node, owner, models, depth + 1) ?? b)
+      ? (resolveValue(b.node, owner, models, depth + 1, aliases) ?? b)
       : again(b);
 
   if (n.type === "Identifier") return again(model.bindings.get(n.name));
@@ -716,7 +818,7 @@ function resolveValue(
     !n.computed &&
     n.property.type === "Identifier"
   ) {
-    const obj = resolveValue(n.object, model, models, depth + 1);
+    const obj = resolveValue(n.object, model, models, depth + 1, aliases);
     if (obj?.kind === "module") {
       const target = models.get(obj.path);
       const exp = target?.exports.get(n.property.name);
@@ -726,7 +828,12 @@ function resolveValue(
   }
   const spec = requiredPath(n);
   if (spec !== undefined) {
-    const target = resolveModule(model.parsed.path, spec, (p) => models.has(p));
+    const target = resolveModule(
+      model.parsed.path,
+      spec,
+      (p) => models.has(p),
+      aliases,
+    );
     return target ? again({ kind: "module", path: target }) : undefined;
   }
   if (asFunction(n)) return { kind: "value", node: n, file: model.parsed.path };
@@ -820,6 +927,12 @@ function portOf(
       const b = model.bindings.get(n.name);
       return b?.kind === "value" ? numberIn(b.node) : undefined;
     }
+    // Number(process.env.PORT ?? 3000), parseInt(…, 10)
+    if (
+      n.type === "CallExpression" &&
+      /^(Number|parseInt)$/.test(calledName(n) ?? "")
+    )
+      return numberIn(n.arguments[0]);
     // app.get("port")
     if (
       n.type === "CallExpression" &&
@@ -831,5 +944,14 @@ function portOf(
     return undefined;
   };
   const listen = main.calls.find((c) => c.method === "listen");
-  return numberIn(listen?.args[0]) ?? numberIn(settings.get("port")) ?? 3000;
+  // const server = http.createServer(app); server.listen(3000)
+  let other: number | undefined;
+  walkJs(model.parsed.program, (n) => {
+    if (n.type === "CallExpression" && calledName(n) === "listen")
+      other ??= numberIn(n.arguments[0]);
+    return undefined;
+  });
+  return (
+    numberIn(listen?.args[0]) ?? numberIn(settings.get("port")) ?? other ?? 3000
+  );
 }

@@ -567,3 +567,14 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Found (stylesheets):** React leaves `<link rel="stylesheet">` inside the page, after the styles a script adds to `<head>`, so another rule won. **Decision:** before the scripts run, copies go in `<head>` and React's own are switched off. The scripts wait for them, like in a browser (at most 5 seconds).
 - **Found (`onerror`):** React leaves out `src=""`, so an image's fallback never came. **Decision:** `imageHandlers` asks the image once whether it has already failed.
 - **Limit:** a page without scripts of its own keeps its stylesheets where React puts them; nothing else adds styles there.
+
+## ADR-061: Servers written in TypeScript
+
+- **Context:** the scanner reads JavaScript with acorn, so `convert` stopped at "No `express()` call found" for an `app.ts`. DVinyl (an app we didn't write, 381 TypeScript files) is one of those.
+- **Decision (reading):** types are replaced by spaces (`ts-blank-space`), so acorn can read the file and every position is still the original's. `convert` adds its line to the real `.ts` file and keeps the types. Enums, `private` in a constructor, `import x = require()` and `export =` aren't only types; they're simplified for reading only.
+- **Decision (imports):** `"./user.js"` can be `user.ts`, and `paths` in tsconfig.json are followed. The compiled `outDir` and apps that tests start are ignored.
+- **Decision (running):** the server's own scripts stay when they work. `node dist/app.js` works when `dist/` mirrors the entry's folder, and then `npm run build` builds the server too. Otherwise `tsx` starts it, and `convert` says so.
+- **Decision (types):** `ejs2react/server.d.cts`, so `tsc` accepts our import in strict mode, with or without `esModuleInterop`.
+- **Also for JavaScript:** `BASE + "/users"` is a known path (a setting from the environment counts as not set), `http.createServer(app)` is found with its port, and a router exported by name is followed.
+- **Alternatives:** Node's `stripTypeScriptTypes` (experimental, and it stops at an enum); an acorn plugin (another parser to keep up with TypeScript); compile first and scan the result (positions change, so we couldn't edit the original).
+- **Limit:** an app made in a class (`this.app = express()`) isn't found. Only the root tsconfig.json is read, without `extends`.

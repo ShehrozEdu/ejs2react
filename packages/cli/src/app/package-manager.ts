@@ -72,13 +72,17 @@ export function rootScripts(
   web: Workspace,
   /** Next.js serves the pages itself, so `start` runs both (ADR-045). */
   nextjs = false,
+  /** A TypeScript server that `start` runs compiled (ADR-061). */
+  buildServer = false,
 ): Record<string, string> {
   const c = COMMANDS[pm];
   const both = (script: string) =>
     `concurrently -n server,web -c blue,magenta "${c.inWorkspace(server, script)}" "${c.inWorkspace(web, script)}"`;
   return {
     dev: both("dev"),
-    build: c.inWorkspace(web, "build"),
+    build: [...(buildServer ? [server] : []), web]
+      .map((w) => c.inWorkspace(w, "build"))
+      .join(" && "),
     start: nextjs ? both("start") : c.inWorkspace(server, "start"),
     typecheck: c.inWorkspace(web, "typecheck"),
   };

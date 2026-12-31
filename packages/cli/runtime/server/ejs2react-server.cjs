@@ -58,6 +58,9 @@ module.exports = function ejs2react(app) {
   });
 };
 
+// For `import ejs2react from` in TypeScript without esModuleInterop
+module.exports.default = module.exports;
+
 /**
  * A page load: the route runs as it always did. Only a converted view
  * changes: it sends the React app, with the page's data inside, so the

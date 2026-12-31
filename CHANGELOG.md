@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Servers written in TypeScript:** `convert` reads `app.ts`, follows `./x.js` imports and tsconfig `paths`, and keeps your types and scripts.
+- Routes under a constant (`BASE_URL + "/users"`) and routers exported by name are listed. `http.createServer(app)` is recognised.
+
 ## 0.1.3
 
 - **Fixed: an app with its own `/api` routes.** The converted server answered them as if they were pages. Now only requests from the converted pages are (they send `X-Ejs2react: 1`).

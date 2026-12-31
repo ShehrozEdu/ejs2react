@@ -102,6 +102,17 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-31: servers written in TypeScript, DVinyl
+
+- **Done:** 0.1.3 is on npm. ADR-061, on the local branch `typescript-servers`.
+- **Results in Chrome:** DVinyl (381 TypeScript files, SQLite, seven languages) converted and started with its own `npm start`: 23 of 24 steps the same as the original, including setup, login and settings. The other one has a random id made by DVinyl. `tsc` finds 0 errors with our line in it.
+- **But:** 0 of its 33 pages are React. They all call functions that only exist on the server, mostly `t()` for translations, so they stay EJS.
+- **A small TypeScript shop we wrote:** 3 of 3 pages React, the same in Chrome, also compiled with `tsc` and started with `node dist/app.js`.
+- **JavaScript apps:** eight converted again, the same page code as before.
+- **TS concepts:** `ts.createSourceFile` with a visitor for edits, type guards from the compiler (`ts.isExportAssignment`), `.d.cts` with `export =` and a merged namespace, a function type as a parameter (`textOf: (n: AnyNode) => string | undefined`).
+- **Tests:** 625, `npm run check` green.
+- **Next task:** `t()` and other server functions in React pages: send the answers the EJS page got, not the function.
+
 ### 2026-12-31: real apps we didn't write, StreamFlow first
 
 - **Done:** ADR-058, ADR-059 and ADR-060. 0.1.2 is on npm.
