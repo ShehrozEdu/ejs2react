@@ -33,8 +33,24 @@ function lookup(path: string, table: Record<string, readonly unknown[]>) {
 /** The page may sort or change a list it gets: each call gives a new one. */
 function ownCopy(answer: unknown): unknown {
   return typeof answer === "object" && answer !== null
-    ? (JSON.parse(JSON.stringify(answer)) as unknown) // it came as JSON
+    ? structuredClone(answer)
     : answer;
+}
+
+/**
+ * Read the server's JSON. It marks what JSON doesn't have as
+ * { "ejs2react:value": "…" }: a BigInt ("5n"), NaN, Infinity, an invalid date.
+ */
+export function parsePage(text: string): unknown {
+  return JSON.parse(text, (_key, value: unknown) => {
+    if (!isRecord(value)) return value;
+    const marked = value["ejs2react:value"];
+    if (typeof marked !== "string") return value;
+    if (marked === "Invalid Date") return new Date(NaN);
+    return /^-?\d+n$/.test(marked)
+      ? BigInt(marked.slice(0, -1))
+      : Number(marked);
+  });
 }
 
 /** A copy of `object` with `value` at `path` ("i18n.t": inside i18n). */

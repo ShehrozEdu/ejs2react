@@ -1,6 +1,8 @@
 // Added by ejs2react (ADR-053). What src/proxy.ts and the page share: how to
 // ask the original server, and what never passes in either direction.
 
+import { parsePage } from "./answers";
+
 const API = process.env.EJS2REACT_API ?? "http://localhost:__SERVER_PORT__";
 
 /** Set by the proxy only: a visitor who sends it could choose what the page shows. */
@@ -64,7 +66,7 @@ export function redirectTarget(to: string, from: string): URL | undefined {
 
 export function parseRecord(text: string): Record<string, unknown> | undefined {
   try {
-    const value: unknown = JSON.parse(text);
+    const value = parsePage(text);
     return isRecord(value) ? value : undefined;
   } catch {
     return undefined;

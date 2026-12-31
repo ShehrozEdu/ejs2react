@@ -52,6 +52,7 @@ type ReadsModule = {
     seals: unknown,
   ) => Record<string, unknown>;
   Seals: new () => unknown;
+  toWire: (value: unknown) => unknown;
   callsOf: (
     data: object,
     path: string,
@@ -63,9 +64,18 @@ type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields, sealFields, Seals, takeAnswers, callsOf } = require(
-  join(runtimeDir(), "server", "ejs2react-reads.cjs"),
-) as ReadsModule;
+const { readBy, pickFields, sealFields, Seals, takeAnswers, callsOf, toWire } =
+  require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
+
+/** Sent as JSON, and read like parsePage does in the browser (answers.ts). */
+const overWire = (value: unknown): unknown =>
+  JSON.parse(JSON.stringify(toWire(value)), (_key, v: unknown) => {
+    if (typeof v !== "object" || v === null || !("ejs2react:value" in v))
+      return v;
+    const marked = String(v["ejs2react:value"]);
+    if (marked === "Invalid Date") return new Date(NaN);
+    return marked.endsWith("n") ? BigInt(marked.slice(0, -1)) : Number(marked);
+  });
 
 /** Every function is in the browser too: for a page a person or the AI wrote. */
 export const sendPage: SendPage = (page) =>
@@ -113,8 +123,8 @@ function send(
   );
   const { reads, calls } = seen;
   const seals = new Seals();
-  const picked = JSON.parse(
-    JSON.stringify(sealFields(pickFields(data, shape, reads), shape, seals)),
+  const picked = overWire(
+    sealFields(pickFields(data, shape, reads), shape, seals),
   ) as Record<string, unknown>;
   const sent = reviveFields(picked, shape);
   // helpers are in the browser already
@@ -125,9 +135,7 @@ function send(
     )
       sent[key] = value;
   // the other functions aren't: only their answers
-  const answers = JSON.parse(
-    JSON.stringify(takeAnswers(data, answered, seen, seals)),
-  ) as Answers;
+  const answers = overWire(takeAnswers(data, answered, seen, seals)) as Answers;
   for (const path of Object.keys(answered)) {
     const table = answers[path];
     put(sent, path.split("."), table && lookup(path, table));

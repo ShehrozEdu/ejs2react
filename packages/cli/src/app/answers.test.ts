@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { inferProps, parseTemplate } from "@ejs2react/core";
 import {
+  parsePage,
   readAnswers,
   withAnswers,
 } from "../../runtime/web/src/ejs2react/answers";
@@ -29,6 +30,18 @@ describe("the stand-in in the browser", () => {
     expect(call(helpers.b, 1)).toBe(false);
     expect(own).not.toHaveProperty("b");
     expect(call((props.i18n as Record<string, unknown>).t, "b")).toBe("B");
+  });
+
+  it("what JSON doesn't have comes back: a BigInt, NaN, Infinity, no date", () => {
+    const mark = (value: unknown) => ({ "ejs2react:value": value });
+    const text = JSON.stringify({
+      size: mark("-12345678901234567890n"),
+      list: [mark("NaN"), mark("-Infinity"), mark("Invalid Date"), mark(1)],
+    });
+    expect(parsePage(text)).toEqual({
+      size: -12345678901234567890n,
+      list: [NaN, -Infinity, new Date(NaN), mark(1)],
+    });
   });
 
   it("a list is a new one each time: the page may sort it", () => {

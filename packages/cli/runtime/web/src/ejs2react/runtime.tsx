@@ -21,7 +21,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router";
-import { readAnswers, withAnswers, type Answers } from "./answers";
+import { parsePage, readAnswers, withAnswers, type Answers } from "./answers";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
@@ -512,7 +512,7 @@ function revive(
 
 function parseJson(text: string): unknown {
   try {
-    return JSON.parse(text);
+    return parsePage(text);
   } catch {
     return undefined;
   }

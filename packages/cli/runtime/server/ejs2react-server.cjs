@@ -31,6 +31,7 @@ const {
   takeAnswers,
   UntypedError,
   AnswerError,
+  toWire,
 } = require("./reads.cjs");
 
 /** The server's project root (this file lives in <root>/ejs2react/). */
@@ -398,17 +399,19 @@ function pageBody(app, res, view, own, frame) {
     const picked = pickFields(data, entry.props, seen?.reads);
     const body = {
       view: file,
-      data: entry.answers ? sealFields(picked, entry.props, seals) : picked,
+      data: toWire(
+        entry.answers ? sealFields(picked, entry.props, seals) : picked,
+      ),
     };
     if (seen) HTML.set(body, seen.html);
     if (entry.answers)
-      body.answers = takeAnswers(data, entry.answers, seen, seals);
+      body.answers = toWire(takeAnswers(data, entry.answers, seen, seals));
     return body;
   } catch (e) {
-    if (!(e instanceof UntypedError)) throw e;
     if (!(e instanceof AnswerError)) {
+      // data that can't be sent (its own toJSON fails, say): the EJS page
       warnUntyped(file);
-      return { untyped: true };
+      return { untyped: true, html: seen?.html };
     }
     // The page as it was rendered just now: a function that uses something
     // up (a one-time message, a counter) must not run again.

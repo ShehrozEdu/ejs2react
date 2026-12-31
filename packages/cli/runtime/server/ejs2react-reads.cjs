@@ -414,7 +414,7 @@ class Seals {
 
   /** What's empty stays: the page may test whether it's there. */
   of(value) {
-    const json = value ? JSON.stringify(value) : "null";
+    const json = value ? JSON.stringify(toWire(value)) : "null";
     if (json === "null") return value;
     let seal = this.known.get(json);
     if (seal === undefined) {
@@ -511,9 +511,7 @@ function takeObject(path, type, given, reads) {
     throw new AnswerError(`${path}(): it answers with an object`);
   try {
     // the same list, given twice: the page may have read more of one of them
-    return [...given]
-      .map((v) => JSON.parse(JSON.stringify(pick(v, type, reads))))
-      .reduce(both);
+    return [...given].map((v) => toWire(pick(v, type, reads))).reduce(both);
   } catch (e) {
     if (!(e instanceof UntypedError)) throw e;
     throw new AnswerError(
@@ -569,7 +567,12 @@ function put(out, value, key, type, reads, trees) {
 function pick(value, type, reads, trees) {
   if (value === null || value === undefined) return value;
   // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
-  if (type.whole) return value;
+  // It prints what JSON.stringify makes of it here (an app may have changed
+  // that, with BigInt.prototype.toJSON).
+  if (type.whole) {
+    const json = JSON.stringify(value);
+    return json === undefined ? undefined : JSON.parse(json);
+  }
   switch (type.kind) {
     case "self": // a tree: the object around it with this id, again
       return trees[type.id]
@@ -632,9 +635,32 @@ function items(list, reads, each) {
   });
 }
 
+/** new Date("nonsense"): the page prints "Invalid Date". */
+function isNoDate(value) {
+  return value instanceof Date && Number.isNaN(value.getTime());
+}
+
+/**
+ * The page's data as JSON has it. Some values JSON can't carry (a BigInt from
+ * a database) or turns into null (NaN, Infinity, an invalid date). They go as
+ * { "ejs2react:value": "…" }, and the browser makes them again (answers.ts).
+ */
+function toWire(value) {
+  const json = JSON.stringify(value, function (key, v) {
+    const raw = this[key]; // before its own toJSON
+    if (typeof raw === "bigint") return { [WIRE]: `${raw}n` };
+    if (typeof raw === "number" && !Number.isFinite(raw))
+      return { [WIRE]: String(raw) };
+    return isNoDate(raw) ? { [WIRE]: "Invalid Date" } : v;
+  });
+  return json === undefined ? undefined : JSON.parse(json);
+}
+const WIRE = "ejs2react:value";
+
 /** A value with no object in it, as JSON sends it (a Date, an ObjectId: text). */
 function plain(value, reads) {
   if (value === null || typeof value !== "object") return value;
+  if (isNoDate(value)) return value;
   if (typeof value.toJSON === "function") {
     const json = value.toJSON();
     // toJSON that answers an object (a Mongoose document) has fields too
@@ -653,6 +679,7 @@ module.exports = {
   Seals,
   takeAnswers,
   callsOf,
+  toWire,
   UntypedError,
   AnswerError,
 };

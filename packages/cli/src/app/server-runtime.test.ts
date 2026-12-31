@@ -236,6 +236,18 @@ function exampleApp(root: string, middleware: (app: App) => void): App {
       // nothing hidden in these: sent as they are
       plain: { label: "Team", groups: ["a", 1, null] },
       id: { label: { toJSON: () => "64ab" }, groups: new Date(0) },
+      // what JSON doesn't have
+      big: { label: 5n, groups: 2n ** 70n },
+      odd: { label: NaN, groups: new Date("x") },
+      // can't be sent at all: the page is EJS, not an error
+      broken: {
+        label: "Team",
+        groups: {
+          toJSON: () => {
+            throw new Error("no");
+          },
+        },
+      },
     };
     res.render("untyped", cases[req.params.case ?? ""] ?? {});
   });
@@ -513,6 +525,22 @@ describe("ejs2react server runtime", () => {
     });
     expect(await get("id")).toMatchObject({
       data: { label: "64ab", groups: "1970-01-01T00:00:00.000Z" },
+    });
+    expect(await get("big")).toMatchObject({
+      data: {
+        label: "5",
+        groups: { "ejs2react:value": "1180591620717411303424n" },
+      },
+    });
+    expect(await get("odd")).toMatchObject({
+      data: {
+        label: { "ejs2react:value": "NaN" },
+        groups: { "ejs2react:value": "Invalid Date" },
+      },
+    });
+    expect(await get("broken")).toEqual({
+      legacy: "views/untyped.ejs",
+      html: "<p>Team: 1</p>",
     });
   });
 
