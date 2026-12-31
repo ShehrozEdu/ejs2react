@@ -86,6 +86,13 @@ describe("server-only functions (ADR-062)", () => {
     expect(report?.verified, JSON.stringify(report)).toBe(true);
   });
 
+  it("a list or an object as the answer (ADR-064)", async () => {
+    const report = await answered(
+      `<% const items = ui.menu("main").filter(m => !m.admin || isAdmin); if (items.length === 0) { %>none<% } %><% items.sort((a, b) => a.n - b.n).forEach(m => { %><a href="<%= m.url %>"><%= m.label %></a><% }) %><%= ui.menu("main").length %><p><%= site().owner.name %></p>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
   it("an object as an argument: not proven (the browser has only some of it)", async () => {
     const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
     expect(report?.verified).toBe(false);

@@ -71,6 +71,33 @@ const VIEWS: Record<
     props: { next: fn },
     answers: { next: printed },
   },
+  "views/menu.ejs": {
+    source: `<% menu().filter(m => !m.admin || isAdmin).forEach(m => { %><%= m.label %><% if (isAdmin) { %><%= m.key %><% } %><% }) %><%= menu()[0].hint %>`,
+    props: { isAdmin: bool, menu: fn },
+    answers: {
+      menu: {
+        kind: "array",
+        of: object({ admin: bool, label: text, key: text, hint: text }).type,
+      },
+    },
+  },
+  "views/node.ejs": {
+    source:
+      "<%= process.env.EJS2REACT_SHOWN %><%= global.shop.menu()[0].t %><%= shopName %>",
+    props: {
+      process: object({ env: object({ EJS2REACT_SHOWN: text }) }),
+      global: object({ shop: object({ menu: fn }) }),
+      shopName: text,
+    },
+    answers: {
+      "global.shop.menu": { kind: "array", of: object({ t: text }).type },
+    },
+  },
+  "views/moving.ejs": {
+    source: "<%= tick().n %><%= tick().n %>",
+    props: { tick: fn },
+    answers: { tick: object({ n: text }).type },
+  },
   "views/person.ejs": {
     source: `<h1><%= person.name %></h1><% if (isAdmin) { %><p><%= person.salary %> <%= note %></p><% } %><%- include('partials/tail', { who: person }) %>`,
     props: {
@@ -170,6 +197,29 @@ beforeAll(async () => {
   app.get("/once", (_req, res) => {
     // each answer is used up, and it's an object: only the EJS can show it
     res.render("once", { next: () => ({ toString: () => `N${++count}` }) });
+  });
+  app.get("/menu", (_req, res) => {
+    const item = { secret: "MENUSECRET", key: "MENUKEY" };
+    res.render("menu", {
+      isAdmin: false,
+      menu: () => [
+        { ...item, admin: false, label: "Home", hint: "HINT0" },
+        { ...item, admin: true, label: "ADMINLABEL", hint: "HINT1" },
+      ],
+    });
+  });
+  app.get("/node", (_req, res) => {
+    process.env.EJS2REACT_SHOWN = "SHOWN";
+    process.env.EJS2REACT_HIDDEN = "HIDDENENV";
+    Object.assign(globalThis, {
+      shop: { menu: () => [{ t: "T", u: "HIDDENU" }], key: "HIDDENKEY" },
+      shopName: "Shop",
+    });
+    res.render("node");
+  });
+  app.get("/moving", (_req, res) => {
+    let n = 0;
+    res.render("moving", { tick: () => ({ n: ++n }) });
   });
   app.get("/list", (_req, res) => {
     res.render("list", {
@@ -272,6 +322,39 @@ describe("functions that stay on the server: only their answers (ADR-062)", () =
     }
     // in the page's HTML it can't end the <script> it's in
     expect((await both("/login"))[1]).toContain("Sign in \\u003c/script>");
+  });
+
+  it("a list: only the fields and the items this page read (ADR-064)", async () => {
+    const [api, page] = await both("/menu");
+    expect((JSON.parse(api ?? "") as { answers: unknown }).answers).toEqual({
+      menu: {
+        "[]": [
+          [{ admin: false, label: "Home", hint: "HINT0" }, { admin: true }],
+        ],
+      },
+    });
+    for (const answer of [api, page])
+      expect(answer).not.toMatch(/ADMINLABEL|HINT1|MENUKEY|MENUSECRET/);
+  });
+
+  it("Node's global and process, which any EJS page can read", async () => {
+    const [api, page] = await both("/node");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      data: {
+        process: { env: { EJS2REACT_SHOWN: "SHOWN" } },
+        shopName: "Shop",
+      },
+      answers: { "global.shop.menu": { "[]": [[{ t: "T" }]] } },
+    });
+    for (const answer of [api, page]) expect(answer).not.toContain("HIDDEN");
+  });
+
+  it("a list that differs each time: the EJS page", async () => {
+    const [api] = await both("/moving");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      legacy: "views/moving.ejs",
+      html: "12",
+    });
   });
 
   it("an answer that can't be sent: the EJS page, rendered once", async () => {

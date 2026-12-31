@@ -41,14 +41,20 @@ type ReadsModule = {
     data: object,
     wanted: Record<string, Inferred>,
     calls: unknown,
+    reads: Reads,
   ) => Answers;
+  callsOf: (
+    data: object,
+    path: string,
+    calls: unknown,
+  ) => { objects: Map<string, { given: Set<object> }> } | undefined;
 };
 /** Function → arguments as JSON → [answer], or [] for undefined. */
 type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields, takeAnswers } = require(
+const { readBy, pickFields, takeAnswers, callsOf } = require(
   join(runtimeDir(), "server", "ejs2react-reads.cjs"),
 ) as ReadsModule;
 
@@ -104,20 +110,27 @@ function send(
       sent[key] = value;
   // the other functions aren't: only their answers
   const answers = JSON.parse(
-    JSON.stringify(takeAnswers(data, answered, calls)),
+    JSON.stringify(takeAnswers(data, answered, calls, reads)),
   ) as Answers;
   for (const path of Object.keys(answered)) {
     const table = answers[path];
     put(sent, path.split("."), table && lookup(path, table));
   }
-  return { data: sent, unknown: unknownReads(data, shape, reads) };
+  const unknown = unknownReads(data, shape, reads);
+  // a list a function gave has fields too
+  for (const [path, type] of Object.entries(answered))
+    for (const { given } of callsOf(data, path, calls)?.objects.values() ?? [])
+      for (const value of given)
+        unknown.push(...unknownIn(value, type, `${path}()`, reads));
+  return { data: sent, unknown: [...new Set(unknown)] };
 }
 
 /** What the browser has instead of the function (answers.ts in its runtime). */
 function lookup(path: string, table: Record<string, unknown[]>) {
   return (...args: unknown[]): unknown => {
     const key = JSON.stringify(args);
-    if (Object.hasOwn(table, key)) return table[key]?.[0];
+    // a new list each time, like in the browser
+    if (Object.hasOwn(table, key)) return structuredClone(table[key]?.[0]);
     throw new Error(
       `React calls ${path}(${key.slice(1, -1)}), and the EJS page didn't`,
     );
@@ -147,6 +160,15 @@ function put(
 
 /** Fields something read that aren't in the inferred types: "task.due". */
 function unknownReads(data: object, shape: Shape, reads: Reads): string[] {
+  return unknownIn(data, { kind: "object", fields: shape }, "", reads);
+}
+
+function unknownIn(
+  root: object,
+  rootType: Inferred,
+  name: string,
+  reads: Reads,
+): string[] {
   const out = new Set<string>();
   const seen = new Set<object>();
   const visit = (value: unknown, type: Inferred, path: string): void => {
@@ -155,7 +177,8 @@ function unknownReads(data: object, shape: Shape, reads: Reads): string[] {
     if (type.kind === "array" && Array.isArray(value))
       for (const v of value) visit(v, type.of, `${path}[]`);
     if (type.kind !== "object") return;
-    fields(value, type.fields, `${path}.`, type.index ?? type.whole === true);
+    const prefix = path === "" ? "" : `${path}.`;
+    fields(value, type.fields, prefix, type.index ?? type.whole === true);
   };
   const fields = (
     value: object,
@@ -170,7 +193,7 @@ function unknownReads(data: object, shape: Shape, reads: Reads): string[] {
     for (const [key, field] of Object.entries(known))
       visit(Reflect.get(value, key), field.type, prefix + key);
   };
-  fields(data, shape, "", false);
+  visit(root, rootType, name);
   return [...out];
 }
 

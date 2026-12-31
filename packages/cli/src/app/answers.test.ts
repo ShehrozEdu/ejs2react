@@ -31,6 +31,12 @@ describe("the stand-in in the browser", () => {
     expect(call((props.i18n as Record<string, unknown>).t, "b")).toBe("B");
   });
 
+  it("a list is a new one each time: the page may sort it", () => {
+    const props = withAnswers({}, { menu: { "[]": [["b", "a"]] } });
+    (call(props.menu) as string[]).sort();
+    expect(call(props.menu)).toEqual(["b", "a"]);
+  });
+
   it("says so when there's no answer, and names like toString aren't one", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {
       /* quiet */
@@ -72,11 +78,13 @@ describe("which functions can stay on the server", () => {
     expect(found.gravatar).toContain("that data itself");
   });
 
-  it("not lists and objects, not a function of each item", () => {
+  it("lists and objects, not dates; not a function of each item", () => {
     const found = problems(
-      "<% all().forEach(x => { %><%= x.a %><% }) %><% xs.forEach(x => { %><%= x.label() %><% }) %>",
+      "<% all().forEach(x => { %><%= x.a %><% }) %><%= now().getFullYear() %><% log().forEach(x => { %><%= x.at.getMonth() %><% }) %><% xs.forEach(x => { %><%= x.label() %><% }) %>",
     );
-    expect(found.all).toContain("a list or an object");
+    expect(found).toHaveProperty("all", undefined);
+    expect(found.now).toContain("a date");
+    expect(found.log).toContain("a date");
     expect(found["xs[].label"]).toContain("each item");
   });
 });

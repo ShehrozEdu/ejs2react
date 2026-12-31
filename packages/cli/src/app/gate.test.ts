@@ -37,8 +37,8 @@ app.listen(3000);`,
     "<p><%= countAll() %></p><% if (canEdit('x')) { %><a href='/edit'>Edit</a><% } %>",
   // …not when the browser would need data the page doesn't show…
   "views/badge.ejs": "<p><%= badge(user.id) %></p>",
-  // …or when the answer is an object
-  "views/newest.ejs": "<p><%= newest().title %></p>",
+  // …or when the answer is a date
+  "views/newest.ejs": "<p><%= newest().getFullYear() %></p>",
   // EJS prints true/false, React prints nothing: not the same page
   "views/bool.ejs": "<% const some = n > 0; %><p><%= some %></p>",
   // the package may read any field of user, and the page only names one
@@ -83,7 +83,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
       /badge\.ejs\n.*stays an EJS page.*it calls badge\(\), which only exists on the server, with the page's data/,
     );
     expect(output).toMatch(
-      /newest\.ejs\n.*stays an EJS page.*it calls newest\(\), .*a list or an object/,
+      /newest\.ejs\n.*stays an EJS page.*it calls newest\(\), .*gives a date/,
     );
     expect(output).toMatch(
       /bool\.ejs\n[\s\S]*?stays an EJS page.*isn't proven to render the same/,

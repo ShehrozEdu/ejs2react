@@ -46,17 +46,46 @@ function isPlain(value) {
 class Calls {
   constructor() {
     this.answers = new Map();
+    /** Lists and objects it gave (ADR-064): key → { json, given }. */
+    this.objects = new Map();
     /** Why the browser can't look these up; undefined: it can. */
     this.problem = undefined;
   }
 
   add(key, answer) {
     if (key === undefined) this.problem ??= "it's given an object";
+    else if (isPlainList(answer)) this.addObject(key, answer);
     else if (!isText(answer)) this.problem ??= "it answers with an object";
     else if (this.answers.has(key) && !Object.is(this.answers.get(key), answer))
       this.problem ??= "it answers differently each time";
     else this.answers.set(key, answer);
+    if (this.answers.has(key) && this.objects.has(key))
+      this.problem ??= "it answers differently each time";
   }
+
+  /** Most functions make a new list each time: the same one, as JSON. */
+  addObject(key, answer) {
+    let json;
+    try {
+      json = JSON.stringify(answer);
+    } catch {
+      this.problem ??= "it answers with an object that isn't JSON";
+      return;
+    }
+    const before = this.objects.get(key);
+    if (!before) this.objects.set(key, { json, given: new Set([answer]) });
+    else if (before.json === json) before.given.add(answer);
+    else this.problem ??= "it answers differently each time";
+  }
+}
+
+/** A list or a plain object: not a class of the app's, a date, a promise. */
+function isPlainList(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    (Array.isArray(value) || isPlain(value))
+  );
 }
 
 /** Something JSON carries as it is (undefined: see `takeAnswers`). */
@@ -95,7 +124,8 @@ class Tracker {
         const key = this.keyOf(args);
         const answer = Reflect.apply(target, self, args);
         calls.add(key, answer);
-        return answer;
+        // what the page reads of a list is all that may be sent
+        return isPlainList(answer) ? this.wrap(answer) : answer;
       },
     });
     known.set(name, { fn, proxy, calls });
@@ -306,22 +336,16 @@ class AnswerError extends UntypedError {}
  * The answers the page got from its server-only functions, for the browser
  * to look up. Only what this page asked, for this request; never the function.
  * - `wanted`: "t" or "i18n.t" → what the page does with its answers
- * - `calls`: from `readBy`
+ * - `calls`, `reads`: from `readBy`
  * The browser gets { t: { '["login.title"]': ["Sign in"] } }. An answer sits
  * in a list, so that undefined ([]) isn't taken for null.
  */
-function takeAnswers(data, wanted, calls) {
+function takeAnswers(data, wanted, calls, reads) {
   const out = {};
   for (const [path, type] of Object.entries(wanted)) {
-    const keys = path.split(".");
-    const name = keys.pop();
-    const holder = keys.reduce((at, key) => at?.[key], data);
-    const known =
-      holder !== null && typeof holder === "object"
-        ? calls?.get(holder)?.get(name)
-        : undefined;
+    const known = callsOf(data, path, calls);
     if (!known) continue; // not used this time
-    const { answers, problem } = known.calls;
+    const { answers, objects, problem } = known;
     if (problem) throw new AnswerError(`${path}(): ${problem}`);
     const table = {};
     for (const [key, answer] of answers) {
@@ -337,8 +361,49 @@ function takeAnswers(data, wanted, calls) {
       }
       table[key] = sent === undefined ? [] : [sent];
     }
+    for (const [key, { given }] of objects)
+      table[key] = [takeObject(path, type, given, reads)];
     out[path] = table;
   }
+  return out;
+}
+
+/** What a function in the data ("i18n.t") was asked, or undefined: nothing. */
+function callsOf(data, path, calls) {
+  const keys = path.split(".");
+  const name = keys.pop();
+  const holder = keys.reduce((at, key) => at?.[key], data);
+  return holder !== null && typeof holder === "object"
+    ? calls?.get(holder)?.get(name)?.calls
+    : undefined;
+}
+
+/** A list a function gave: like the page's data, only the fields it read. */
+function takeObject(path, type, given, reads) {
+  if (type.kind !== "array" && type.kind !== "object")
+    throw new AnswerError(`${path}(): it answers with an object`);
+  try {
+    // the same list, given twice: the page may have read more of one of them
+    return [...given]
+      .map((v) => JSON.parse(JSON.stringify(pick(v, type, reads))))
+      .reduce(both);
+  } catch (e) {
+    if (!(e instanceof UntypedError)) throw e;
+    throw new AnswerError(
+      `${path}(): it answers with an object whose fields ejs2react couldn't work out`,
+    );
+  }
+}
+
+/** Two copies of one value; what wasn't read is null, [], {} or left out. */
+function both(a, b) {
+  if (a === null || a === undefined) return b;
+  if (typeof a !== "object" || typeof b !== "object" || b === null) return a;
+  if (Array.isArray(a))
+    return a.length === 0 ? b : a.map((v, i) => (i in b ? both(v, b[i]) : v));
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b))
+    out[k] = Object.hasOwn(a, k) ? both(a[k], v) : v;
   return out;
 }
 
@@ -458,6 +523,7 @@ module.exports = {
   readBy,
   pickFields,
   takeAnswers,
+  callsOf,
   UntypedError,
   AnswerError,
 };

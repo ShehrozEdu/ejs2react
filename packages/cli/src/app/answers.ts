@@ -2,7 +2,12 @@
 // (ADR-062). The server sends the browser the answers this page got, never
 // the function. Not every function can work like that: this decides.
 
-import { isHandlebars, type Inferred, type Shape } from "@ejs2react/core";
+import {
+  assertNever,
+  isHandlebars,
+  type Inferred,
+  type Shape,
+} from "@ejs2react/core";
 import type { AppHelper } from "./helpers";
 
 export type ServerFunction = {
@@ -70,15 +75,38 @@ function problemOf(
   t: Extract<Inferred, { kind: "function" }>,
 ): string | undefined {
   const { result } = t;
-  if (
-    result &&
-    ["object", "array", "date", "function", "self"].includes(result.kind)
-  )
-    return "which only exists on the server and gives a list or an object, not text";
+  if (result && !travels(result))
+    return "which only exists on the server and gives a date or another function, which JSON can't hold";
   const name = path.split(".").at(-1) ?? path;
   if (t.takesData && !TRANSLATORS.has(name))
     return "which only exists on the server, with the page's data: in React the browser would get that data itself, and the EJS page may not show it";
   return undefined;
+}
+
+/** Whether JSON can hold it: text, or a list or an object of that (ADR-064). */
+function travels(t: Inferred): boolean {
+  switch (t.kind) {
+    case "unknown":
+    case "string":
+    case "number":
+    case "boolean":
+    case "printable":
+      return true;
+    case "date":
+    case "function":
+      return false;
+    case "self": // a tree: the object around it says
+      return true;
+    case "array":
+      return travels(t.of);
+    case "object":
+      return (
+        (t.index === undefined || travels(t.index)) &&
+        Object.values(t.fields).every((f) => travels(f.type))
+      );
+    default:
+      return assertNever(t);
+  }
 }
 
 /** For views.json: the functions whose answers the server sends. */

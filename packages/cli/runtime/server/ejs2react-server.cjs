@@ -282,6 +282,10 @@ function pageBody(app, res, view, own) {
     };
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
+  // An EJS template also sees Node's globals: process.env.X, global.shop, and
+  // what the app put there. The browser has none of them.
+  for (const key of Object.keys(entry.props))
+    if (!(key in data) && key in globalThis) data[key] = globalThis[key];
   let seen;
   try {
     seen = watch(app, file, data);
@@ -298,7 +302,7 @@ function pageBody(app, res, view, own) {
       data: pickFields(data, entry.props, seen?.reads),
     };
     if (entry.answers)
-      body.answers = takeAnswers(data, entry.answers, seen.calls);
+      body.answers = takeAnswers(data, entry.answers, seen.calls, seen.reads);
     return body;
   } catch (e) {
     if (!(e instanceof UntypedError)) throw e;

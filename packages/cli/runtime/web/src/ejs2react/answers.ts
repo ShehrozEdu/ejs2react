@@ -22,12 +22,19 @@ function lookup(path: string, table: Record<string, readonly unknown[]>) {
   return (...args: unknown[]): unknown => {
     const key = JSON.stringify(args);
     // [] is an answer too: undefined, which JSON doesn't have
-    if (Object.hasOwn(table, key)) return table[key]?.[0];
+    if (Object.hasOwn(table, key)) return ownCopy(table[key]?.[0]);
     console.error(
       `ejs2react: the server sent no answer for ${path}(${key.slice(1, -1)}). The page calls it with something the EJS page didn't.`,
     );
     return undefined;
   };
+}
+
+/** The page may sort or change a list it gets: each call gives a new one. */
+function ownCopy(answer: unknown): unknown {
+  return typeof answer === "object" && answer !== null
+    ? (JSON.parse(JSON.stringify(answer)) as unknown) // it came as JSON
+    : answer;
 }
 
 /** A copy of `object` with `value` at `path` ("i18n.t": inside i18n). */
