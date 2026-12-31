@@ -176,6 +176,10 @@ beforeAll(async () => {
     join(RUNTIME, "../web/src/ejs2react/scripts.ts"),
     join(APP, "src/ejs2react/scripts-run.ts"),
   );
+  cpSync(
+    join(RUNTIME, "../web/src/ejs2react/answers.ts"),
+    join(APP, "src/ejs2react/answers.ts"),
+  );
   const write = (path: string, text: string) => {
     writeFileSync(join(APP, path), text);
   };

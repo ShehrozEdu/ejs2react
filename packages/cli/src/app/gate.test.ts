@@ -18,17 +18,27 @@ const app = express(); app.use(requireLogin);
 function requireLogin(req, res, next) { next(); }
 app.set("view engine", "ejs");
 app.locals.countAll = () => db.count();
+app.locals.canEdit = (what) => db.count() > 1 && what === "x";
+app.locals.badge = (id) => db.badge(id);
+app.locals.newest = () => db.newest();
 app.locals.describe = require("describe-user");
 app.get("/", (req, res) => res.render("good", { title: "x" }));
 app.get("/count", (req, res) => res.render("count"));
+app.get("/badge", (req, res) => res.render("badge", { user: { id: 1 } }));
+app.get("/newest", (req, res) => res.render("newest"));
 app.get("/bool", (req, res) => res.render("bool", { n: 1 }));
 app.get("/who", (req, res) => res.render("who", { user: { name: "a", age: 3 } }));
 app.get("/types", (req, res) => res.render("types", { list: [] }));
 app.listen(3000);`,
   "db.js": "module.exports = { count: () => 1 };",
   "views/good.ejs": "<h1><%= title %></h1>",
-  // a helper that needs the server's database
-  "views/count.ejs": "<p><%= countAll() %></p>",
+  // helpers that need the server's database: their answers can be sent…
+  "views/count.ejs":
+    "<p><%= countAll() %></p><% if (canEdit('x')) { %><a href='/edit'>Edit</a><% } %>",
+  // …not when the browser would need data the page doesn't show…
+  "views/badge.ejs": "<p><%= badge(user.id) %></p>",
+  // …or when the answer is an object
+  "views/newest.ejs": "<p><%= newest().title %></p>",
   // EJS prints true/false, React prints nothing: not the same page
   "views/bool.ejs": "<% const some = n > 0; %><p><%= some %></p>",
   // the package may read any field of user, and the page only names one
@@ -70,7 +80,10 @@ describe("only good pages go into the React app (ADR-049)", () => {
   it("says why each other page stays EJS", () => {
     expect(output).toContain("✔ views/good.ejs → apps/web/src/pages/Good.tsx");
     expect(output).toMatch(
-      /count\.ejs\n.*stays an EJS page.*it calls countAll\(\), which only exists on the server/,
+      /badge\.ejs\n.*stays an EJS page.*it calls badge\(\), which only exists on the server, with the page's data/,
+    );
+    expect(output).toMatch(
+      /newest\.ejs\n.*stays an EJS page.*it calls newest\(\), .*a list or an object/,
     );
     expect(output).toMatch(
       /bool\.ejs\n[\s\S]*?stays an EJS page.*isn't proven to render the same/,
@@ -79,13 +92,29 @@ describe("only good pages go into the React app (ADR-049)", () => {
       /who\.ejs\n.*stays an EJS page.*it gives user to describe\(\)/,
     );
     expect(output).toMatch(/types\.ejs\n.*stays an EJS page.*type error/);
-    expect(output).toContain("1 of 5 pages are React now");
+    expect(output).toContain("2 of 7 pages are React now");
+  });
+
+  it("a server-only function whose answers can be sent: React (ADR-062)", () => {
+    expect(output).toContain(
+      "✔ views/count.ejs → apps/web/src/pages/Count.tsx",
+    );
+    const config = JSON.parse(read("apps/server/ejs2react/views.json")) as {
+      views: Record<string, { answers?: object }>;
+    };
+    expect(config.views["views/count.ejs"]?.answers).toEqual({
+      countAll: { kind: "printable" },
+      canEdit: { kind: "boolean" },
+    });
+    expect(config.views["views/good.ejs"]).not.toHaveProperty("answers");
+    // the function itself stays on the server
+    expect(read("apps/web/src/helpers.ts")).not.toContain("countAll");
   });
 
   it("neither the React app nor the server knows them; the drafts are outside the app", () => {
     const views = read("apps/web/src/views.ts");
     expect(views).toContain("views/good.ejs");
-    expect(views).not.toMatch(/count|bool|who|types\.ejs/);
+    expect(views).not.toMatch(/(badge|newest|bool|who|types)\.ejs/);
     expect(
       Object.keys(
         (
@@ -94,7 +123,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
           }
         ).views,
       ),
-    ).toEqual(["views/good.ejs"]);
+    ).toEqual(["views/count.ejs", "views/good.ejs"]);
     expect(read("ejs2react-drafts/Bool.tsx")).toContain("function Bool");
     expect(read("MIGRATION_REPORT.html")).toContain("It stays an EJS page");
   });

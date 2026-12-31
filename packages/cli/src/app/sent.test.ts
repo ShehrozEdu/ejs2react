@@ -1,7 +1,7 @@
 import { convertTemplate, type HelperSource } from "@ejs2react/core";
 import { describe, expect, it } from "vitest";
 import type { AppHelper } from "./helpers";
-import { realHelpers, sendPage } from "./sent";
+import { realHelpers, sendPage, sendPageOf } from "./sent";
 
 const helper = (name: string, source: string, uses?: string[]): AppHelper => ({
   name,
@@ -65,5 +65,30 @@ describe("the proof uses what the server would send", () => {
     ]);
     expect(report?.verified).toBe(true);
     expect(report?.results.every((r) => !r.name.includes("real"))).toBe(true);
+  });
+});
+
+describe("server-only functions (ADR-062)", () => {
+  const answered = (source: string, helpers: AppHelper[] = []) =>
+    convertTemplate({
+      entry: "a.ejs",
+      load: (p) => (p === "a.ejs" ? source : undefined),
+      send: sendPageOf(helpers),
+    }).then((r) => {
+      if (!r.ok) throw new Error(r.error.message);
+      return r.value.report;
+    });
+
+  it("React is proven with the answers, in every place a page can ask", async () => {
+    const report = await answered(
+      `<h1 title="<%= t('a') %>"><%= i18n.t('b', { n: list.length }) %></h1><% if (can('edit')) { %><%- t('raw') %><% } else { %>no<% } %><% list.forEach(x => { %><li><%= t('kind.' + x.kind) %> <%= t(x.label) %></li><% }) %>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
+  it("an object as an argument: not proven (the browser has only some of it)", async () => {
+    const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
+    expect(report?.verified).toBe(false);
+    expect(JSON.stringify(report)).toContain("it's given an object");
   });
 });

@@ -10,7 +10,8 @@
 
 import { isBuiltin } from "node:module";
 import { posix } from "node:path";
-import { isHelperGroup, type Shape } from "@ejs2react/core";
+import { isHelperGroup, type Inferred, type Shape } from "@ejs2react/core";
+import { answeredFunctions, serverFunctions } from "./answers";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
 import { packageName, renderHelpersModule } from "./helpers";
 import {
@@ -186,11 +187,20 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       runtimeFile(input.runtime, "server/ejs2react-server.d.cts"),
     );
 
-  const viewProps: Record<string, { props: Shape }> = {};
+  const viewProps: Record<
+    string,
+    { props: Shape; answers?: Record<string, Inferred> }
+  > = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
-    if (output)
-      viewProps[page.template] = { props: withoutHelpers(output.props) };
+    if (!output) continue;
+    const answers = answeredFunctions(
+      serverFunctions(page.template, output.props, scan.helpers),
+    );
+    viewProps[page.template] = {
+      props: withoutHelpers(output.props),
+      ...(Object.keys(answers).length > 0 ? { answers } : {}),
+    };
   }
   out.set(
     "apps/server/ejs2react/server.cjs",
@@ -262,9 +272,12 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   const webPort = scan.port + 1;
   const icon = hasIcon(input.files);
   for (const [key, source] of input.runtime) {
-    // both kinds of app run a page's own scripts with the same code
+    // both kinds of app run a page's own scripts, and look up the server's
+    // answers, with the same code
     if (next && key === "web/src/ejs2react/scripts.ts")
       out.set("apps/web/src/ejs2react/scripts-run.ts", source);
+    if (next && /^web\/src\/ejs2react\/(answers|hold)\.ts$/.test(key))
+      out.set(`apps/${key}`, source);
     if (!key.startsWith(kit)) continue;
     let text = source
       .replaceAll("__SERVER_PORT__", String(scan.port))

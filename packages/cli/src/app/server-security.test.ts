@@ -30,6 +30,11 @@ type App = {
 const express = require("express") as () => App;
 
 const text = { type: { kind: "printable" }, optional: false };
+// t() gets the value as it is
+const given = {
+  type: { kind: "printable", used: true, opaque: "t" },
+  optional: false,
+};
 const bool = { type: { kind: "boolean" }, optional: false };
 const fn = { type: { kind: "function" }, optional: false };
 const object = (fields: object) => ({
@@ -41,7 +46,31 @@ const list = (fields: object) => ({
   optional: false,
 });
 
-const VIEWS: Record<string, { source: string; props: object }> = {
+const printed = { kind: "printable" };
+const VIEWS: Record<
+  string,
+  { source: string; props: object; answers?: object }
+> = {
+  "views/login.ejs": {
+    source: `<h1><%= t('title') %></h1><%= t('hi', { name: who.name, at: who.at }) %><%= on('beta') %><% if (user.can('edit')) { %>EDIT<% } %><% if (isAdmin) { %><%= t('admin') %><% } %><%= t('none') %>`,
+    props: {
+      who: object({ name: given, at: given }),
+      isAdmin: bool,
+      user: object({ can: fn, name: text }),
+      t: fn,
+      on: fn,
+    },
+    answers: {
+      t: printed,
+      on: printed,
+      "user.can": { kind: "boolean" },
+    },
+  },
+  "views/once.ejs": {
+    source: "<p><%= next() %></p>",
+    props: { next: fn },
+    answers: { next: printed },
+  },
   "views/person.ejs": {
     source: `<h1><%= person.name %></h1><% if (isAdmin) { %><p><%= person.salary %> <%= note %></p><% } %><%- include('partials/tail', { who: person }) %>`,
     props: {
@@ -67,6 +96,7 @@ const PARTIAL = `<% if (who.isBoss) { %><%= who.phone %><% } %>`;
 
 let root: string;
 let base: string;
+let count = 0;
 let server: Server;
 
 beforeAll(async () => {
@@ -86,7 +116,10 @@ beforeAll(async () => {
     JSON.stringify({
       webDist: "dist",
       views: Object.fromEntries(
-        Object.entries(VIEWS).map(([k, v]) => [k, { props: v.props }]),
+        Object.entries(VIEWS).map(([k, v]) => [
+          k,
+          { props: v.props, answers: v.answers },
+        ]),
       ),
     }),
   );
@@ -111,6 +144,32 @@ beforeAll(async () => {
       note: "NOTE",
       person: { name: "Ann", salary: "SALARY", phone: "PHONE", isBoss: false },
     });
+  });
+  const texts: Record<string, string> = {
+    title: "Sign in </script>",
+    admin: "ADMINTEXT",
+    unused: "UNUSEDTEXT",
+  };
+  app.get("/login", (_req, res) => {
+    class User {
+      #secret = "SECRET";
+      name = "USERNAME";
+      can(what: string) {
+        return this.#secret !== "" && what === "edit";
+      }
+    }
+    res.render("login", {
+      t: (key: string, o?: { name: string }) =>
+        key === "hi" ? `Hi ${o?.name ?? ""}` : texts[key],
+      on: () => true,
+      user: new User(),
+      who: { name: "Ann", at: new Date(0), email: "EMAIL" },
+      isAdmin: false,
+    });
+  });
+  app.get("/once", (_req, res) => {
+    // each answer is used up, and it's an object: only the EJS can show it
+    res.render("once", { next: () => ({ toString: () => `N${++count}` }) });
   });
   app.get("/list", (_req, res) => {
     res.render("list", {
@@ -185,6 +244,43 @@ describe("the server sends what the old page read for this request, no more", ()
         { name: "Amy", n: 1, visible: true },
       ],
     });
+  });
+});
+
+describe("functions that stay on the server: only their answers (ADR-062)", () => {
+  it("what this page asked, for this visitor; not the function or its texts", async () => {
+    const { data, answers } = (await (
+      await fetch(`${base}/api/login`, OURS)
+    ).json()) as { data: unknown; answers: unknown };
+    expect(answers).toEqual({
+      t: {
+        '["title"]': ["Sign in </script>"],
+        '["hi",{"name":"Ann","at":"1970-01-01T00:00:00.000Z"}]': ["Hi Ann"],
+        '["none"]': [], // undefined
+      },
+      on: { '["beta"]': ["true"] }, // printed: the text EJS prints
+      "user.can": { '["edit"]': [true] },
+    });
+    expect(data).toEqual({
+      isAdmin: false,
+      user: {},
+      who: { name: "Ann", at: "1970-01-01T00:00:00.000Z" },
+    });
+    for (const answer of await both("/login")) {
+      expect(answer).toContain("Sign in ");
+      expect(answer).not.toMatch(/ADMINTEXT|UNUSEDTEXT|SECRET|USERNAME|EMAIL/);
+    }
+    // in the page's HTML it can't end the <script> it's in
+    expect((await both("/login"))[1]).toContain("Sign in \\u003c/script>");
+  });
+
+  it("an answer that can't be sent: the EJS page, rendered once", async () => {
+    const [api, page] = await both("/once");
+    expect(JSON.parse(api ?? "")).toEqual({
+      legacy: "views/once.ejs",
+      html: "<p>N1</p>",
+    });
+    expect(page).toBe("<p>N2</p>");
   });
 });
 

@@ -61,6 +61,10 @@ class Facts {
   oneOf: readonly string[] | undefined;
   /** Given to a function that can't be read: its name. */
   opaque: string | undefined;
+  /** It's a function: what the page does with what it gives. */
+  result: Facts | undefined;
+  /** It's a function: something from the data goes in. */
+  takesData = false;
   tested = false;
   /** Compared with another value (`a === b`), or either of them is printed. */
   compared = false;
@@ -381,6 +385,33 @@ export class PropsInference {
     } catch {
       return undefined; // a method (`{ t(key) {…} }`): not readable alone
     }
+  }
+
+  /**
+   * A call of the data's own function (`t("title")`): notes whether data goes
+   * in, and returns the facts of what it gives.
+   */
+  private resultOf(fn: Facts, args: readonly AnyNode[]): Facts {
+    if (!args.every(isConstant)) fn.takesData = true;
+    fn.result ??= new Facts();
+    return fn.result;
+  }
+
+  /** The same, and its code isn't known: it may read all it's given. */
+  private called(
+    fn: Facts,
+    args: readonly AnyNode[],
+    name: string | undefined,
+    scope: Scope,
+  ): Facts {
+    // t("hi", { name: user.name }): it gets user.name as it is
+    for (const arg of args)
+      for (const value of literalValues(arg)) {
+        const facts = this.use(value, scope);
+        facts?.hints.add("argument");
+        if (facts && name !== undefined) facts.opaque ??= name;
+      }
+    return this.resultOf(fn, args);
   }
 
   /**
@@ -850,6 +881,8 @@ export class PropsInference {
         if (keyFacts && this.keys.has(keyFacts)) return obj?.anyKey();
         if (key.type === "Identifier" && scope.lookup(key.name).found)
           return obj?.items();
+        // texts[error], texts written in the template: error is a key
+        if (!obj) keyFacts?.hints.add("argument");
         if (!obj || obj.hints.has("array")) return undefined;
         // counts[c.slug]: a lookup table, keyed by data
         keyFacts?.hints.add("printable");
@@ -879,10 +912,12 @@ export class PropsInference {
           if (callee.object.type === "Identifier") {
             const known = this.known(`${callee.object.name}.${method}`, scope);
             if (known && !scope.lookup(callee.object.name).found) {
-              this.use(callee, scope)?.hints.add("function");
+              const fn = this.use(callee, scope);
+              fn?.hints.add("function");
               const args = n.arguments.map((a) => this.use(a, scope));
               for (const arg of args) arg?.hints.add("argument");
-              return this.callKnown(known, args);
+              const result = fn && this.resultOf(fn, n.arguments);
+              return this.callKnown(known, args) ?? result;
             }
           }
           const obj =
@@ -968,7 +1003,8 @@ export class PropsInference {
           } else {
             // registry.all(): the data has a function of its own
             const own = obj !== undefined && !BUILT_IN_METHODS.has(method);
-            if (own) this.use(callee, scope)?.hints.add("function");
+            const ownFn = own ? this.use(callee, scope) : undefined;
+            ownFn?.hints.add("function");
             // _.size(user) in a helper: a package's function
             const by =
               (!obj || own) && callee.object.type === "Identifier"
@@ -979,6 +1015,7 @@ export class PropsInference {
               if (arg && by !== undefined && !HARMLESS.has(by))
                 arg.opaque ??= by;
             }
+            if (ownFn) return this.called(ownFn, n.arguments, by, scope);
           }
           if (method === "find") return obj?.items();
           // xs.filter(…), xs.slice(…): the same list, so fields read from the
@@ -1004,7 +1041,10 @@ export class PropsInference {
           if (fn) arg.hints.add("argument");
           if (global && !scope.guarded(arg)) arg.unguarded = true;
         }
-        return known ? this.callKnown(known, args) : undefined;
+        // its code may still need the server, so what goes in counts here too
+        const result = fn && this.resultOf(fn, n.arguments);
+        if (known) return this.callKnown(known, args) ?? result;
+        return fn && this.called(fn, n.arguments, name, scope);
       }
       case "BinaryExpression": {
         const left =
@@ -1200,6 +1240,11 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   into.id ??= from.id;
   into.oneOf ??= from.oneOf;
   into.opaque ??= from.opaque;
+  into.takesData ||= from.takesData;
+  if (from.result) {
+    if (into.result) absorb(into.result, from.result, seen);
+    else into.result = from.result;
+  }
   for (const [name, f] of from.fields) {
     const own = into.fields.get(name);
     if (own) absorb(own, f, seen);
@@ -1254,6 +1299,11 @@ function applyInferred(
     case "function":
     case "date":
       f.hints.add(t.kind);
+      if (t.kind === "function") {
+        f.takesData ||= t.takesData === true;
+        if (t.result)
+          applyInferred((f.result ??= new Facts()), t.result, false);
+      }
       if (t.kind === "printable" && t.used) f.compared = true;
       if (t.kind === "string" && t.oneOf) f.oneOf ??= t.oneOf;
       return;
@@ -1330,6 +1380,47 @@ function isTextCode(n: AnyNode): boolean {
       n.operator === "+" &&
       (isTextCode(n.left) || isTextCode(n.right)))
   );
+}
+
+/**
+ * The template says all of it: `"title"`, `{ count: 2 }`. Any name could
+ * hold something from the data, so anything else isn't.
+ */
+function isConstant(n: AnyNode): boolean {
+  switch (n.type) {
+    case "Literal":
+      return true;
+    case "Identifier":
+      return n.name === "undefined";
+    case "TemplateLiteral":
+      return n.expressions.every(isConstant);
+    case "UnaryExpression":
+      return isConstant(n.argument);
+    case "BinaryExpression":
+      return isConstant(n.left) && isConstant(n.right);
+    case "ArrayExpression":
+      return n.elements.every((e) => e !== null && isConstant(e));
+    case "ObjectExpression":
+      return n.properties.every(
+        (p) => p.type === "Property" && !p.computed && isConstant(p.value),
+      );
+    default:
+      return false;
+  }
+}
+
+/** The values inside `{ a: x, b: [y] }`: x and y. None for anything else. */
+function literalValues(n: AnyNode): AnyNode[] {
+  const inside =
+    n.type === "ObjectExpression"
+      ? n.properties.flatMap((p) => (p.type === "Property" ? [p.value] : []))
+      : n.type === "ArrayExpression"
+        ? n.elements.flatMap((e) => e ?? [])
+        : [];
+  return inside.flatMap((v) => {
+    const deeper = literalValues(v);
+    return deeper.length > 0 ? deeper : [v];
+  });
 }
 
 /** `Math.min` / `Math.max` (not a local called Math). */
@@ -1416,7 +1507,13 @@ function refersTo(t: Inferred, id: string): boolean {
 function resolveKind(f: Facts): Inferred {
   const h = f.hints;
   if (f.oneOf) return { kind: "string", oneOf: f.oneOf };
-  if (h.has("function")) return { kind: "function" };
+  if (h.has("function")) {
+    const out: Inferred = { kind: "function" };
+    const result = f.result && resolve(f.result);
+    if (result && result.kind !== "unknown") out.result = result;
+    if (f.takesData) out.takesData = true;
+    return out;
+  }
   const index = f.index && !h.has("array") && !h.has("lengthy");
   if (f.fields.size > 0 || index) {
     const out: Inferred = { kind: "object", fields: resolveFields(f.fields) };

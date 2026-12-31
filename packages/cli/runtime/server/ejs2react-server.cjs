@@ -23,12 +23,21 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { readBy, pickFields, UntypedError } = require("./reads.cjs");
+const {
+  readBy,
+  pickFields,
+  takeAnswers,
+  UntypedError,
+  AnswerError,
+} = require("./reads.cjs");
 
 /** The server's project root (this file lives in <root>/ejs2react/). */
 const ROOT = path.join(__dirname, "..");
 
-/** { webDist, views: { "views/users.ejs": { props: Shape } } }, written by ejs2react. */
+/**
+ * { webDist, views: { "views/users.ejs": { props: Shape, answers? } } }, written
+ * by ejs2react. `answers`: its functions that only exist here (ADR-062).
+ */
 const CONFIG = JSON.parse(
   fs.readFileSync(path.join(__dirname, "views.json"), "utf8"),
 );
@@ -75,17 +84,20 @@ function pageMode(req, res) {
     if (!file || !CONFIG.views[file])
       return render.call(res, view, options, callback); // still EJS
     const body = pageBody(req.app, res, view, own);
-    if (body.untyped) return render.call(res, view, options, callback);
+    if (body.untyped && body.html === undefined)
+      return render.call(res, view, options, callback);
     // a function: in a string, `$'` in someone's text would mean something
-    const html = indexHtml().replace(
-      "</head>",
-      () =>
-        `<script id="ejs2react-page" type="application/json">${safeJson({
-          url: req.originalUrl,
-          status: res.statusCode,
-          ...body,
-        })}</script></head>`,
-    );
+    const html =
+      body.html ??
+      indexHtml().replace(
+        "</head>",
+        () =>
+          `<script id="ejs2react-page" type="application/json">${safeJson({
+            url: req.originalUrl,
+            status: res.statusCode,
+            ...body,
+          })}</script></head>`,
+      );
     if (typeof done === "function") {
       done(null, html);
       return;
@@ -220,7 +232,7 @@ function apiMode(req, res) {
     if (!body || body.untyped) {
       // Still EJS: render it as before. The browser loads the page itself
       // (a link) or shows this HTML (a form's answer, so it isn't sent twice).
-      render.call(res, view, own, (err, html) => {
+      const legacy = (err, html) => {
         // like Express: the app's error handler answers, not our message
         if (err && typeof done === "function") done(err);
         else if (err) req.next(err);
@@ -228,7 +240,9 @@ function apiMode(req, res) {
           if (typeof done !== "function") keep(req, res, html);
           answer({ legacy: file, html });
         }
-      });
+      };
+      if (body?.html === undefined) render.call(res, view, own, legacy);
+      else legacy(null, body.html);
       return;
     }
     answer(body);
@@ -268,20 +282,34 @@ function pageBody(app, res, view, own) {
     };
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
-  let reads;
+  let seen;
   try {
-    reads = watch(app, file, data);
+    seen = watch(app, file, data);
   } catch {
     // The template failed on this data. Let the app render it as it always
     // did: the same page, or the same error in the app's own error handler.
     return { untyped: true };
   }
+  // Its functions' answers are only known from watching the EJS page
+  if (entry.answers && !seen) return { untyped: true };
   try {
-    return { view: file, data: pickFields(data, entry.props, reads) };
+    const body = {
+      view: file,
+      data: pickFields(data, entry.props, seen?.reads),
+    };
+    if (entry.answers)
+      body.answers = takeAnswers(data, entry.answers, seen.calls);
+    return body;
   } catch (e) {
     if (!(e instanceof UntypedError)) throw e;
-    warnUntyped(file);
-    return { untyped: true };
+    if (!(e instanceof AnswerError)) {
+      warnUntyped(file);
+      return { untyped: true };
+    }
+    // The page as it was rendered just now: a function that uses something
+    // up (a one-time message, a counter) must not run again.
+    warnAnswer(file, e.message);
+    return { untyped: true, html: seen.html };
   }
 }
 
@@ -378,8 +406,7 @@ function watch(app, file, data) {
       return found;
     },
   };
-  return readBy(ejs, absolute, files, data, app.get("view options") ?? {})
-    .reads;
+  return readBy(ejs, absolute, files, data, app.get("view options") ?? {});
 }
 
 const warned = new Set();
@@ -396,6 +423,14 @@ function warnUntyped(file) {
   warned.add(file);
   console.warn(
     `ejs2react: ${file} is served as EJS: its data has an object whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
+  );
+}
+
+function warnAnswer(file, problem) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS: it calls a function that only exists on the server, and the browser can't look up its answers. ${problem}.`,
   );
 }
 

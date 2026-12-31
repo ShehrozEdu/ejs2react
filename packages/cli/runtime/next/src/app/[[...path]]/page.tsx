@@ -5,6 +5,7 @@
 
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { readAnswers } from "../../ejs2react/answers";
 import {
   ANSWER,
   askRoute,
@@ -37,7 +38,13 @@ export default async function Page() {
   )
     redirect(json.redirect);
   if (typeof json?.view === "string" && isRecord(json.data))
-    return <View view={json.view} data={json.data} />;
+    return (
+      <View
+        view={json.view}
+        data={json.data}
+        answers={readAnswers(json.answers)}
+      />
+    );
   if (typeof json?.error === "string")
     return <p style={{ color: "crimson", padding: 16 }}>{json.error}</p>;
   notFound();

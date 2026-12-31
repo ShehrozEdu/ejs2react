@@ -20,7 +20,7 @@ import {
   type VerifyReport,
 } from "@ejs2react/core";
 import { resolveView, type AppScan } from "./scan";
-import { realHelpers, sendPage } from "./sent";
+import { realHelpers, sendPageOf } from "./sent";
 
 export type PageResult =
   | {
@@ -181,7 +181,7 @@ export async function convertViews(
       shell: "fragment",
       helpers,
       realHelpers: real,
-      send: sendPage,
+      send: sendPageOf(scan.helpers),
       runsScripts: true,
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),

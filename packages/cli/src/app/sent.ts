@@ -16,6 +16,7 @@ import {
   type SendPage,
   type Shape,
 } from "@ejs2react/core";
+import { answeredFunctions, serverFunctions } from "./answers";
 import type { AppHelper } from "./helpers";
 import { runtimeDir } from "./runtime";
 
@@ -30,23 +31,48 @@ type ReadsModule = {
       layout?: (name: string) => string;
     },
     data: object,
-  ) => { reads: Reads };
+  ) => { reads: Reads; calls: unknown };
   pickFields: (
     data: object,
     props: Shape,
     reads: Reads,
   ) => Record<string, unknown>;
+  takeAnswers: (
+    data: object,
+    wanted: Record<string, Inferred>,
+    calls: unknown,
+  ) => Answers;
 };
+/** Function → arguments as JSON → [answer], or [] for undefined. */
+type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields } = require(
+const { readBy, pickFields, takeAnswers } = require(
   join(runtimeDir(), "server", "ejs2react-reads.cjs"),
 ) as ReadsModule;
 
-export const sendPage: SendPage = ({ entry, files, data, props }) => {
+/** Every function is in the browser too: for a page a person or the AI wrote. */
+export const sendPage: SendPage = (page) => send(page, {});
+
+/**
+ * As the converted app does it: `helpers` are in the browser, the answers of
+ * other functions come from the server (ADR-062).
+ */
+export const sendPageOf =
+  (helpers: readonly AppHelper[]): SendPage =>
+  (page) =>
+    send(
+      page,
+      answeredFunctions(serverFunctions(page.entry, page.props ?? {}, helpers)),
+    );
+
+function send(
+  { entry, files, data, props }: Parameters<SendPage>[0],
+  answered: Record<string, Inferred>,
+): ReturnType<SendPage> {
   const shape = props ?? shapeOfData([data]);
-  const { reads } = readBy(
+  const { reads, calls } = readBy(
     ejs,
     entry,
     {
@@ -76,8 +102,48 @@ export const sendPage: SendPage = ({ entry, files, data, props }) => {
       (shape[key] && isHelperGroup(shape[key].type))
     )
       sent[key] = value;
+  // the other functions aren't: only their answers
+  const answers = JSON.parse(
+    JSON.stringify(takeAnswers(data, answered, calls)),
+  ) as Answers;
+  for (const path of Object.keys(answered)) {
+    const table = answers[path];
+    put(sent, path.split("."), table && lookup(path, table));
+  }
   return { data: sent, unknown: unknownReads(data, shape, reads) };
-};
+}
+
+/** What the browser has instead of the function (answers.ts in its runtime). */
+function lookup(path: string, table: Record<string, unknown[]>) {
+  return (...args: unknown[]): unknown => {
+    const key = JSON.stringify(args);
+    if (Object.hasOwn(table, key)) return table[key]?.[0];
+    throw new Error(
+      `React calls ${path}(${key.slice(1, -1)}), and the EJS page didn't`,
+    );
+  };
+}
+
+/** Set `path` in a copy of each object on the way; undefined: not there. */
+function put(
+  object: Record<string, unknown>,
+  [key, ...rest]: readonly string[],
+  value: unknown,
+): void {
+  if (key === undefined) return;
+  if (rest.length === 0) {
+    object[key] = value;
+    return;
+  }
+  const inner = object[key];
+  if (typeof inner !== "object" || inner === null) {
+    if (value === undefined) return;
+    object[key] = {};
+  }
+  const copy = { ...(object[key] as Record<string, unknown>) }; // an object: see above
+  object[key] = copy;
+  put(copy, rest, value);
+}
 
 /** Fields something read that aren't in the inferred types: "task.due". */
 function unknownReads(data: object, shape: Shape, reads: Reads): string[] {

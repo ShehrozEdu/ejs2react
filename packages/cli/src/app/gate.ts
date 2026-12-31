@@ -11,7 +11,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { opaqueFields } from "@ejs2react/core";
 import { typecheckFiles } from "../typecheck";
 import { pageOutput } from "./generate";
-import { helperProps } from "./report";
+import { serverFunctions } from "./answers";
 import type { AppScan } from "./scan";
 import type { Kept, PageResult } from "./views";
 
@@ -33,11 +33,23 @@ function keepReason(
   scan: AppScan,
   typeErrors: readonly string[],
 ): Kept | undefined {
-  const helpers = helperProps(page.result.props, scan.helpers);
-  if (helpers.length > 0)
+  const stuck = serverFunctions(
+    page.template,
+    page.result.props,
+    scan.helpers,
+  ).filter((f) => f.problem !== undefined);
+  const [first] = stuck;
+  if (first)
     return {
       why: "helpers",
-      detail: `it calls ${helpers.map((h) => `${h}()`).join(", ")}, which only exist${helpers.length === 1 ? "s" : ""} on the server`,
+      detail: `it calls ${first.path}(), ${first.problem ?? ""}${
+        stuck.length > 1
+          ? ` (also: ${stuck
+              .slice(1)
+              .map((f) => `${f.path}()`)
+              .join(", ")})`
+          : ""
+      }`,
     };
   const [opaque] = opaqueFields(page.result.props);
   if (opaque)
@@ -47,11 +59,11 @@ function keepReason(
     };
   if (page.result.report && !page.result.report.verified)
     return { why: "different", detail: "it isn't proven to render the same" };
-  const [first] = typeErrors;
-  if (first !== undefined)
+  const [typeError] = typeErrors;
+  if (typeError !== undefined)
     return {
       why: "types",
-      detail: `its code has ${typeErrors.length} type error${typeErrors.length === 1 ? "" : "s"}: ${first}`,
+      detail: `its code has ${typeErrors.length} type error${typeErrors.length === 1 ? "" : "s"}: ${typeError}`,
     };
   return undefined;
 }

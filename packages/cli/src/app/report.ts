@@ -1,13 +1,8 @@
 // MIGRATION_REPORT.html: one self-contained page that says what was
 // converted, what was proven, what was moved untouched, and what needs a human.
 
-import {
-  formatDiff,
-  type Issue,
-  type Shape,
-  type VerifyReport,
-} from "@ejs2react/core";
-import type { AppHelper } from "./helpers";
+import { serverFunctions } from "./answers";
+import { formatDiff, type Issue, type VerifyReport } from "@ejs2react/core";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
 import type { DetectedLibrary } from "./libraries";
 import { COMMANDS, type PackageManager } from "./package-manager";
@@ -60,30 +55,6 @@ export function pageVerdict(page: PageResult): PageVerdict {
       return never;
     }
   }
-}
-
-/**
- * Props the page gets as functions (helpers) that weren't moved to the
- * browser: they can't come as JSON, so a person has to import them.
- */
-export function helperProps(
-  props: Shape,
-  moved: readonly AppHelper[],
-): string[] {
-  const movedNames = new Set(
-    moved.filter((h) => h.serverNames.length === 0).map((h) => h.name),
-  );
-  const out: string[] = [];
-  const visit = (shape: Shape, prefix: string) => {
-    for (const [key, field] of Object.entries(shape)) {
-      if (field.type.kind === "function" && !movedNames.has(prefix + key))
-        out.push(prefix + key);
-      if (field.type.kind === "object")
-        visit(field.type.fields, `${prefix}${key}.`);
-    }
-  };
-  visit(props, "");
-  return out;
 }
 
 export function renderReport(input: ReportInput): string {
@@ -147,13 +118,20 @@ ${
 }`;
     }
     const r = p.result;
-    const helpers = helperProps(r.props, scan.helpers);
+    const functions = serverFunctions(p.template, r.props, scan.helpers);
+    const names = (stuck: boolean) =>
+      functions
+        .filter((f) => (f.problem !== undefined) === stuck)
+        .map((f) => `<code>${esc(f.path)}</code>`)
+        .join(", ");
+    const answered = p.keep ? "" : names(false);
     const draft = input.drafts?.get(p.template) ?? "";
     return `${head}
 ${p.keep ? `<p class="bad">It stays an EJS page: ${esc(p.keep.detail)}. The server renders it as before, so the app works. What ejs2react made of it is in <code>${esc(draft)}</code>, outside the app.</p>` : ""}
 <p>→ <code>${esc(p.keep ? draft : out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
 <ul>${(r.report ? resultItems(r.report) : []).join("")}</ul>
-${helpers.length ? `<p class="warn">Helper functions the template calls: ${helpers.map((h) => `<code>${esc(h)}</code>`).join(", ")}. They came from <code>app.locals</code>/<code>res.locals</code> and can't travel as JSON, so the page stays EJS until they can be imported in the browser.</p>` : ""}
+${names(true) ? `<p class="warn">Functions the template calls that only exist on the server: ${names(true)}. The page stays EJS until they can be imported in the browser.</p>` : ""}
+${answered ? `<p>Functions that stay on the server: ${answered}. For each request the server sends the page the answers it needs (<code>answers</code> in <code>views.json</code>), never the function.</p>` : ""}
 ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summary><ul>${r.warnings.map((w) => `<li>${issueLine(w)}</li>`).join("")}</ul></details>` : ""}`;
   };
 
@@ -171,7 +149,7 @@ ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summar
         ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) is the npm package <code>${esc(h.package)}</code>: <code>apps/web/src/helpers.ts</code> imports it, and it's in <code>apps/web/package.json</code>. Check that it works in a browser (most small libraries do).</li>`
         : h.serverNames.length === 0
           ? `<li><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>): copied unchanged into <code>apps/web/src/helpers.ts</code>, so the pages can call it in the browser. It stays on the server too.</li>`
-          : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. Pages that call it stay EJS.</li>`,
+          : `<li class="warn"><code>${esc(h.name)}</code> (<code>${esc(h.file)}:${h.line}</code>, in <code>app.locals</code>) uses ${h.serverNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}, which the browser doesn't have, so it wasn't copied. It stays on the server, which sends the pages its answers where that's possible; other pages that call it stay EJS.</li>`,
     ),
     input.envNames.length
       ? `<li><code>.env.example</code> lists the variables the server reads: ${input.envNames.map((n) => `<code>${esc(n)}</code>`).join(", ")}. Values are never copied.</li>`

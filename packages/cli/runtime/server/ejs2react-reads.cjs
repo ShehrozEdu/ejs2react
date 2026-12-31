@@ -39,12 +39,99 @@ function isPlain(value) {
   return proto === null || proto === Object.prototype;
 }
 
+/**
+ * What a function in the data answered, by its arguments as JSON
+ * (ADR-062): `t("login.title")` → "Sign in".
+ */
+class Calls {
+  constructor() {
+    this.answers = new Map();
+    /** Why the browser can't look these up; undefined: it can. */
+    this.problem = undefined;
+  }
+
+  add(key, answer) {
+    if (key === undefined) this.problem ??= "it's given an object";
+    else if (!isText(answer)) this.problem ??= "it answers with an object";
+    else if (this.answers.has(key) && !Object.is(this.answers.get(key), answer))
+      this.problem ??= "it answers differently each time";
+    else this.answers.set(key, answer);
+  }
+}
+
+/** Something JSON carries as it is (undefined: see `takeAnswers`). */
+function isText(value) {
+  return (
+    value === undefined ||
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    Number.isFinite(value)
+  );
+}
+
 /** Wraps data so that reads are remembered: raw object → what was read. */
 class Tracker {
   constructor() {
+    this.calls = new WeakMap(); // raw object → name → { fn, proxy, calls }
     this.reads = new WeakMap();
     this.proxies = new WeakMap(); // raw → proxy: the same object stays one object
     this.own = new WeakSet(); // our proxies
+  }
+
+  /**
+   * The same function, but its answers are remembered. A proxy, so what's on
+   * the function itself (`dayjs.utc`) is still there.
+   */
+  watch(raw, name, fn, bound) {
+    let known = this.calls.get(raw);
+    if (!known) this.calls.set(raw, (known = new Map()));
+    const before = known.get(name);
+    if (before?.fn === fn) return before.proxy;
+    const calls = before?.calls ?? new Calls();
+    const proxy = new Proxy(bound, {
+      apply: (target, self, args) => {
+        // before the call: it may change its arguments
+        const key = this.keyOf(args);
+        const answer = Reflect.apply(target, self, args);
+        calls.add(key, answer);
+        return answer;
+      },
+    });
+    known.set(name, { fn, proxy, calls });
+    return proxy;
+  }
+
+  /**
+   * Arguments as the browser would write them (JSON.stringify), or undefined
+   * when it can't: an object from the data, of which it only has the fields
+   * the page reads.
+   */
+  keyOf(args) {
+    try {
+      return JSON.stringify(args.map((a) => this.argument(a)));
+    } catch {
+      return undefined;
+    }
+  }
+
+  argument(value) {
+    if (value === undefined || value === null) return value;
+    if (["string", "number", "boolean"].includes(typeof value)) return value;
+    if (typeof value !== "object") throw new UntypedError();
+    // a date, a database id: the page has it as text
+    if (typeof value.toJSON === "function") {
+      const json = value.toJSON();
+      if (json !== null && typeof json === "object") throw new UntypedError();
+      return json;
+    }
+    // written in the template: { count: 2 }
+    if (this.own.has(value)) throw new UntypedError();
+    if (Array.isArray(value)) return value.map((v) => this.argument(v));
+    if (!isPlain(value)) throw new UntypedError();
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, this.argument(v)]),
+    );
   }
 
   wrap(raw) {
@@ -71,7 +158,14 @@ class Tracker {
         const value = Reflect.get(raw, key, raw);
         if (typeof key === "string") reads.got.add(key);
         // a class's method needs its own object (a private field, a model)
-        if (typeof value === "function" && !simple) return value.bind(raw);
+        if (typeof value === "function") {
+          const bound = simple ? value : value.bind(raw);
+          return typeof key !== "string" ||
+            Array.isArray(raw) ||
+            value === Object.prototype[key]
+            ? bound
+            : this.watch(raw, key, value, bound);
+        }
         return this.wrap(value);
       },
       has: (_, key) => {
@@ -199,11 +293,54 @@ function readBy(ejs, entry, files, data, options = {}) {
     own.body = html;
     html = render(path);
   }
-  return { html, reads: tracker.reads };
+  return { html, reads: tracker.reads, calls: tracker.calls };
 }
 
 /** An object where ejs2react doesn't know which fields the page reads. */
 class UntypedError extends Error {}
+
+/** A function whose answers can't be sent: the page has to stay EJS. */
+class AnswerError extends UntypedError {}
+
+/**
+ * The answers the page got from its server-only functions, for the browser
+ * to look up. Only what this page asked, for this request; never the function.
+ * - `wanted`: "t" or "i18n.t" → what the page does with its answers
+ * - `calls`: from `readBy`
+ * The browser gets { t: { '["login.title"]': ["Sign in"] } }. An answer sits
+ * in a list, so that undefined ([]) isn't taken for null.
+ */
+function takeAnswers(data, wanted, calls) {
+  const out = {};
+  for (const [path, type] of Object.entries(wanted)) {
+    const keys = path.split(".");
+    const name = keys.pop();
+    const holder = keys.reduce((at, key) => at?.[key], data);
+    const known =
+      holder !== null && typeof holder === "object"
+        ? calls?.get(holder)?.get(name)
+        : undefined;
+    if (!known) continue; // not used this time
+    const { answers, problem } = known.calls;
+    if (problem) throw new AnswerError(`${path}(): ${problem}`);
+    const table = {};
+    for (const [key, answer] of answers) {
+      let sent = answer;
+      // EJS prints true as "true", React prints nothing. Fine when the page
+      // only tests it; "unknown": it may do either.
+      if (typeof answer === "boolean" && type.kind !== "boolean") {
+        if (type.kind !== "printable" || type.used)
+          throw new AnswerError(
+            `${path}(): it answers true or false, and the page prints that`,
+          );
+        sent = String(answer);
+      }
+      table[key] = sent === undefined ? [] : [sent];
+    }
+    out[path] = table;
+  }
+  return out;
+}
 
 /** Asked about, or passed over, but never read: that it's there, no more. */
 function placeholder(value) {
@@ -317,4 +454,10 @@ function plain(value, reads) {
   throw new UntypedError();
 }
 
-module.exports = { readBy, pickFields, UntypedError };
+module.exports = {
+  readBy,
+  pickFields,
+  takeAnswers,
+  UntypedError,
+  AnswerError,
+};

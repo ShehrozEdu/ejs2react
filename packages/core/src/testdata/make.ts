@@ -158,6 +158,11 @@ function makeValue(
             : Date.UTC(2023, 11, 31),
       );
     case "function":
+      // `if (can("edit"))`, `price("a") > 5`: both ways
+      if (t.result?.kind === "boolean" || t.result?.kind === "number") {
+        const result = makeValue(t.result, mode, key, around);
+        return () => result;
+      }
       // Helpers: echo the arguments so their output shows up in the HTML.
       return (...args: unknown[]) =>
         args

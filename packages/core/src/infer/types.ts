@@ -23,8 +23,13 @@ export type Inferred =
   | { kind: "printable"; opaque?: string; used?: boolean }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
-  /** Called like a helper: `formatDate(d)`. */
-  | { kind: "function" }
+  /**
+   * Called like a helper: `formatDate(d)`. `result`: what the page does
+   * with what it gives. `takesData`: a value from the page's data goes in
+   * (`gravatar(user.email)`), not only what the template says itself
+   * (`t("login.title")`).
+   */
+  | { kind: "function"; result?: Inferred; takesData?: boolean }
   | { kind: "array"; of: Inferred; whole?: boolean }
   /**
    * `orString`: the value may also be a plain string, e.g. a list of
@@ -145,6 +150,16 @@ export function asWhole(t: Inferred): Inferred {
 function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
+  if (a.kind === "function" && b.kind === "function") {
+    const out: Inferred = { kind: "function" };
+    const result =
+      a.result && b.result
+        ? mergeInferred(a.result, b.result)
+        : (a.result ?? b.result);
+    if (result) out.result = result;
+    if (a.takesData || b.takesData) out.takesData = true;
+    return out;
+  }
   if (a.kind === "printable" && b.kind === "printable")
     return b.used ? { ...a, used: true } : a;
   if (a.kind === "self") return a;

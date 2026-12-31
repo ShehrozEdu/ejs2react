@@ -406,3 +406,72 @@ describe("mergeInferred", () => {
     });
   });
 });
+
+it("a key of an object the template wrote is text, also when it's tested", () => {
+  expect(
+    props(
+      "<% if (error) { const texts = { a: 'x' }; %><%= texts[error] || 'y' %><% } %>",
+    ),
+  ).toBe(lines("error?: string | number;"));
+});
+
+describe("the data's own functions (ADR-062)", () => {
+  const typeOf = (source: string, name = "t"): Inferred | undefined => {
+    const r = parseTemplate(source);
+    if (!r.ok) throw new Error(r.error.message);
+    return inferProps(r.value)[name]?.type;
+  };
+
+  it("only what the template says goes in", () => {
+    expect(
+      typeOf(
+        "<%= t('a') %><%= t(`b`, { n: 1, list: ['x', -2] }, undefined) %>",
+      ),
+    ).toEqual({ kind: "function", result: { kind: "printable" } });
+  });
+
+  it("something from the data goes in, directly or through a variable", () => {
+    for (const code of [
+      "t(user.email)",
+      "t('kind.' + x)",
+      "t('n', { count: list.length })",
+      "t(`a${x}`)",
+      "t(...xs)",
+      "t(other())",
+    ])
+      expect(typeOf(`<%= ${code} %>`), code).toMatchObject({
+        takesData: true,
+      });
+    expect(
+      typeOf("<% const e = 'x' + user.email; %><%= t(e) %>"),
+    ).toMatchObject({ takesData: true });
+  });
+
+  it("knows what the page does with the result", () => {
+    expect(typeOf("<% if (t('a')) { %>b<% } %>")).toEqual({
+      kind: "function",
+      result: { kind: "boolean" },
+    });
+    expect(
+      typeOf("<% t().forEach(x => { %><%= x.name %><% }) %>"),
+    ).toMatchObject({ result: { kind: "array" } });
+    expect(typeOf("<% const c = t('dark'); %><%= c.color %>")).toMatchObject({
+      result: { kind: "object" },
+    });
+    expect(typeOf("<%= i18n.t('a') %>", "i18n")).toMatchObject({
+      fields: {
+        t: { type: { kind: "function", result: { kind: "printable" } } },
+      },
+    });
+  });
+
+  it("a value inside { … } is given to the function as it is", () => {
+    expect(typeOf("<%= t('hi', { name: user.name }) %>", "user")).toMatchObject(
+      {
+        fields: {
+          name: { type: { kind: "printable", opaque: "t", used: true } },
+        },
+      },
+    );
+  });
+});

@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from "vitest";
+import { inferProps, parseTemplate } from "@ejs2react/core";
+import {
+  readAnswers,
+  withAnswers,
+} from "../../runtime/web/src/ejs2react/answers";
+import { serverFunctions } from "./answers";
+
+const call = (fn: unknown, ...args: unknown[]): unknown =>
+  (fn as (...a: unknown[]) => unknown)(...args); // a stand-in: see withAnswers
+
+describe("the stand-in in the browser", () => {
+  it("looks up what the server answered, by the same arguments", () => {
+    const own = { a: () => "own" };
+    const props = withAnswers(
+      { x: 1, helpers: own },
+      {
+        t: { '["a"]': ["A"], '["n",{"count":2}]': ["2 things"], "[]": [] },
+        "helpers.b": { "[1]": [false] },
+        "i18n.t": { '["b"]': ["B"] },
+      },
+    );
+    expect(props.x).toBe(1);
+    expect(call(props.t, "a")).toBe("A");
+    expect(call(props.t, "n", { count: 2 })).toBe("2 things");
+    expect(call(props.t)).toBeUndefined();
+    const helpers = props.helpers as Record<string, unknown>;
+    expect(call(helpers.a)).toBe("own"); // moved to the browser: still there
+    expect(call(helpers.b, 1)).toBe(false);
+    expect(own).not.toHaveProperty("b");
+    expect(call((props.i18n as Record<string, unknown>).t, "b")).toBe("B");
+  });
+
+  it("says so when there's no answer, and names like toString aren't one", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {
+      /* quiet */
+    });
+    const props = withAnswers({}, { t: {} });
+    expect(call(props.t, "constructor")).toBeUndefined();
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+
+  it("takes only what looks like answers", () => {
+    expect(readAnswers({ t: { "[]": ["a"] } })).toEqual({ t: { "[]": ["a"] } });
+    for (const other of [undefined, null, [], "t", { t: 1 }, { t: { a: 1 } }])
+      expect(readAnswers(other)).toBeUndefined();
+  });
+});
+
+describe("which functions can stay on the server", () => {
+  const problems = (source: string): Record<string, string | undefined> => {
+    const r = parseTemplate(source);
+    if (!r.ok) throw new Error(r.error.message);
+    return Object.fromEntries(
+      serverFunctions("a.ejs", inferProps(r.value), []).map((f) => [
+        f.path,
+        f.problem,
+      ]),
+    );
+  };
+
+  it("page data only goes to translation functions", () => {
+    const found = problems(
+      "<%= t(x.kind) %><%= i18n.__('a', { n: x.n }) %><%= asset('a.css') %><%= gravatar(user.email) %>",
+    );
+    expect(found).toMatchObject({
+      t: undefined,
+      "i18n.__": undefined,
+      asset: undefined,
+    });
+    expect(found.gravatar).toContain("that data itself");
+  });
+
+  it("not lists and objects, not a function of each item", () => {
+    const found = problems(
+      "<% all().forEach(x => { %><%= x.a %><% }) %><% xs.forEach(x => { %><%= x.label() %><% }) %>",
+    );
+    expect(found.all).toContain("a list or an object");
+    expect(found["xs[].label"]).toContain("each item");
+  });
+});
