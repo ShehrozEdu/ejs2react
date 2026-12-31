@@ -235,6 +235,10 @@ const BUILT_IN_METHODS = new Set(
     Function,
   ].flatMap((c) => Object.getOwnPropertyNames(c.prototype)),
 );
+// A Set or a Map in the data: `online.has(user.name)` is asked on the server
+// (ADR-070), JSON can't hold either
+BUILT_IN_METHODS.delete("has");
+BUILT_IN_METHODS.delete("get");
 const NUMBER_METHODS = new Set(["toFixed", "toPrecision"]);
 const DATE_METHODS = new Set([
   "getFullYear",

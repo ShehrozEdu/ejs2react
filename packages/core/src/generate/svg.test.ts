@@ -66,6 +66,17 @@ describe("attributes whose names come from the data", () => {
     expect(verified).toBe(true);
   });
 
+  it("names made by quotes in the wrong place are left out, and it says so", async () => {
+    const r = await convertTemplate({
+      entry: "page.ejs",
+      load: () =>
+        `<p style="a:url(\\"b,%3E%3C/c 12px\\");color:red" id="x">y</p>`,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified).toBe(true);
+    expect(JSON.stringify(r.value.warnings)).toContain("12px");
+  });
+
   it("other names, and other things in such a loop, are still refused", async () => {
     for (const source of [
       `<p <%= name %>="x">`,

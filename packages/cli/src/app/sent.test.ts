@@ -105,6 +105,13 @@ describe("server-only functions (ADR-062)", () => {
     expect(JSON.stringify(not)).toContain("data the page doesn't show");
   });
 
+  it("a Set in the data: only what the page asked it (ADR-070)", async () => {
+    const report = await answered(
+      `<% if (online.size > 0) { %><%= online.size %><% } %><% users.forEach(u => { %><p><%= u.name %><% if (online.has(u.name)) { %> on<% } %></p><% }) %>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
   it("an object as an argument: not proven (the browser has only some of it)", async () => {
     const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
     expect(report?.verified).toBe(false);

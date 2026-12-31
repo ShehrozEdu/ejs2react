@@ -162,3 +162,10 @@ export function isBlock(
     !/display\s*:\s*inline/i.test(style)
   );
 }
+
+/**
+ * Can React write an attribute with this name? Others only come from a
+ * mistake, like quotes in the middle of a value: `style="a:url(\"b c\")"`.
+ */
+export const isAttributeName = (name: string): boolean =>
+  /^[:A-Z_a-z\u00C0-\uFFFD][:A-Z_a-z\u00C0-\uFFFD\-.0-9\u00B7]*$/.test(name);

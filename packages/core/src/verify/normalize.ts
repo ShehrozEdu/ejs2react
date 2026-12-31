@@ -9,6 +9,7 @@ import {
 } from "parse5";
 import {
   isBlock as laidOutAsBlock,
+  isAttributeName,
   BOOLEAN_ATTRIBUTES,
   PRESERVE_WHITESPACE,
 } from "../html/elements";
@@ -192,6 +193,9 @@ function normalizeAttrs(
   for (const { name, value } of attrs) {
     // Alpine's `@click` is short for `x-on:click` (see html/alpine.ts)
     const lower = name.toLowerCase().replace(/^@/, "x-on:");
+    // made by quotes in the wrong place, and React can't write it (reported)
+    if (value === "" && !isAttributeName(lower) && !lower.startsWith("#"))
+      continue;
     if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
     // React leaves out an empty defaultValue; an empty text field looks the
     // same either way. On a button, value="" is an empty label: keep it.

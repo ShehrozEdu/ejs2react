@@ -7,7 +7,7 @@ import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
-import { BOOLEAN_ATTRIBUTES } from "../html/elements";
+import { BOOLEAN_ATTRIBUTES, isAttributeName } from "../html/elements";
 import {
   isTypedAttribute,
   isTypedSvgAttribute,
@@ -175,6 +175,16 @@ export function printAttribute(
         : `String(${only.code})`;
     };
     ctx.inlineHandler(lower, firstThere(group, code));
+    return "";
+  }
+
+  // `@click` is a framework's own: the proof says that React can't write it
+  if (!isAttributeName(a.name) && !a.value?.length && !/^[@#]/.test(a.name)) {
+    ctx.warn({
+      code: "REPAIRED_HTML",
+      message: `Left out \`${a.name}\`: a browser reads it as an attribute, because of the quotes before it. It has no meaning, and React can't write it. Check the quotes in this tag.`,
+      loc: a.loc,
+    });
     return "";
   }
 

@@ -166,7 +166,9 @@ class Tracker {
 
   wrap(raw) {
     if (raw === null || typeof raw !== "object") return raw;
-    if (this.own.has(raw) || isAtom(raw)) return raw;
+    // `set.has(x)` is a function here like any other: its answers are sent
+    const asks = raw instanceof Set || raw instanceof Map;
+    if (this.own.has(raw) || (isAtom(raw) && !asks)) return raw;
     const known = this.proxies.get(raw);
     if (known) return known;
 

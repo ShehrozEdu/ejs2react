@@ -89,6 +89,19 @@ const VIEWS: Record<
     props: { mail: given, isAdmin: bool, icon: fn },
     answers: { icon: { ...printed, shownAt: [0] } },
   },
+  "views/online.ejs": {
+    source:
+      "<%= online.size %><%= online.has(name) ? 'on' : 'off' %><%= ages.get(name) %>",
+    props: {
+      name: text,
+      online: object({ size: text, has: fn }),
+      ages: object({ get: fn }),
+    },
+    answers: {
+      "online.has": { kind: "boolean", sealedAt: [0] },
+      "ages.get": { ...printed, sealedAt: [0] },
+    },
+  },
   "views/once.ejs": {
     source: "<p><%= next() %></p>",
     props: { next: fn },
@@ -229,6 +242,16 @@ beforeAll(async () => {
   app.get("/unshown", (req, res) => {
     const isAdmin = req.query.admin === "1";
     res.render("unshown", { mail: "ann@hidden.test", isAdmin, icon });
+  });
+  app.get("/online", (_req, res) => {
+    res.render("online", {
+      name: "Ann",
+      online: new Set(["Ann", "OTHERUSER"]),
+      ages: new Map([
+        ["Ann", 30],
+        ["OTHERUSER", 77],
+      ]),
+    });
   });
   app.get("/once", (_req, res) => {
     // each answer is used up, and it's an object: only the EJS can show it
@@ -371,6 +394,19 @@ describe("functions that stay on the server: only their answers (ADR-062)", () =
     });
     for (const answer of [api, page])
       expect(answer).not.toContain("hidden.test");
+  });
+
+  it("a Set and a Map: their answers, not who else is in them", async () => {
+    const [api, page] = await both("/online");
+    const { data, answers } = JSON.parse(api ?? "") as Record<string, unknown>;
+    expect(data).toMatchObject({ online: { size: 2 } });
+    const key = '["ejs2react:hidden:1"]';
+    expect(answers).toEqual({
+      "online.has": { [key]: [true] },
+      "ages.get": { [key]: [30] },
+    });
+    for (const answer of [api, page])
+      expect(answer).not.toMatch(/OTHERUSER|77/);
   });
 
   it("data a function gets that this visitor's page doesn't show: the EJS page", async () => {
