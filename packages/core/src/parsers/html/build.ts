@@ -8,6 +8,7 @@
 
 import { parseExpressionAt } from "acorn";
 import { decodeHTMLAttribute } from "entities";
+import { allOf, asTest, templateLiteral } from "../../ir/expressions";
 import type { Attr, AttrPart, Loc, Node } from "../../ir/types";
 import type { NodeOf } from "../../ir/walk";
 import type { Issue } from "../../issue";
@@ -120,12 +121,6 @@ type State =
 type Element = NodeOf<"element">;
 type OutputToken = Extract<EjsToken, { kind: "output" }>;
 type IfFlow = Extract<Flow, { kind: "if" }>;
-/**
- * One way an if/else chain can go: its full condition and its text.
- * `otherwise` marks the final plain `else` (taken when nothing else is).
- */
-type Branch = { when: string; text: string; otherwise: boolean };
-
 const isLetter = (c: string | undefined): boolean =>
   c !== undefined && /[A-Za-z]/.test(c);
 const isSpace = (c: string): boolean => /\s/.test(c);
@@ -145,7 +140,17 @@ function buildSequence(
   inSvg: boolean,
   isRoot: boolean,
 ): Result<Node[], Issue> {
-  const b = new SequenceBuilder(locate, inSvg);
+  const b = new SequenceBuilder(tokens, locate, inSvg);
+  const fed = feed(b, flows, tokens);
+  return fed.ok ? b.finish(isRoot) : fed;
+}
+
+/** Give the builder these pieces, in order. */
+function feed(
+  b: SequenceBuilder,
+  flows: readonly Flow[],
+  tokens: readonly EjsToken[],
+): Result<undefined, Issue> {
   for (const f of flows) {
     switch (f.kind) {
       case "chunk": {
@@ -156,15 +161,17 @@ function buildSequence(
       }
       case "if": {
         // `<input <% if (on) { %>checked<% } %>>` or `class="<% if… %>"`
-        const branches = b.inData() ? undefined : ifBranches(f, tokens);
-        b.endTagName(branches?.map((x) => x.text));
-        if (b.inTag() || b.inAttrValue()) {
-          b.conditional(f, branches);
+        if (startsWithSpace([f], tokens)) b.endTagName();
+        if (b.inTag()) {
+          b.conditionalAttrs(f);
           break;
         }
-        const placed = b.beforeBlock(f.loc);
-        if (!placed) break;
-        const then = buildSequence(f.then, tokens, locate, b.inSvg(), false);
+        if (b.inAttrValue()) {
+          b.conditionalValue(f);
+          break;
+        }
+        if (!b.beforeBlock(f.loc)) break;
+        const then = b.block(f.then);
         if (!then.ok) return then;
         const node: Node = {
           kind: "if",
@@ -173,7 +180,7 @@ function buildSequence(
           loc: f.loc,
         };
         if (f.else) {
-          const alt = buildSequence(f.else, tokens, locate, b.inSvg(), false);
+          const alt = b.block(f.else);
           if (!alt.ok) return alt;
           node.else = alt.value;
         }
@@ -182,7 +189,7 @@ function buildSequence(
       }
       case "loop": {
         if (!b.beforeBlock(f.loc)) break;
-        const body = buildSequence(f.body, tokens, locate, b.inSvg(), false);
+        const body = b.block(f.body);
         if (!body.ok) return body;
         const node: Node = {
           kind: "loop",
@@ -207,7 +214,7 @@ function buildSequence(
     }
     if (b.error) return err(b.error);
   }
-  return b.finish(isRoot);
+  return ok(undefined);
 }
 
 class SequenceBuilder {
@@ -227,8 +234,11 @@ class SequenceBuilder {
   private attrParts: AttrPart[] | null = null; // null = no `=` (boolean attr)
   private attrText = "";
   private rawTag = "";
+  /** An if just wrote attributes: what follows must not continue the last one. */
+  private afterIf = false;
 
   constructor(
+    private readonly tokens: readonly EjsToken[],
     private readonly locate: Locator,
     private readonly svgBase: boolean,
   ) {}
@@ -242,17 +252,13 @@ class SequenceBuilder {
     return this.state === "beforeAttrName" || this.state === "afterAttrName";
   }
 
-  inData(): boolean {
-    return this.state === "data";
-  }
-
   /**
    * `<dd<% if (late) { %> class="late"<% } %>>`: the tag name is complete when
-   * everything that can follow it starts with a space (or is empty).
+   * everything that can follow it starts with a space (or is empty). The
+   * caller checks that.
    */
-  endTagName(texts: readonly string[] | undefined): void {
-    if (this.state === "tagName" && texts?.every((t) => /^(\s|$)/.test(t)))
-      this.state = "beforeAttrName";
+  endTagName(): void {
+    if (this.state === "tagName") this.state = "beforeAttrName";
   }
 
   inAttrValue(): boolean {
@@ -265,52 +271,126 @@ class SequenceBuilder {
   }
 
   /**
-   * An if/else inside a tag whose branches are plain text. Between attributes
-   * each branch's text must be fixed attributes (they become conditional
-   * attributes); inside an attribute value it becomes a ternary.
+   * An if/else between the attributes of a tag. Each branch is read like the
+   * tag itself, so it can hold attributes with output in them and more ifs;
+   * its attributes get the branch's condition.
    */
-  conditional(f: IfFlow, branches: Branch[] | undefined): void {
-    const unsupported = (): void => {
-      this.fail(
-        "UNSUPPORTED_EJS_POSITION",
-        "An if inside an HTML tag can only hold fixed attributes, like `<% if (on) { %>checked<% } %>`. Output tags and loops there can't become JSX yet.",
-        f.loc,
-      );
-    };
-    if (!branches) {
-      unsupported();
-      return;
-    }
-    if (this.inTag()) {
-      const attrs: Attr[] = [];
-      for (const b of branches) {
-        if (b.text.trim() === "") continue;
-        const parsed = staticAttrs(b.text);
-        if (!parsed) {
-          unsupported();
-          return;
-        }
-        for (const a of parsed) attrs.push({ ...a, when: b.when, loc: f.loc });
+  conditionalAttrs(f: IfFlow): void {
+    const branches = [
+      [f.then, f.test],
+      [f.else ?? [], `!(${f.test})`],
+    ] as const;
+    const attrs: Attr[] = [];
+    let open = false;
+    for (const [flows, test] of branches) {
+      const inner = new SequenceBuilder(this.tokens, this.locate, this.inSvg());
+      inner.state = "beforeAttrName";
+      const fed = feed(inner, flows, this.tokens);
+      if (!fed.ok) {
+        this.error ??= fed.error;
+        return;
       }
-      this.addConditionalAttrs(attrs, f.loc.start);
+      const read = inner.attributesOnly();
+      if (!read) {
+        this.unsupportedIf(f.loc);
+        return;
+      }
+      open ||= read.open;
+      for (const a of read.attrs)
+        attrs.push({
+          ...a,
+          when: allOf(a.when === undefined ? [test] : [test, a.when]),
+        });
+    }
+    this.addConditionalAttrs(attrs, f.loc.start);
+    this.afterIf = open;
+  }
+
+  /** What a branch inside a tag held, if that was only whole attributes. */
+  private attributesOnly(): { attrs: Attr[]; open: boolean } | undefined {
+    // `checked` or `id=a` at the very end: the text after the if could go on
+    const open =
+      this.afterIf ||
+      this.state === "attrName" ||
+      this.state === "attrValueUnquoted";
+    if (open && !this.afterIf) this.endAttr(this.attrStart);
+    else if (this.state === "afterAttrName") this.endAttr(this.attrStart);
+    else if (this.state !== "beforeAttrName") return undefined;
+    // a `>` in the branch ended the tag
+    if (this.root.length > 0 || this.stack.length > 0) return undefined;
+    if (this.attrs.some((a) => /["'<=]/.test(a.name))) return undefined;
+    return { attrs: this.attrs, open };
+  }
+
+  /** An if/else inside an attribute value becomes a ternary. */
+  conditionalValue(f: IfFlow): void {
+    const ends =
+      this.state === "attrValueDouble"
+        ? /"/
+        : this.state === "attrValueSingle"
+          ? /'/
+          : /["'\s>]/;
+    const code = this.valueOf(f, ends);
+    if (code === undefined) {
+      this.unsupportedIf(f.loc);
       return;
     }
-    const quote = this.state === "attrValueSingle" ? "'" : '"';
-    if (branches.some((b) => b.text.includes(quote))) {
-      unsupported();
-      return;
-    }
-    // if (a) X else if (b) Y  →  a ? "X" : b ? "Y" : ""
-    // if (a) X else Y          →  a ? "X" : "Y"
-    const literal = (b: Branch) => JSON.stringify(decodeHTMLAttribute(b.text));
-    const last = branches.at(-1);
-    const conditional = last?.otherwise ? branches.slice(0, -1) : branches;
-    const code = conditional.reduceRight(
-      (rest, b) => `${b.when} ? ${literal(b)} : ${rest}`,
-      last?.otherwise ? literal(last) : '""',
-    );
     if (this.state === "beforeAttrValue") this.state = "attrValueUnquoted";
     this.pushPart({ kind: "expr", code, escaped: true });
+  }
+
+  /**
+   * if (a) X else if (b) Y  →  a ? "X" : b ? "Y" : ""
+   * Undefined when a branch holds anything but text, output and ifs, or text
+   * that ends the attribute.
+   */
+  private valueOf(f: IfFlow, ends: RegExp): string | undefined {
+    const branch = (flows: readonly Flow[]): string | undefined => {
+      const parts: AttrPart[] = [];
+      for (const x of flows) {
+        if (x.kind === "if") {
+          const code = this.valueOf(x, ends);
+          if (code === undefined) return undefined;
+          parts.push({ kind: "expr", code, escaped: true });
+          continue;
+        }
+        const t = x.kind === "chunk" ? this.tokens[x.token] : undefined;
+        if (t?.kind === "text" && !ends.test(t.value))
+          parts.push({ kind: "text", value: t.value });
+        else if (t?.kind === "output" && !includeNode(t))
+          parts.push({
+            kind: "expr",
+            code: t.code.trim(),
+            escaped: t.escaped,
+          });
+        else return undefined;
+      }
+      const [only] = parts;
+      if (parts.every((p) => p.kind === "text"))
+        return JSON.stringify(
+          decodeHTMLAttribute(parts.map((p) => p.value).join("")),
+        );
+      if (
+        parts.length === 1 &&
+        flows[0]?.kind === "if" &&
+        only?.kind === "expr"
+      )
+        return only.code;
+      return templateLiteral(parts);
+    };
+    const yes = branch(f.then);
+    const no = branch(f.else ?? []);
+    return yes === undefined || no === undefined
+      ? undefined
+      : `${asTest(f.test)} ? ${yes} : ${no}`;
+  }
+
+  private unsupportedIf(loc: Loc): void {
+    this.fail(
+      "UNSUPPORTED_EJS_POSITION",
+      'An if inside an HTML tag can only hold whole attributes, like `<% if (on) { %>title="<%= x %>"<% } %>`, or text inside one attribute value. Loops, tags and parts of attributes there can\'t become JSX yet.',
+      loc,
+    );
   }
 
   private addConditionalAttrs(attrs: readonly Attr[], at: number): void {
@@ -322,6 +402,13 @@ class SequenceBuilder {
   // ── input ────────────────────────────────────────────────────────────────
 
   text(value: string, base: number): void {
+    if (this.afterIf && value !== "") {
+      this.afterIf = false;
+      if (!/^[\s/>]/.test(value)) {
+        this.unsupportedIf(this.locate(base, base + 1));
+        return;
+      }
+    }
     for (let i = 0; i < value.length && !this.error; i++) {
       const c = value.charAt(i);
       const at = base + i;
@@ -465,7 +552,11 @@ class SequenceBuilder {
   }
 
   output(t: OutputToken): void {
-    if (this.state === "tagName") this.endTagName(ternaryTexts(t));
+    if (ternaryTexts(t)?.every((x) => /^(\s|$)/.test(x))) this.endTagName();
+    if (this.afterIf) {
+      this.unsupportedIf(t.loc);
+      return;
+    }
     const expr: AttrPart = {
       kind: "expr",
       code: t.code.trim(),
@@ -555,17 +646,46 @@ class SequenceBuilder {
     }
   }
 
+  /** The nodes of a branch or a loop body, read on their own. */
+  block(flows: readonly Flow[]): Result<Node[], Issue> {
+    if (this.state !== "rawText")
+      return buildSequence(
+        flows,
+        this.tokens,
+        this.locate,
+        this.inSvg(),
+        false,
+      );
+    // inside <script>: text, and it can't close the element
+    const inner = new SequenceBuilder(this.tokens, this.locate, false);
+    inner.state = "rawText";
+    inner.rawTag = this.rawTag;
+    const fed = feed(inner, flows, this.tokens);
+    if (!fed.ok) return fed;
+    if (inner.leftText())
+      return err({
+        code: "UNBALANCED_HTML",
+        message: `</${this.rawTag}> is inside an if/loop block, but <${this.rawTag}> opens outside it.`,
+        loc: this.locate(inner.tagStart, inner.tagStart),
+      });
+    inner.flushText(inner.textStart + inner.text_.length);
+    return ok(inner.root);
+  }
+
+  /** Whether a `</script>` ended the text this builder started in. */
+  private leftText(): boolean {
+    return this.state !== "rawText";
+  }
+
   /** Called before an if / loop / code block. Blocks must sit between tags. */
   beforeBlock(loc: Loc): boolean {
-    if (this.state === "data") {
+    if (this.state === "data" || this.state === "rawText") {
       this.flushText(loc.start);
       return true;
     }
     this.fail(
       "UNSUPPORTED_EJS_POSITION",
-      this.state === "rawText"
-        ? `A scriptlet inside <${this.rawTag}> can't be converted yet.`
-        : "A scriptlet inside an HTML tag (for example `<option <% if (on) { %>selected<% } %>>`) can't be converted yet. Use an attribute value instead.",
+      "A loop or a scriptlet inside an HTML tag can't be converted yet. Use an attribute value instead.",
       loc,
     );
     return false;
@@ -753,48 +873,20 @@ class SequenceBuilder {
   }
 }
 
-/**
- * The branches of an if / else-if / else chain whose bodies are plain text,
- * each with its full condition: [a, X], [!(a) && (b), Y], [!(a) && !(b), Z].
- * Undefined when a body holds anything else (output tags, loops, code).
- */
-function ifBranches(
-  f: IfFlow,
+/** Whether everything these pieces can print first is a space, or nothing. */
+function startsWithSpace(
+  flows: readonly Flow[],
   tokens: readonly EjsToken[],
-  before: readonly string[] = [],
-): Branch[] | undefined {
-  const textOf = (flows: readonly Flow[]): string | undefined => {
-    let text = "";
-    for (const fl of flows) {
-      const t = fl.kind === "chunk" ? tokens[fl.token] : undefined;
-      if (t?.kind !== "text") return undefined;
-      text += t.value;
-    }
-    return text;
-  };
-  const thenText = textOf(f.then);
-  if (thenText === undefined) return undefined;
-  const negated = [...before, `!(${f.test})`];
-  const branches: Branch[] = [
-    { when: allOf([...before, f.test]), text: thenText, otherwise: false },
-  ];
-  const [only, ...more] = f.else ?? [];
-  if (only?.kind === "if" && more.length === 0) {
-    const rest = ifBranches(only, tokens, negated);
-    if (!rest) return undefined;
-    branches.push(...rest);
-  } else if (f.else) {
-    const elseText = textOf(f.else);
-    if (elseText === undefined) return undefined;
-    branches.push({ when: allOf(negated), text: elseText, otherwise: true });
-  }
-  return branches;
-}
-
-/** ["a"] → "a"; ["!(a)", "b"] → "!(a) && (b)" */
-function allOf(conditions: readonly string[]): string {
-  const [first, ...rest] = conditions;
-  return [first ?? "true", ...rest.map((c) => `(${c})`)].join(" && ");
+): boolean {
+  const [first] = flows;
+  if (!first) return true;
+  if (first.kind === "if")
+    return (
+      startsWithSpace(first.then, tokens) &&
+      startsWithSpace(first.else ?? [], tokens)
+    );
+  const t = first.kind === "chunk" ? tokens[first.token] : undefined;
+  return t?.kind === "text" && /^(\s|$)/.test(t.value);
 }
 
 /**

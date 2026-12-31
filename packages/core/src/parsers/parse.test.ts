@@ -169,10 +169,24 @@ describe("parseTemplate: errors", () => {
     expect(errorOf("<<%= tag %>>x")).toBe("UNSUPPORTED_EJS_POSITION");
   });
 
-  it("an if inside a tag with EJS output in it", () => {
-    expect(errorOf('<a <% if (on) { %>href="<%= url %>"<% } %>>x</a>')).toBe(
-      "UNSUPPORTED_EJS_POSITION",
-    );
+  it.each([
+    ["the end of the tag", "<a <% if (on) { %>><b<% } %>>x</a>"],
+    ["part of a name", '<a <% if (on) { %>data-<% } %>x="1">x</a>'],
+    ["part of a value", "<a <% if (on) { %>id=a<% } %>b>x</a>"],
+    [
+      "a quote that ends the value",
+      '<a id="a<% if (on) { %>" title="<% } %>">x</a>',
+    ],
+    [
+      "a loop",
+      "<a <% if (on) { %><% xs.forEach(x => { %>a<% }) %><% } %>>x</a>",
+    ],
+    [
+      "a space in a value without quotes",
+      "<a id=<% if (on) { %>a b<% } %>>x</a>",
+    ],
+  ])("an if inside a tag with %s in it", (_, source) => {
+    expect(errorOf(source)).toBe("UNSUPPORTED_EJS_POSITION");
   });
 
   it("a loop inside a tag", () => {

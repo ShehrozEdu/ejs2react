@@ -425,15 +425,19 @@ export class PropsInference {
     switch (n.kind) {
       case "element":
         for (const a of n.attrs) {
-          if (a.when !== undefined) this.expression(a.when, scope, "tested");
+          // `<% if (user) { %>href="<%= user.url %>"<% } %>`: read when it's there
+          const inner =
+            a.when === undefined
+              ? scope
+              : scope.guardedBy(this.condition(a.when, scope));
           for (const p of a.value ?? [])
             if (p.kind === "expr") {
               const name = a.name.toLowerCase();
               if (TRUE_OR_FALSE.has(name) && a.value?.length === 1) {
-                this.expression(p.code, scope, "none")?.hints.add("boolean");
+                this.expression(p.code, inner, "none")?.hints.add("boolean");
                 continue;
               }
-              const facts = this.expression(p.code, scope, "attribute");
+              const facts = this.expression(p.code, inner, "attribute");
               if (NUMERIC_ARIA.has(name)) facts?.hints.add("number");
             }
         }

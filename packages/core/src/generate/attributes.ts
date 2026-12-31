@@ -1,8 +1,9 @@
 // HTML attributes → JSX props.
 //   class → className, for → htmlFor, style="a: b" → style={{ a: "b" }}, …
 
-import { parseExpressionAt, type Expression } from "acorn";
+import { parseExpressionAt } from "acorn";
 import { decodeHTMLAttribute } from "entities";
+import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
@@ -84,8 +85,45 @@ export type AttrContext = {
   inlineHandler: (name: string, code: string) => void;
 };
 
-/** One HTML attribute → JSX attribute source (or "" when dropped). */
-export function printAttribute(a: Attr, ctx: AttrContext): string {
+/**
+ * An element's attributes, those with the same name together. HTML uses the
+ * first one that's there; JSX can't have two at all:
+ * `<% if (a) { %>class="x"<% } else { %>class="y"<% } %>` is one className.
+ */
+export function sameNames(attrs: readonly Attr[]): [Attr, ...Attr[]][] {
+  const groups = new Map<string, [Attr, ...Attr[]]>();
+  for (const a of attrs) {
+    const name = a.name.toLowerCase();
+    const group = groups.get(name);
+    if (!group) groups.set(name, [a]);
+    // one that's always there hides the ones after it
+    else if (group.at(-1)?.when !== undefined) group.push(a);
+  }
+  return [...groups.values()];
+}
+
+/** `a ? "x" : b ? "y" : undefined`: the first attribute that's there. */
+function firstThere(
+  group: readonly Attr[],
+  valueOf: (a: Attr) => string,
+): string {
+  const [a, ...rest] = group;
+  if (!a) return "undefined";
+  const value = valueOf(a);
+  if (a.when === undefined) return value;
+  const [next] = rest;
+  // the else of the same if: no second test
+  const others =
+    next?.when === `!(${a.when})` ? valueOf(next) : firstThere(rest, valueOf);
+  return `${asTest(a.when)} ? ${value} : ${others}`;
+}
+
+/** Attributes with one name → JSX attribute source (or "" when dropped). */
+export function printAttribute(
+  group: readonly [Attr, ...Attr[]],
+  ctx: AttrContext,
+): string {
+  const [a] = group;
   const lower = a.name.toLowerCase();
 
   if (/^on[a-z]+$/.test(lower)) {
@@ -94,20 +132,15 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
       message: `Kept the inline handler ${a.name}="${a.value ? partsText(a.value) : ""}": a ref puts it back on the element, and the browser runs it as before. Consider rewriting it as a React prop (onClick={…}).`,
       loc: a.loc,
     });
-    const value = a.value ?? [];
-    const [only] = value;
-    const code =
-      value.length === 0
-        ? '""'
-        : value.length === 1 && only?.kind === "text"
-          ? JSON.stringify(decodeHTMLAttribute(only.value))
-          : value.length === 1 && only?.kind === "expr"
-            ? `String(${only.code})`
-            : templateLiteral(value);
-    ctx.inlineHandler(
-      lower,
-      a.when === undefined ? code : `${a.when} ? ${code} : undefined`,
-    );
+    const code = ({ value }: Attr): string => {
+      const [only, ...more] = value ?? [];
+      if (!only) return '""';
+      if (more.length > 0) return templateLiteral([only, ...more]);
+      return only.kind === "text"
+        ? JSON.stringify(decodeHTMLAttribute(only.value))
+        : `String(${only.code})`;
+    };
+    ctx.inlineHandler(lower, firstThere(group, code));
     return "";
   }
 
@@ -124,18 +157,21 @@ export function printAttribute(a: Attr, ctx: AttrContext): string {
 
   // Boolean attributes: presence means true, whatever the value says.
   if (BOOLEAN_ATTRIBUTES.has(lower))
-    return a.when === undefined ? name : `${name}={${asBoolean(a.when)}}`;
+    return group.some((x) => x.when === undefined)
+      ? name
+      : `${name}={${group.map((x) => asBoolean(x.when ?? "true")).join(" || ")}}`;
 
-  const value = a.value ?? [];
-  let printed =
-    lower === "style" && a.value !== null
-      ? styleValue(a.value, ctx)
+  const print = ({ value }: Attr): string =>
+    lower === "style" && value !== null
+      ? styleValue(value, ctx)
       : NUMERIC_PROPS.has(name)
-        ? numericValue(name, value)
-        : printValue(value, name);
+        ? numericValue(name, value ?? [])
+        : printValue(value ?? [], name);
   // Only there when the condition holds: React leaves out `undefined` props.
-  if (a.when !== undefined)
-    printed = `{${a.when} ? ${unbrace(printed)} : undefined}`;
+  const printed =
+    a.when === undefined
+      ? print(a)
+      : `{${firstThere(group, (x) => inExpression(print(x)))}}`;
   return JSX_NAME.test(name)
     ? `${name}=${printed}`
     : `{...{ ${JSON.stringify(name)}: ${unbrace(printed)} }}`;
@@ -233,67 +269,6 @@ function printValue(parts: readonly AttrPart[], name: string): string {
   return `{${templateLiteral(parts)}}`;
 }
 
-/**
- * Parts → a JS template literal: [text "btn ", expr size] → `btn ${size ?? ""}`.
- * EJS prints "" for undefined and null; a template literal would print
- * "undefined", hence `?? ""`.
- */
-export function templateLiteral(parts: readonly AttrPart[]): string {
-  const body = parts
-    .map((p) =>
-      p.kind === "text"
-        ? escapeTemplate(decodeHTMLAttribute(p.value))
-        : `\${${orEmpty(p.code)}}`,
-    )
-    .join("");
-  return `\`${body}\``;
-}
-
-/**
- * `x ?? ""`, with parentheses unless x is a path or a simple call. Left as
- * `x` when its syntax can't be nullish (`a ? 'b' : ''`, `n + 1`, `'x'`):
- * TypeScript rejects a `??` it can see is dead (TS2869).
- */
-function orEmpty(code: string): string {
-  const c = code.trim();
-  let node: Expression;
-  try {
-    node = parseExpressionAt(c, 0, { ecmaVersion: "latest" });
-  } catch {
-    return `(${c}) ?? ""`;
-  }
-  if (neverNullish(node)) return c;
-  return /^[\w$.]+(\([^()]*\))?$/.test(c) ? `${c} ?? ""` : `(${c}) ?? ""`;
-}
-
-/** TypeScript's syntactic "never nullish" (the cases TS2869 flags). */
-function neverNullish(e: Expression): boolean {
-  switch (e.type) {
-    case "Literal":
-      return e.value !== null;
-    case "TemplateLiteral":
-    case "ArrayExpression":
-    case "ObjectExpression":
-    case "ArrowFunctionExpression":
-    case "FunctionExpression":
-    case "ClassExpression":
-    case "UnaryExpression":
-    case "UpdateExpression":
-    case "BinaryExpression":
-      return true;
-    case "ConditionalExpression":
-      return neverNullish(e.consequent) && neverNullish(e.alternate);
-    case "ParenthesizedExpression":
-      return neverNullish(e.expression);
-    default:
-      return false;
-  }
-}
-
-export function escapeTemplate(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${");
-}
-
 const BOOLEAN_OPERATORS = new Set([
   "===",
   "!==",
@@ -335,6 +310,13 @@ function isBooleanExpression(n: ReturnType<typeof parseExpressionAt>): boolean {
     default:
       return false;
   }
+}
+
+/** A printed attribute value as part of a JS expression: no JSX entities. */
+function inExpression(printed: string): string {
+  return printed.startsWith('"')
+    ? JSON.stringify(decodeHTMLAttribute(printed.slice(1, -1)))
+    : unbrace(printed);
 }
 
 function unbrace(printed: string): string {
@@ -458,18 +440,18 @@ export function printShellAttributes(
   attributes: readonly { tag: "html" | "body"; attr: Attr }[],
 ): string {
   if (attributes.length === 0) return "";
+  const text = (attr: Attr): string => {
+    const parts = attr.value ?? [];
+    return parts.every((p) => p.kind === "text")
+      ? JSON.stringify(decodeHTMLAttribute(parts.map((p) => p.value).join("")))
+      : templateLiteral(parts);
+  };
   const object = (tag: "html" | "body"): string =>
-    `{ ${attributes
-      .filter((a) => a.tag === tag)
-      .map(({ attr }) => {
-        const parts = attr.value ?? [];
-        const value = parts.every((p) => p.kind === "text")
-          ? JSON.stringify(
-              decodeHTMLAttribute(parts.map((p) => p.value).join("")),
-            )
-          : templateLiteral(parts);
-        return `${JSON.stringify(attr.name)}: ${attr.when === undefined ? value : `${attr.when} ? ${value} : undefined`}`;
-      })
+    `{ ${sameNames(attributes.filter((a) => a.tag === tag).map((a) => a.attr))
+      .map(
+        (group) =>
+          `${JSON.stringify(group[0].name)}: ${firstThere(group, text)}`,
+      )
       .join(", ")} }`;
   return `useDocumentAttributes(${object("html")}, ${object("body")});`;
 }

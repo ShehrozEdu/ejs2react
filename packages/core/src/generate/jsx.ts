@@ -3,11 +3,12 @@
 
 import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
-import { assertNever, type AttrPart, type Node } from "../ir/types";
+import { assertNever, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
 import { BLOCK_ELEMENTS, PRESERVE_WHITESPACE } from "../html/elements";
-import { escapeTemplate, printAttribute, templateLiteral } from "./attributes";
+import { escapeTemplate, orEmpty } from "../ir/expressions";
+import { printAttribute, sameNames } from "./attributes";
 import { printed } from "./printed";
 
 export type Helper = "styleToObject" | "escapeHtml" | "inlineHandlers";
@@ -238,9 +239,7 @@ export class JsxPrinter {
       statements.length === 0
         ? `(${value})`
         : `{ ${statements.join("\n")}\nreturn (${value}); }`;
-    // a string has no .map, and EJS's for…of goes through one
-    const list = mayBeString(n) ? `Array.from(${n.list})` : paren(n.list);
-    return `${list}.map(${params} => ${body})`;
+    return `${listOf(n)}.map(${params} => ${body})`;
   }
 
   // ── elements ─────────────────────────────────────────────────────────────
@@ -265,7 +264,7 @@ export class JsxPrinter {
         ? typePart.value.trim().toLowerCase()
         : undefined;
     const handlers: string[] = [];
-    const attrs = n.attrs
+    const attrs = sameNames(n.attrs)
       .map((a) =>
         printAttribute(a, {
           tag: lower,
@@ -364,27 +363,65 @@ export class JsxPrinter {
 
   /** Children of <script>/<style> → a template literal (text kept as-is). */
   private rawTextLiteral(children: readonly Node[]): string {
-    const parts = children.map((c) => {
-      if (c.kind === "text") return escapeTemplate(c.value);
-      if (c.kind === "expr") {
-        if (!c.escaped) return `\${${c.code}}`;
-        this.helpers.add("escapeHtml");
-        return `\${escapeHtml(${c.code})}`;
-      }
-      return "";
+    return this.textTemplate(children, escapeTemplate, (c) => {
+      if (!c.escaped)
+        return /^JSON\.stringify\(/.test(c.code) ? c.code : orEmpty(c.code);
+      this.helpers.add("escapeHtml");
+      return `escapeHtml(${c.code})`;
     });
-    return `\`${parts.join("")}\``;
   }
 
   /** Children of <textarea>/<title> → a string expression (entities decoded). */
   private textLiteral(children: readonly Node[]): string {
-    const parts: AttrPart[] = [];
-    for (const c of children) {
-      if (c.kind === "text") parts.push({ kind: "text", value: c.value });
-      else if (c.kind === "expr")
-        parts.push({ kind: "expr", code: c.code, escaped: c.escaped });
-    }
-    return templateLiteral(parts);
+    return this.textTemplate(
+      children,
+      (text) => escapeTemplate(decodeHTML(text)),
+      (c) => orEmpty(c.code),
+    );
+  }
+
+  /** Nodes that make text, not elements → a template literal. */
+  private textTemplate(
+    nodes: readonly Node[],
+    text: (value: string) => string,
+    output: (n: NodeOf<"expr">) => string,
+  ): string {
+    // a branch or a loop body: its own scriptlets go with it
+    const block = (body: readonly Node[]): { code: string; value: string } => ({
+      code: this.hoisted(body).join("\n"),
+      value: this.textTemplate(body, text, output),
+    });
+    const parts = nodes.map((n): string => {
+      switch (n.kind) {
+        case "text":
+          return text(n.value);
+        case "expr":
+          return `\${${output(n)}}`;
+        case "if": {
+          const branch = (body: readonly Node[] | undefined): string => {
+            if (!body) return '""';
+            const { code, value } = block(body);
+            return code === ""
+              ? value
+              : `(() => { ${code}\nreturn ${value}; })()`;
+          };
+          return `\${${paren(n.test)} ? ${branch(n.then)} : ${branch(n.else)}}`;
+        }
+        case "loop": {
+          const { code, value } = block(n.body);
+          const params = n.index ? `(${n.item}, ${n.index})` : `(${n.item})`;
+          const body = code === "" ? value : `{ ${code}\nreturn ${value}; }`;
+          return `\${${listOf(n)}.map(${params} => ${body}).join("")}`;
+        }
+        case "code": // hoisted
+        case "element":
+        case "include":
+          return "";
+        default:
+          return assertNever(n);
+      }
+    });
+    return `\`${parts.join("")}\``;
   }
 
   // ── includes ─────────────────────────────────────────────────────────────
@@ -591,6 +628,12 @@ function spaced(attrs: readonly string[]): string {
 function paren(code: string): string {
   const c = code.trim();
   return /^[\w$.]+$/.test(c) ? c : `(${c})`;
+}
+
+/** The loop's list, as something with a `.map`. */
+function listOf(n: NodeOf<"loop">): string {
+  // a string has no .map, and EJS's for…of goes through one
+  return mayBeString(n) ? `Array.from(${n.list})` : paren(n.list);
 }
 
 /**

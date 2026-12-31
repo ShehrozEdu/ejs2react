@@ -696,3 +696,195 @@ describe("a component that changes its props", () => {
     expect(r.ok ? "" : r.error.message).toContain("drawn a second time");
   });
 });
+
+describe("an if inside a tag (ADR-058)", () => {
+  // each one is proven with the generated data, and drawn in both ways here
+  it.each([
+    [
+      "a value",
+      '<a <% if (u) { %>href="<%= u %>"<% } %>>x</a>',
+      'u ? (u ?? "") : undefined',
+    ],
+    [
+      "a field of what it tests",
+      '<a <% if (u) { %>href="/<%= u.id %>"<% } %>>x</a>',
+      'u ? `/${u.id ?? ""}` : undefined',
+    ],
+    [
+      "two attributes",
+      '<a <% if (f) { %>data-a="<%= f.a %>" data-b="<%= JSON.stringify(f.b) %>"<% } %> class="c">x</a>',
+      "data-b={",
+    ],
+    [
+      "the same attribute in both branches",
+      '<a <% if (on) { %>class="a"<% } else { %>class="b"<% } %>>x</a>',
+      'className={on ? "a" : "b"}',
+    ],
+    [
+      "one attribute, three branches",
+      '<a <% if (n > 2) { %>class="a"<% } else if (n > 1) { %>class="b<%= n %>"<% } else { %>id="c"<% } %>>x</a>',
+      "className={",
+    ],
+    [
+      "an attribute that's already there",
+      '<a class="z" <% if (on) { %>class="a"<% } %>>x</a>',
+      'className="z"',
+    ],
+    [
+      "one that comes after it",
+      '<a <% if (on) { %>class="a &amp; b"<% } %> class="z">x</a>',
+      'on ? "a & b" : "z"',
+    ],
+    [
+      "no space after the tag name",
+      '<p<% if (s) { %> style="color: <%= s %>"<% } %>>x</p>',
+      "style={",
+    ],
+    [
+      "an if in an if",
+      '<a <% if (a) { %>id="i" <% if (b) { %>title="<%= b %>"<% } %><% } %>>x</a>',
+      "title={a && b",
+    ],
+    [
+      "checked in both",
+      "<input <% if (a) { %>checked<% } else if (b) { %>checked<% } %>>",
+      "defaultChecked={",
+    ],
+    [
+      "a test with ||",
+      '<a <% if (a || b) { %><% if (c) { %>title="t"<% } %><% } %>>x</a>',
+      "(a || b) && c",
+    ],
+    [
+      "a test with ?:",
+      '<a <% if (a ? b : c) { %>title="t"<% } %>>x</a>',
+      "(a ? b : c) ?",
+    ],
+    [
+      "output in a value",
+      '<a class="b <% if (x) { %>on-<%= x %><% } else { %>off<% } %>">x</a>',
+      "on-${x",
+    ],
+    [
+      "ifs in a value",
+      '<a class="<% if (x) { %>a <% if (y) { %>b-<%= y %><% } %><% } %>">x</a>',
+      "className={",
+    ],
+    [
+      "two in a row",
+      '<a <% if (a) { %>id="<%= a %>"<% } %> <% if (b) { %>title="<%= b %>"<% } %>>x</a>',
+      "title={",
+    ],
+  ])("%s", async (_, source, expected) => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(explain(r.value.report)).not.toMatch(/different|became|failed/);
+    expect(r.value.report?.verified).toBe(true);
+    const code = r.value.files[0]?.component.code ?? "";
+    expect(code.replace(/\s+/g, " ")).toContain(expected);
+  });
+
+  it("an inline handler in both branches is one handler", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          '<a <% if (on) { %>onclick="a()"<% } else { %>onclick="b()"<% } %>>x</a>',
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toContain(
+      'onclick: on ? "a()" : "b()"',
+    );
+  });
+});
+
+describe("found on real apps (ADR-058)", () => {
+  const convert = async (files: Record<string, string>, entry: string) => {
+    const r = await convertTemplate({ entry, load: loader(files) });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  };
+
+  it.each([
+    [
+      "an if",
+      "<script><% if (on) { %>go('<%= x %>');<% } else { %>stop();<% } %></script>",
+    ],
+    [
+      "an if without an else",
+      "<script>a();<% if (on) { %> b(`${1}`, '<b>'); <% } %></script>",
+    ],
+    [
+      "else if",
+      "<script><% if (n > 5) { %>a()<% } else if (n > 1) { %>b()<% } %></script>",
+    ],
+    [
+      "a loop",
+      "<script>x = [<% xs.forEach((x, i) => { %><%- i ? ',' : '' %><%- JSON.stringify(x.id) %><% }) %>];</script>",
+    ],
+    [
+      "a variable in a branch",
+      "<script><% if (on) { %><% const y = x + '!'; %>go(<%- JSON.stringify(y) %>)<% } %></script>",
+    ],
+    [
+      "a variable at the top",
+      "<script><% const y = x + '!'; %>go(<%- JSON.stringify(y) %>)</script>",
+    ],
+    ["raw output that's missing", "<script>go(<%- on ? null : 1 %>)</script>"],
+    ["a style", "<style>a { <% if (on) { %>color: red<% } %> }</style>"],
+    [
+      "a title",
+      "<title><% if (on) { %>A &amp; <%= x %><% } else { %>B<% } %></title>",
+    ],
+    ["a textarea", "<textarea><% if (on) { %><%= x %><% } %></textarea>"],
+  ])("%s inside an element that holds text", async (_, source) => {
+    const { report } = await convert({ "a.ejs": source }, "a.ejs");
+    expect(explain(report)).not.toMatch(/different|became|failed/);
+    expect(report?.verified).toBe(true);
+  });
+
+  it("refuses a </script> that only one branch has", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": "<script>a()<% if (on) { %></script><% } %>",
+      }),
+    });
+    expect(r.ok ? "converted" : r.error.code).toBe("UNBALANCED_HTML");
+  });
+
+  it("a partial called date.ejs doesn't hide Date", async () => {
+    const { report, files } = await convert(
+      {
+        "a.ejs": "<%- include('date', { d }) %>",
+        "date.ejs": "<b><%= new Date(d).getTime() > 0 ? 'yes' : 'no' %></b>",
+      },
+      "a.ejs",
+    );
+    expect(files[1]?.component.name).toBe("DateView");
+    expect(report?.verified).toBe(true);
+  });
+
+  it("the order of <meta>s and async scripts in <head> is React's own", async () => {
+    const { report } = await convert(
+      {
+        "a.ejs": `<html><head><meta charset="utf-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width"><title>A</title><script src="/a.js"></script><script src="/b.js" async defer></script><script>a()</script></head><body>x</body></html>`,
+      },
+      "a.ejs",
+    );
+    expect(explain(report)).not.toMatch(/different/);
+    expect(report?.verified).toBe(true);
+  });
+
+  it("the order of normal scripts still counts", () => {
+    const head = (scripts: string) =>
+      normalizeHtml(`<html><head>${scripts}</head><body></body></html>`);
+    const a = '<script src="/a.js"></script>';
+    const b = '<script src="/b.js"></script>';
+    expect(diffTrees(head(a + b), head(b + a))).not.toEqual([]);
+  });
+});
