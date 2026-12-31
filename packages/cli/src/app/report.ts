@@ -76,10 +76,7 @@ export function helperProps(
   const out: string[] = [];
   const visit = (shape: Shape, prefix: string) => {
     for (const [key, field] of Object.entries(shape)) {
-      if (
-        field.type.kind === "function" &&
-        !(prefix === "" && movedNames.has(key))
-      )
+      if (field.type.kind === "function" && !movedNames.has(prefix + key))
         out.push(prefix + key);
       if (field.type.kind === "object")
         visit(field.type.fields, `${prefix}${key}.`);

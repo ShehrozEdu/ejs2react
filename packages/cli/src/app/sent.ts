@@ -7,6 +7,9 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import {
   resolveIncludePath,
+  isHelperGroup,
+  layoutName,
+  layoutPath,
   shapeOfData,
   type HelperFunction,
   type Inferred,
@@ -24,6 +27,7 @@ type ReadsModule = {
     files: {
       load: (path: string) => string;
       resolve: (name: string, from: string) => string;
+      layout?: (name: string) => string;
     },
     data: object,
   ) => { reads: Reads };
@@ -52,6 +56,12 @@ export const sendPage: SendPage = ({ entry, files, data, props }) => {
         return source;
       },
       resolve: (name, from) => resolveIncludePath(from, name),
+      ...(layoutName(files[entry] ?? "") === undefined
+        ? {}
+        : {
+            layout: (name: string) =>
+              layoutPath(entry, name, (p) => files[p] !== undefined) ?? name,
+          }),
     },
     data,
   );
@@ -61,7 +71,11 @@ export const sendPage: SendPage = ({ entry, files, data, props }) => {
   const sent = reviveFields(picked, shape);
   // helpers are in the browser already
   for (const [key, value] of Object.entries(data))
-    if (typeof value === "function") sent[key] = value;
+    if (
+      typeof value === "function" ||
+      (shape[key] && isHelperGroup(shape[key].type))
+    )
+      sent[key] = value;
   return { data: sent, unknown: unknownReads(data, shape, reads) };
 };
 

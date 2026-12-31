@@ -4,6 +4,7 @@
 
 import ejs from "ejs";
 import type { Issue } from "../issue";
+import { layoutName, layoutPath } from "../parsers/layout";
 import { err, ok, type Result } from "../result";
 import { dirname, normalizePath, resolveIncludePath } from "../paths";
 
@@ -30,13 +31,18 @@ export function renderEjs(
       message: `Template not found: ${entry}`,
     });
   }
-  try {
-    const html = ejs.render(source, data, {
-      filename: entryPath,
+  let layout: string | undefined;
+  const run = (
+    path: string,
+    template: string,
+    data: Record<string, unknown>,
+  ): string =>
+    ejs.render(template, data, {
+      filename: path,
       // EJS gives the includer the path as written (our "/key"), plus its own
       // guess at the full path, which we ignore.
-      includer: (path) => {
-        const key = resolveIncludePath("", path); // adds .ejs when it's missing
+      includer: (included) => {
+        const key = resolveIncludePath("", included); // adds .ejs when it's missing
         const template = byPath.get(key);
         if (template === undefined) {
           throw new Error(`Included file not found: ${key}`);
@@ -44,7 +50,19 @@ export function renderEjs(
         return { filename: key, template };
       },
     });
-    return ok(html);
+  // ejs-mate: the page calls layout('name'), and is the layout's `body`
+  const own =
+    layoutName(source) === undefined
+      ? data
+      : { ...data, layout: (name: string) => void (layout = name) };
+  try {
+    const html = run(entryPath, source, own);
+    if (layout === undefined) return ok(html);
+    const frame = layoutPath(entryPath, layout, (p) => byPath.has(p));
+    const template = frame === undefined ? undefined : byPath.get(frame);
+    if (frame === undefined || template === undefined)
+      throw new Error(`Layout not found: ${layout}`);
+    return ok(run(frame, template, { ...own, body: html }));
   } catch (e: unknown) {
     return err({
       code: "EJS_RENDER_FAILED",

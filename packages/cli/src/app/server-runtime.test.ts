@@ -518,3 +518,78 @@ describe("ejs2react server runtime", () => {
     expect((await fetch(`${base}/api/users`, page)).status).toBe(404);
   });
 });
+
+describe("ejs-mate layouts (ADR-059)", () => {
+  it("sends what the page and its layout read, and nothing else", async () => {
+    const { root } = project();
+    writeFileSync(
+      join(root, "views", "layout.ejs"),
+      "<body><%= site %><% if (user.admin) { %><%= user.salary %><% } %><%- body %></body>",
+    );
+    writeFileSync(
+      join(root, "views", "users.ejs"),
+      "<% layout('layout') -%><h1><%= title %></h1>",
+    );
+    const text = { type: { kind: "printable" }, optional: false };
+    writeFileSync(
+      join(root, "ejs2react", "views.json"),
+      JSON.stringify({
+        webDist: "dist",
+        views: {
+          "views/users.ejs": {
+            props: {
+              site: text,
+              title: text,
+              user: {
+                type: {
+                  kind: "object",
+                  fields: {
+                    admin: { type: { kind: "boolean" }, optional: false },
+                    salary: text,
+                  },
+                },
+                optional: false,
+              },
+            },
+          },
+        },
+      }),
+    );
+    // views.json is read when the file is loaded: load it again
+    const server = join(root, "ejs2react", "server.cjs");
+    Reflect.deleteProperty(require.cache, require.resolve(server));
+    const middleware = require(server) as (app: App) => void;
+    const app = express();
+    middleware(app);
+    (app as unknown as { engine: (ext: string, e: unknown) => void }).engine(
+      "ejs",
+      require("ejs-mate"),
+    );
+    app.set("views", join(root, "views"));
+    app.set("view engine", "ejs");
+    app.locals.site = "Example";
+    app.get("/users", (req, res) => {
+      const user = {
+        admin: req.url.includes("admin"),
+        salary: 5000,
+        hash: "x",
+      };
+      res.render("users", { title: "Users", user });
+    });
+    const url = await start(app);
+    const ask = async (path: string): Promise<unknown> =>
+      (
+        await fetch(`${url}${path}`, { headers: { Accept: "text/html" } })
+      ).json();
+    expect(await ask("/api/users")).toEqual({
+      view: "views/users.ejs",
+      data: { site: "Example", title: "Users", user: { admin: false } },
+    });
+    expect(await ask("/api/users?admin")).toMatchObject({
+      data: { user: { admin: true, salary: 5000 } },
+    });
+    // without a build the page itself is still the old one, in its layout
+    const old = await (await fetch(`${url}/users`)).text();
+    expect(old).toBe("<body>Example<h1>Users</h1></body>");
+  });
+});

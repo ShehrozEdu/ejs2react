@@ -112,6 +112,7 @@ class Tracker {
  * Render an EJS template and remember what it reads.
  * - `files.load(path)`: a template's source
  * - `files.resolve(name, from)`: the path `include(name)` in `from` means
+ * - `files.layout(name)`: the path `layout(name)` means (ejs-mate only)
  * Throws what the template throws.
  */
 function readBy(ejs, entry, files, data, options = {}) {
@@ -174,15 +175,30 @@ function readBy(ejs, entry, files, data, options = {}) {
     return scope;
   };
   const top = tracker.wrap(data);
-  const html = run(
-    entry,
-    scopeFor(
-      entry,
-      (key) => top[key],
-      (key) => key in data,
-      () => Reflect.ownKeys(top),
-    ),
-  );
+  // ejs-mate: `layout('name')` in a page puts it in that layout, as `body`
+  const own = {};
+  let asked;
+  const render = (path) =>
+    run(
+      path,
+      scopeFor(
+        path,
+        (key) => (Object.hasOwn(own, key) ? own[key] : top[key]),
+        (key) => Object.hasOwn(own, key) || key in data,
+        () => Reflect.ownKeys(top),
+      ),
+    );
+  if (files.layout)
+    own.layout = (name) => {
+      asked = name;
+    };
+  let html = render(entry);
+  for (let i = 0; asked !== undefined && i < 10; i++) {
+    const path = files.layout(asked);
+    asked = undefined;
+    own.body = html;
+    html = render(path);
+  }
   return { html, reads: tracker.reads };
 }
 

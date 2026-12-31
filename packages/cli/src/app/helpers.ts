@@ -144,49 +144,39 @@ export function findHelpers(
 ): AppHelper[] {
   const lookup = new Lookup(project);
   const helpers = new Map<string, AppHelper>();
-  const add = (name: string, value: AnyNode, line: number): void => {
-    const found = lookup.value(value, file);
-    if (found?.kind === "package") {
-      if (isNpmPackage(found.specifier))
-        helpers.set(name, {
-          name,
-          source: file.source.slice(value.start, value.end),
-          file: file.path,
-          line,
-          serverNames: [],
-          package: found.specifier,
-        });
-      return;
-    }
+  const add = (name: string, found: Found, line: number): void => {
+    if (found?.kind === "package" && isNpmPackage(found.specifier))
+      helpers.set(name, {
+        name,
+        source: name,
+        file: file.path,
+        line,
+        serverNames: [],
+        package: found.specifier,
+      });
     if (found?.kind === "function")
       helpers.set(name, describeHelper(name, found.fn, found.file, line, file));
+    // app.locals.helpers = { money: … }: "helpers.money". Only when all of it
+    // is functions: anything else in it has to come from the server.
+    if (found?.kind === "object" || found?.kind === "file") {
+      const members = [...lookup.membersOf(found, 0)];
+      if (members.every(([, m]) => m?.kind === "function"))
+        for (const [key, m] of members)
+          if (!name.includes(".")) add(`${name}.${key}`, m, line);
+    }
   };
 
   walkJs(file.program, (n) => {
     const line = n.loc?.start.line ?? 0;
     if (n.type === "AssignmentExpression" && n.operator === "=") {
       const name = localsKey(n.left, appName);
-      if (name !== undefined) add(name, n.right, line);
+      if (name !== undefined) add(name, lookup.value(n.right, file), line);
       return undefined;
     }
     const sources = assignedToLocals(n, appName);
     for (const source of sources ?? [])
-      for (const [name, found] of lookup.members(source, file)) {
-        if (found?.kind === "package" && isNpmPackage(found.specifier))
-          helpers.set(name, {
-            name,
-            source: name,
-            file: file.path,
-            line,
-            serverNames: [],
-            package: found.specifier,
-          });
-        if (found?.kind === "function")
-          helpers.set(
-            name,
-            describeHelper(name, found.fn, found.file, line, file),
-          );
-      }
+      for (const [name, found] of lookup.members(source, file))
+        add(name, found, line);
     return undefined;
   });
   return [...helpers.values()];
@@ -258,7 +248,7 @@ class Lookup {
     return this.membersOf(this.value(n, file), 0);
   }
 
-  private membersOf(found: Found, hops: number): Map<string, Found> {
+  membersOf(found: Found, hops: number): Map<string, Found> {
     const out = new Map<string, Found>();
     if (hops > MAX_HOPS) return out;
     if (found?.kind === "object") {
@@ -589,7 +579,7 @@ export function freeNames(fn: AnyNode): string[] {
 export function renderHelpersModule(helpers: readonly AppHelper[]): string {
   const movable = helpers.filter((h) => h.serverNames.length === 0);
   const imports: string[] = [];
-  const entries = movable.map((h) => {
+  const entry = (h: AppHelper, name: string): string => {
     let value = h.source.replaceAll("\n", "\n  ");
     if (h.package !== undefined) {
       // a default import is what `require()` gives for a CommonJS package
@@ -600,8 +590,18 @@ export function renderHelpersModule(helpers: readonly AppHelper[]): string {
       const own = [...h.uses, `return ${h.source};`].join("\n");
       value = `(() => {\n${own}\n})()`.replaceAll("\n", "\n  ");
     }
-    return `  // ${h.file}:${h.line}\n  ${JSON.stringify(h.name)}: ${value},`;
-  });
+    return `  // ${h.file}:${h.line}\n  ${JSON.stringify(name)}: ${value},`;
+  };
+  // "helpers.money": in the object `helpers`, like on the server
+  const groups = new Map<string, string[]>();
+  const entries: string[] = [];
+  for (const h of movable) {
+    const [group = "", own] = h.name.split(".");
+    if (own === undefined) entries.push(entry(h, h.name));
+    else groups.set(group, [...(groups.get(group) ?? []), entry(h, own)]);
+  }
+  for (const [group, members] of groups)
+    entries.push(`  ${JSON.stringify(group)}: {\n${members.join("\n")}\n  },`);
   return `// @ts-nocheck
 // These functions are copied unchanged from the server's JavaScript
 // (app.locals), so they have no types. They only use what a browser also

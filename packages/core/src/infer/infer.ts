@@ -191,6 +191,22 @@ const CALLBACK_METHODS = new Set([
   "every",
   "flatMap",
 ]);
+/** Methods every value of some built-in kind has: not the data's own function. */
+const BUILT_IN_METHODS = new Set(
+  [
+    Array,
+    String,
+    Number,
+    Boolean,
+    Date,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    Promise,
+    Function,
+  ].flatMap((c) => Object.getOwnPropertyNames(c.prototype)),
+);
 const NUMBER_METHODS = new Set(["toFixed", "toPrecision"]);
 const DATE_METHODS = new Set([
   "getFullYear",
@@ -859,6 +875,16 @@ export class PropsInference {
           }
           const table = this.objectTable(callee.object, method, n, scope);
           if (table) return table;
+          // helpers.money(x): app.locals.helpers = { money: (x) => … }
+          if (callee.object.type === "Identifier") {
+            const known = this.known(`${callee.object.name}.${method}`, scope);
+            if (known && !scope.lookup(callee.object.name).found) {
+              this.use(callee, scope)?.hints.add("function");
+              const args = n.arguments.map((a) => this.use(a, scope));
+              for (const arg of args) arg?.hints.add("argument");
+              return this.callKnown(known, args);
+            }
+          }
           const obj =
             callee.object.type === "Super"
               ? undefined
@@ -940,9 +966,12 @@ export class PropsInference {
               return mapped;
             }
           } else {
+            // registry.all(): the data has a function of its own
+            const own = obj !== undefined && !BUILT_IN_METHODS.has(method);
+            if (own) this.use(callee, scope)?.hints.add("function");
             // _.size(user) in a helper: a package's function
             const by =
-              !obj && callee.object.type === "Identifier"
+              (!obj || own) && callee.object.type === "Identifier"
                 ? `${callee.object.name}.${method}`
                 : undefined;
             for (const a of n.arguments) {

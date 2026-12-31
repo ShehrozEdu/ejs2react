@@ -300,8 +300,21 @@ function ejsOf(engine) {
     }
     if (ejs) break;
   }
+  ejs ??= ejsInside(engine);
   EJS.set(engine, ejs);
   return ejs;
+}
+
+/** ejs-mate and ejs-locals add layouts to EJS: the EJS package they use. */
+function ejsInside(engine) {
+  const wrapper = Object.values(require.cache).find(
+    (m) =>
+      m?.exports === engine &&
+      /[\\/]node_modules[\\/](ejs-mate|ejs-locals)[\\/]/.test(m.filename),
+  );
+  return wrapper?.children
+    .map((m) => m.exports)
+    .find((e) => e?.name === "ejs" && typeof e.compile === "function");
 }
 
 const SOURCES = new Map();
@@ -328,6 +341,18 @@ function watch(app, file, data) {
   const folders = [app.get("views")].flat();
   const files = {
     load: templateSource,
+    // ejs-mate looks for a layout in the views folders
+    ...(app.engines[path.extname(absolute)] === ejs.renderFile ||
+    app.engines[path.extname(absolute)] === ejs.__express
+      ? {}
+      : {
+          layout: (name) => {
+            const file = path.extname(name) ? name : `${name}.ejs`;
+            const found = folders.map((f) => path.join(f, file)).find(isFile);
+            if (!found) throw new Error(`layout("${name}"): not found`);
+            return found;
+          },
+        }),
     // like EJS: next to the template, else in the views folders
     resolve: (include, from) => {
       const places = include.startsWith("/")

@@ -194,10 +194,19 @@ function withHelpers(
 ): Dataset | undefined {
   const data = { ...d.data };
   let changed = false;
-  for (const [name, helper] of Object.entries(helpers))
-    if (typeof data[name] === "function") {
+  for (const [name, helper] of Object.entries(helpers)) {
+    // "helpers.money": a function in an object on app.locals
+    const [group, own] = name.split(".");
+    if (own === undefined || group === undefined) {
+      if (typeof data[name] !== "function") continue;
       data[name] = helper;
-      changed = true;
+    } else {
+      const members = data[group];
+      if (typeof members !== "object" || members === null) continue;
+      if (typeof Reflect.get(members, own) !== "function") continue;
+      data[group] = { ...members, [own]: helper };
     }
+    changed = true;
+  }
   return changed ? { name: `${d.name}, real helpers`, data } : undefined;
 }

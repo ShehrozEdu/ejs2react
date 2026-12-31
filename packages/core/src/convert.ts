@@ -28,6 +28,7 @@ import {
 } from "./parsers/dynamic-include";
 import { opensDocument, parseIncludeCall } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
+import { layoutName, layoutPath as findLayout } from "./parsers/layout";
 import { legacyInclude, parseTemplate } from "./parsers/parse";
 import {
   dirname,
@@ -158,12 +159,26 @@ export async function convertTemplate(
   const graph = attempt.value;
   const { parsed, sources } = graph;
 
-  // 1b. A Handlebars layout (ADR-044): the page goes where the layout says
-  //     {{{body}}}, so the page's component holds both, like a spliced
+  // 1b. A layout, Handlebars' (ADR-044) or ejs-mate's (ADR-059): the page goes
+  //     where the layout says {{{body}}} or <%- body %>, so the page's component holds both, like a spliced
   //     layout partial.
-  if (input.layout !== undefined) {
-    const layoutPath = normalizePath(input.layout);
-    const wrapped = parseGraph(layoutPath, input.load, new Set(), undefined);
+  const handlebars = isHandlebars(entry);
+  const frameName = handlebars ? undefined : layoutName(sources[entry] ?? "");
+  const frameFile =
+    frameName === undefined
+      ? input.layout
+      : (findLayout(entry, frameName, (p) => input.load(p) !== undefined) ??
+        `${frameName}.ejs`);
+  if (frameFile !== undefined) {
+    const layoutPath = normalizePath(frameFile);
+    const wrapped = parseGraph(
+      layoutPath,
+      input.load,
+      new Set(
+        handlebars ? [] : findLayoutPartials(layoutPath, input.load).keys(),
+      ),
+      input.list,
+    );
     if (!wrapped.ok) return wrapped;
     const page = parsed.get(entry);
     const frame = wrapped.value.parsed.get(layoutPath);
@@ -181,11 +196,17 @@ export async function convertTemplate(
         message: `The layout ${layoutPath} includes the page itself (${entry}); a partial isn't wrapped in the layout.`,
         file: entry,
       });
+    if (!handlebars && layoutName(input.load(layoutPath) ?? "") !== undefined)
+      return err({
+        code: "UNSUPPORTED_EJS_POSITION",
+        message: `The layout ${layoutPath} has a layout itself, which can't be converted yet.`,
+        file: layoutPath,
+      });
     const spliced = spliceBody(frame.nodes, page.nodes);
     if (!spliced)
       return err({
         code: "UNSUPPORTED_EJS_POSITION",
-        message: `The layout ${layoutPath} has no {{{body}}} for the page to go in.`,
+        message: `The layout ${layoutPath} has no ${handlebars ? "{{{body}}}" : "<%- body %>"} for the page to go in.`,
         file: layoutPath,
       });
     for (const [path, file] of wrapped.value.parsed)

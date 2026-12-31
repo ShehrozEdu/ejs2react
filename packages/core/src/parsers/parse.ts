@@ -9,6 +9,7 @@ import { tokenizeEjs, type EjsToken } from "./ejs/tokenize";
 import { isHandlebars, parseHandlebars } from "./hbs/parse";
 import { buildTree } from "./html/build";
 import { inlinePartials, plainLocals, type InlineSource } from "./include";
+import { isLayoutCall } from "./layout";
 import { createLocator } from "./locate";
 
 export type ParseOptions = {
@@ -33,7 +34,10 @@ export function parseTemplate(
     });
   const tokens = tokenizeEjs(source);
   if (!tokens.ok) return tokens;
-  let normalized = tokens.value.map(legacyInclude);
+  // convertTemplate puts the page in its layout
+  let normalized = tokens.value
+    .filter((t) => !isLayoutCall(t))
+    .map(legacyInclude);
   if (options.inline) {
     const inlined = inlinePartials(
       normalized,

@@ -1,6 +1,7 @@
 import { REACT_18 } from "@ejs2react/react18";
 import { describe, expect, it } from "vitest";
 import { convertTemplate, type LoadTemplate } from "./convert";
+import { isHelperGroup, opaqueFields } from "./infer/types";
 import { diffTrees, formatDiff } from "./verify/diff";
 import { normalizeHtml } from "./verify/normalize";
 import { renderReact } from "./verify/render-react";
@@ -886,5 +887,139 @@ describe("found on real apps (ADR-058)", () => {
     const a = '<script src="/a.js"></script>';
     const b = '<script src="/b.js"></script>';
     expect(diffTrees(head(a + b), head(b + a))).not.toEqual([]);
+  });
+});
+
+describe("ejs-mate layouts (ADR-059)", () => {
+  const files = {
+    "views/layout.ejs": `<html><head><title><%= title %></title></head><body><%- include('partials/nav') %><main><%- body %></main><% if (user) { %><i><%= user.name %></i><% } %></body></html>`,
+    "views/partials/nav.ejs": "<nav><%= site %></nav>",
+    "views/admin/list.ejs": `<% layout('layout') -%>
+<ul><% xs.forEach(x => { %><li><%= x %></li><% }) %></ul>`,
+  };
+  const convert = (extra: Record<string, string> = {}) =>
+    convertTemplate({
+      entry: "views/admin/list.ejs",
+      load: loader({ ...files, ...extra }),
+      root: "views",
+    });
+
+  it("the page goes where the layout says body, found in the views folder", async () => {
+    const r = await convert();
+    if (!r.ok) throw new Error(r.error.message);
+    expect(explain(r.value.report)).not.toMatch(/different|failed/);
+    expect(r.value.report?.verified).toBe(true);
+    expect(Object.keys(r.value.props).sort()).toEqual([
+      "site",
+      "title",
+      "user",
+      "xs",
+    ]);
+    expect(r.value.templates).toContain("views/layout.ejs");
+    expect(r.value.files[0]?.component.code).toMatch(/<main>\s*<ul>/);
+  });
+
+  it("a wrong layout is seen: the proof renders the page in its layout too", async () => {
+    const { renderEjs } = await import("./verify/render-ejs");
+    const html = renderEjs("views/admin/list.ejs", files, {
+      title: "T",
+      site: "S",
+      user: undefined,
+      xs: ["a"],
+    });
+    expect(html.ok ? html.value : html.error.message).toMatch(
+      /<nav>S<\/nav><main>\s*<ul><li>a<\/li><\/ul><\/main><\/body>/,
+    );
+  });
+
+  it.each([
+    ["no layout file", { "views/admin/list.ejs": "<% layout('nope') %>x" }],
+    ["a layout without body", { "views/layout.ejs": "<p>x</p>" }],
+    [
+      "a layout in a layout",
+      {
+        "views/layout.ejs": "<% layout('l2') %><%- body %>",
+        "views/l2.ejs": "<%- body %>",
+      },
+    ],
+    [
+      "a layout that includes the page",
+      { "views/layout.ejs": "<%- body %><%- include('admin/list') %>" },
+    ],
+  ])("refuses %s", async (_, extra) => {
+    expect((await convert(extra)).ok).toBe(false);
+  });
+});
+
+describe("helpers in an object (ADR-059)", () => {
+  const source =
+    "<b><%= helpers.money(o.cents) %></b><%- helpers.face(req) %><i><%= helpers.when(o.at) %></i>";
+  it("types what they read, and the proof runs the real ones", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+      helpers: {
+        "helpers.money": { source: "(c) => '$' + (c / 100).toFixed(2)" },
+        "helpers.face": {
+          source:
+            "function (req) { return req.session && req.session.pic ? req.session.pic + '!' : '<u>x</u>'; }",
+        },
+      },
+      realHelpers: {
+        "helpers.money": (c) => `$${(Number(c) / 100).toFixed(2)}`,
+      },
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const helpers = r.value.props.helpers?.type;
+    expect(helpers?.kind === "object" && Object.keys(helpers.fields)).toEqual([
+      "money",
+      "face",
+      "when",
+    ]);
+    expect(helpers && isHelperGroup(helpers)).toBe(true);
+    const req = r.value.props.req?.type;
+    expect(JSON.stringify(req)).toContain('"pic"');
+    expect(JSON.stringify(r.value.props.o)).toContain('"number"');
+    expect(r.value.report?.verified).toBe(true);
+    expect(r.value.report?.results.map((x) => x.name)).toContain(
+      "full, real helpers",
+    );
+  });
+
+  it("a method every string or list has isn't the data's own function", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs": "<%= a.trim() %><%= b.concat('x') %><%= c.at(0) %>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(JSON.stringify(r.value.props)).not.toContain('"function"');
+  });
+});
+
+describe("types of what a page uses (ADR-059)", () => {
+  it("a list printed whole needs no other proof of its fields", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          "<% xs.forEach(x => { %><b><%= x.t %></b><% }) %><script>go(<%- JSON.stringify(xs || []) %>)</script>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(opaqueFields(r.value.props)).toEqual([]);
+  });
+
+  it("(xs.find(…) || xs[0]).id: something is there, like EJS assumes", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          "<b><%= xs.length ? (xs.find(x => x.main) || xs[0]).id : '' %></b>",
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toMatch(/\|\| xs\[0\]\)!\s*\.id/);
   });
 });
