@@ -122,7 +122,8 @@ export type AttrContext = {
 export function sameNames(attrs: readonly Attr[]): [Attr, ...Attr[]][] {
   const groups = new Map<string, [Attr, ...Attr[]]>();
   for (const a of attrs) {
-    const name = a.name.toLowerCase();
+    // names from the data: nobody knows yet which are the same
+    const name = a.spread ?? a.name.toLowerCase();
     const group = groups.get(name);
     if (!group) groups.set(name, [a]);
     // one that's always there hides the ones after it
@@ -153,6 +154,10 @@ export function printAttribute(
   ctx: AttrContext,
 ): string {
   const [a] = group;
+  if (a.spread !== undefined)
+    return a.when === undefined
+      ? `{...${a.spread}}`
+      : `{...(${asTest(a.when)} ? ${a.spread} : {})}`;
   const lower = a.name.toLowerCase();
 
   if (/^on[a-z]+$/.test(lower)) {

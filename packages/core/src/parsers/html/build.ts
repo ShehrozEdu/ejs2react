@@ -163,6 +163,12 @@ type State =
 type Element = NodeOf<"element">;
 type OutputToken = Extract<EjsToken, { kind: "output" }>;
 type IfFlow = Extract<Flow, { kind: "if" }>;
+type LoopFlow = Extract<Flow, { kind: "loop" }>;
+/** Stands for output number n in an attribute's name while it's read. */
+const nameMark = (n: number): string => `\uE000${n}\uE001`;
+const NAME_MARK = /\uE000(\d+)\uE001/;
+/** The names React takes as they are; `class` and others it renames. */
+const PLAIN_NAME = /^(data|aria)-/i;
 const isLetter = (c: string | undefined): boolean =>
   c !== undefined && /[A-Za-z]/.test(c);
 const isSpace = (c: string): boolean => /\s/.test(c);
@@ -324,6 +330,10 @@ function feed(
         break;
       }
       case "loop": {
+        if (b.isBetweenAttrs()) {
+          b.loopAttrs(f);
+          break;
+        }
         if (!b.beforeBlock(f.loc)) break;
         const body = b.block(f.body);
         if (!body.ok) return body;
@@ -369,6 +379,10 @@ class SequenceBuilder {
   private attrStart = 0;
   private attrParts: AttrPart[] | null = null; // null = no `=` (boolean attr)
   private attrText = "";
+  /** Output in the name of the attribute being read. */
+  private nameParts: string[] = [];
+  /** Attributes with output in their name → `[name]: value`. */
+  private readonly entries = new Map<Attr, string>();
   private rawTag = "";
   /** An if just wrote attributes: what follows must not continue the last one. */
   private afterIf = false;
@@ -444,6 +458,57 @@ class SequenceBuilder {
     }
     this.addConditionalAttrs(attrs, f.loc.start);
     this.afterIf = open;
+  }
+
+  isBetweenAttrs(): boolean {
+    return this.state === "beforeAttrName" || this.state === "afterAttrName";
+  }
+
+  /**
+   * A loop between the attributes of a tag, that writes data-… attributes:
+   * `<% keys.forEach(k => { %> data-<%= k.id %>="<%= k.name %>" <% }) %>`.
+   */
+  loopAttrs(f: LoopFlow): void {
+    const inner = new SequenceBuilder(this.tokens, this.locate, this.inSvg());
+    inner.state = "beforeAttrName";
+    const fed = feed(inner, f.body, this.tokens);
+    if (!fed.ok) {
+      this.error ??= fed.error;
+      return;
+    }
+    const read = inner.attributesOnly();
+    const entries = read?.attrs.map((a) =>
+      a.when === undefined ? inner.entryOf(a) : undefined,
+    );
+    if (!read || read.open || !entries?.length || entries.includes(undefined)) {
+      this.fail(
+        "UNSUPPORTED_EJS_POSITION",
+        'A loop inside an HTML tag can only write whole data-… or aria-… attributes, like `data-<%= key %>="<%= value %>"`. Other loops there can\'t become JSX yet.',
+        f.loc,
+      );
+      return;
+    }
+    const list = f.iterates ? `Array.from(${f.list})` : `(${f.list})`;
+    const item = f.index === undefined ? f.item : `${f.item}, ${f.index}`;
+    const each = `map((${item}) => ({ ${entries.join(", ")} }))`;
+    if (this.state === "afterAttrName") this.endAttr(f.loc.start);
+    this.state = "beforeAttrName";
+    this.attrs.push({
+      name: read.attrs.map((a) => a.name).join(" "),
+      value: null,
+      // HTML keeps the first of two with one name, an object the last
+      spread: `Object.assign({}, ...${list}.${each}.reverse())`,
+      loc: f.loc,
+    });
+  }
+
+  /** An attribute as `name: value` in an object, if React renames nothing. */
+  private entryOf(a: Attr): string | undefined {
+    const known = this.entries.get(a);
+    if (known !== undefined) return known;
+    return PLAIN_NAME.test(a.name) && a.spread === undefined
+      ? `${JSON.stringify(a.name)}: ${templateLiteral(a.value ?? [])}`
+      : undefined;
   }
 
   /** What a branch inside a tag held, if that was only whole attributes. */
@@ -768,10 +833,22 @@ class SequenceBuilder {
         );
         return;
       }
+      case "attrName":
+        // `data-<%= key %>="…"`
+        if (PLAIN_NAME.test(this.attrName)) {
+          this.attrName += nameMark(this.nameParts.length);
+          this.nameParts.push(expr.code);
+          return;
+        }
+        this.fail(
+          "UNSUPPORTED_EJS_POSITION",
+          "An attribute's name can only come from EJS after data- or aria-, like `data-<%= key %>=\"x\"`. Others can't become JSX yet.",
+          t.loc,
+        );
+        return;
       case "tagName":
       case "endTagName":
       case "afterEndTagName":
-      case "attrName":
       case "selfClosing":
         this.fail(
           "UNSUPPORTED_EJS_POSITION",
@@ -1046,11 +1123,31 @@ class SequenceBuilder {
     if (this.attrParts !== null && this.attrText !== "") {
       this.attrParts.push({ kind: "text", value: this.attrText });
     }
-    this.attrs.push({
-      name: this.attrName,
-      value: this.attrParts,
-      loc: this.locate(this.attrStart, end),
-    });
+    const loc = this.locate(this.attrStart, end);
+    if (this.nameParts.length === 0)
+      this.attrs.push({ name: this.attrName, value: this.attrParts, loc });
+    else {
+      const name = this.attrName.split(NAME_MARK).map((x, i): AttrPart =>
+        i % 2 === 0
+          ? { kind: "text", value: x }
+          : {
+              kind: "expr",
+              code: this.nameParts[Number(x)] ?? "",
+              escaped: true,
+            },
+      );
+      const [key, value] = [name, this.attrParts ?? []].map(templateLiteral);
+      const entry = `[${key ?? ""}]: ${value ?? ""}`;
+      const attr: Attr = {
+        name: this.attrName.replace(new RegExp(NAME_MARK, "g"), "…"),
+        value: null,
+        spread: `{ ${entry} }`,
+        loc,
+      };
+      this.entries.set(attr, entry);
+      this.attrs.push(attr);
+      this.nameParts = [];
+    }
     this.attrText = "";
     this.attrParts = null;
   }

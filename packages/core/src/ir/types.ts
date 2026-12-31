@@ -34,6 +34,11 @@ export type Attr = {
   value: AttrPart[] | null;
   /** JS condition: the attribute is only there when it's truthy. */
   when?: string;
+  /**
+   * Its name comes from the data (`data-<%= key %>="x"`), or a loop writes
+   * it: a JS object with the attribute(s). `name` is only for messages then.
+   */
+  spread?: string;
   loc: Loc;
 };
 

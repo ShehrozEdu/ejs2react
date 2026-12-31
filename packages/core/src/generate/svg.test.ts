@@ -43,3 +43,37 @@ describe("attributes inside an <svg>", () => {
     expect(verified).toBe(true);
   });
 });
+
+describe("attributes whose names come from the data", () => {
+  it("a data- attribute with a value in its name, also in an if", async () => {
+    const { code, verified } = await convert(
+      `<p data-<%= id %>="<%= v %>" <% if (on) { %>data-x-<%= k2 %>="1"<% } %> class="a">x</p>`,
+    );
+    expect(code).toContain("{...{ [`data-${id");
+    expect(verified).toBe(true);
+  });
+
+  it("a loop in the tag that writes them (DynamoDB Admin)", async () => {
+    const { code, verified } = await convert(
+      `<select><option
+        <% keys.forEach(k => { %>
+          data-key-<%= k.type.toLowerCase() %>="<%= k.name %>"
+        <% }) %>
+        <% if (sel) { %> selected<% } %>
+      ><%= title %></option></select><ul><% for (const x of xs) { %><li <% for (const y of x.ys) { %>data-<%= y.a %>=1 aria-label="<%= y.b %>" <% } %>>z</li><% } %></ul>`,
+    );
+    expect(code).toContain("Object.assign(");
+    expect(verified).toBe(true);
+  });
+
+  it("other names, and other things in such a loop, are still refused", async () => {
+    for (const source of [
+      `<p <%= name %>="x">`,
+      `<p on<%= name %>="x">`,
+      `<p <% xs.forEach(x => { %>class="<%= x %>"<% }) %>></p>`,
+      `<p <% xs.forEach(x => { %>data-a<% }) %>></p>`,
+      `<p <% xs.forEach(x => { %>data-a="1"><% }) %></p>`,
+    ])
+      await expect(convert(source)).rejects.toThrow();
+  });
+});

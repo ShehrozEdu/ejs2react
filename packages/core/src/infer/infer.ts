@@ -260,6 +260,9 @@ const PREDICATE_METHODS = new Set([
   "every",
 ]);
 
+/** Test data for a part of an attribute's name: no spaces, no quotes. */
+const NAME_PARTS = ["ID", "sort-key", "x2"];
+
 /** Functions that need nothing from an object they're given. */
 const HARMLESS = new Set([
   "String",
@@ -274,6 +277,7 @@ const HARMLESS = new Set([
   "include",
   "Array.isArray",
   "Object.keys",
+  "Object.assign",
   "console.log",
 ]);
 
@@ -398,6 +402,8 @@ export class PropsInference {
   /** Functions being read right now: one that calls itself is read once. */
   private readonly reading = new Set<FunctionNode>();
 
+  /** Reading attributes whose names come from the data (`Attr.spread`). */
+  private inSpread = false;
   /** Reading a function that stays on the server. */
   private onServer = false;
 
@@ -554,6 +560,12 @@ export class PropsInference {
             a.when === undefined
               ? scope
               : scope.guardedBy(this.condition(a.when, scope));
+          if (a.spread !== undefined) {
+            this.inSpread = true;
+            // our own `x ?? ""` doesn't say that x may be missing
+            this.expression(a.spread.replaceAll(' ?? ""', ""), inner, "none");
+            this.inSpread = false;
+          }
           for (const p of a.value ?? [])
             if (p.kind === "expr") {
               const name = a.name.toLowerCase();
@@ -1290,6 +1302,16 @@ export class PropsInference {
           compareWith(left, n.right, loose);
           compareWith(right, n.left, loose);
           if (left && right) this.same.push([left, right]);
+          // x !== null, typeof x === "undefined": whether it's there
+          for (const [side, other] of [
+            [n.left, n.right],
+            [n.right, n.left],
+          ] as const) {
+            const asked = isNullish(other)
+              ? side
+              : typeofUndefined(side, other);
+            if (asked) settle(this.use(asked, scope), asked);
+          }
           // typeof x === "string", either way round
           const checked =
             typeofString(n.left, n.right) ?? typeofString(n.right, n.left);
@@ -1378,6 +1400,18 @@ export class PropsInference {
         return undefined;
       case "Property":
         if (n.computed) this.use(n.key, scope);
+        if (n.computed && this.inSpread && n.key.type === "TemplateLiteral")
+          for (const e of n.key.expressions) {
+            // key.type.toLowerCase(): it's key.type that must fit in a name
+            const of =
+              e.type === "CallExpression" &&
+              e.callee.type === "MemberExpression" &&
+              e.callee.object.type !== "Super"
+                ? e.callee.object
+                : e;
+            const named = this.use(of, scope);
+            if (named) named.oneOf ??= NAME_PARTS;
+          }
         this.use(n.value, scope);
         return undefined;
       case "Literal":
@@ -1707,6 +1741,16 @@ function isMathCall(n: AnyNode, scope: Scope): boolean {
     n.property.type === "Identifier" &&
     (n.property.name === "min" || n.property.name === "max")
   );
+}
+
+/** `typeof x` compared with `"undefined"`: returns x. */
+function typeofUndefined(side: AnyNode, other: AnyNode): AnyNode | undefined {
+  return side.type === "UnaryExpression" &&
+    side.operator === "typeof" &&
+    other.type === "Literal" &&
+    other.value === "undefined"
+    ? side.argument
+    : undefined;
 }
 
 /** `typeof x` compared with `"string"`: returns x. */

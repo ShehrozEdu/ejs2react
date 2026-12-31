@@ -36,6 +36,15 @@ describe("values only handed to a function on the server (ADR-070)", () => {
     });
   });
 
+  it("asked whether it's there: that's all the page knows", () => {
+    const r = seal(
+      infer(
+        "<% if (typeof v.a !== 'undefined' && v.b != null) { %><%= fmt(v.a) %><%= fmt(v.b) %><% } %>",
+      ),
+    );
+    expect(r.sealed).toEqual(["a", "b"]);
+  });
+
   it.each([
     ["printed", "<%= fmt(v.a) %><%= v.a %>"],
     ["compared", "<%= fmt(v.a) %><% if (v.a > 1) { %>x<% } %>"],
