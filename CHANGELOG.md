@@ -3,11 +3,18 @@
 ## Unreleased
 
 - **Security fix: a form could be sent before the page's own script was ready.** On a converted page, a very quick click on "Sign in" could send the form without its script: as a GET, with the password in the address. Clicks on buttons and forms now wait for the page's scripts. Convert again if a script of yours sends a form.
-- **Translations and other server-only functions:** a page that calls `t("login.title")` can be React now. The server sends the page the answers it needs, never the function or the language files. A function that hides page data (`gravatar(user.email)`) or gives a list or an object keeps its page EJS, and the report says why.
+- **Translations and other server-only functions:** a page that calls `t("login.title")` can be React now. The server sends the page the answers it needs, never the function or the language files. A function that hides page data (`gravatar(user.email)`) keeps its page EJS. A list or an object works too: only the fields the page reads are sent.
 - Fixed: a page with an icon link after a stylesheet wasn't proven. `autocorrect`, `hreflang`, `popovertarget` and other rarer attributes get the names React's types accept.
 - `verify --app` doesn't add a page that calls a function the browser doesn't have.
 - **Servers written in TypeScript:** `convert` reads `app.ts`, follows `./x.js` imports and tsconfig `paths`, and keeps your types and scripts.
 - Routes under a constant (`BASE_URL + "/users"`) and routers exported by name are listed. `http.createServer(app)` is recognised.
+- **HTML mistakes:** a page with one `</div>` too many or too few is converted the way browsers read it, with a warning that names the line.
+- **Fixed: scripts that measure the page.** Styles with a CSS `transition` were still moving when the page's script ran, so it got wrong sizes. `document.readyState` is `"loading"` until the page's scripts have run, like in EJS.
+- **Fixed: files served from `node_modules`** (`express.static("node_modules/bootstrap/dist")`) were a 404 in the converted app.
+- **Fixed: a page that reads `process.env.X` or `global.x`** passed the proof and then broke in the browser.
+- Routes in files that the app loads from a folder are found.
+- The space before a `<div class="inline-flex">` stays.
+- Attributes React's types don't know, dates subtracted from each other, `JSON.parse()` and `encodeURIComponent()` no longer keep a page EJS.
 
 ## 0.1.3
 

@@ -585,7 +585,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision (server):** it already renders the EJS page to see which fields it reads (ADR-052). It now also notes what each function answered, by its arguments: `{ t: { '["login.title"]': ["Sign in"] } }`. That table goes with the page's data. The function, its other texts and the language files stay.
 - **Decision (browser):** the component still calls `t("login.title")`. It gets a stand-in that looks the answer up (`answers.ts`, the same file on Vite and Next.js).
 - **Decision (what may go in):** page data only goes into translation functions (`t`, `__`, `gettext`…, by name). `gravatar(user.email)` prints a hash; a component that calls it would need the address, and the EJS page never showed that. Every other function's arguments must be written in the template, or the page stays EJS.
-- **Decision (what may come out):** text, numbers and booleans. A list or an object keeps the page EJS. If that only shows at run time, or a function answers differently each time, that request gets the EJS page: the one just rendered, because running a one-time message again would lose it.
+- **Decision (what may come out):** text, numbers and booleans. A list or an object keeps the page EJS (changed in ADR-064: they're sent too, filtered). If that only shows at run time, or a function answers differently each time, that request gets the EJS page: the one just rendered, because running a one-time message again would lose it.
 - **Decision (proof):** React is rendered with the same tables. A call that EJS didn't make fails the proof.
 - **Alternatives:** send the language files (all texts, also those of admin pages; and only for i18next); a request per call (slow, and a component can't wait for it); answers in the order of the calls (React renders partials later than EJS does).
 - **Also fixed:** three things that held back DVinyl's login page: the order of an icon link and stylesheets in `<head>`, `texts[error]` typed as a boolean, and `autocorrect`.
@@ -599,3 +599,29 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision (Next.js):** its HTML is there even before React, so the code that keeps the clicks is a small script in `<head>`, with the nonce when the app has a strict policy. A page without scripts of its own isn't held.
 - **Alternatives:** hide the page until its scripts have run (every page appears later); run the scripts before the stylesheets (the bugs of ADR-060 again); keep forms only (a button whose script opens a dialog would do nothing).
 - **Limit:** a script that never finishes loading keeps the buttons waiting too.
+
+## ADR-064: Server-only functions may answer with lists and objects
+
+- **Context:** Airlink's server pages build their menu with `global.uiComponentStore.getServerMenuItems()`. ADR-062 only sent text, so those pages stayed EJS.
+- **Decision (what is sent):** a list or an object goes through the same filter as the page's data (ADR-052): the server wraps the answer while the EJS page renders, and sends only the fields and items this page read, for this visitor. Called twice with the same arguments, both reads are put together.
+- **Decision (what isn't):** answers with a date or a function in them, a class of the app's, or a list that differs from call to call. Then the visitor gets the EJS page. The rule for what goes in stays: page data only into translation functions.
+- **Decision (Node's globals):** an EJS template also sees Node's own `global` and `process`, and whatever the app puts there. If a page reads one that isn't in its data, the server takes it from there, again only the fields it reads (`process.env.NAME`, not the rest of the environment). Before, such a page passed the proof and then broke in the browser.
+- **Alternatives:** send the whole answer (menu items may hold more than the page shows); let the browser ask for it (a request per call).
+
+## ADR-065: HTML mistakes are read as browsers read them
+
+- **Context:** 20 of Airlink's 87 pages have one `</div>` too many or too few. Browsers show them fine, and we refused them.
+- **Decision:** for `div`, `section`, `main` and other plain blocks, at the top level of a page: a closing tag that closes nothing is ignored, and an element left open closes with the one around it. That's the HTML standard's own rule. The report says so for each one (`REPAIRED_HTML`, with the line).
+- **Still an error:** inside an `if` or a loop (the tag may belong outside it), and for `<p>`, `<b>`, tables and others with rules of their own. A partial on its own too: it may close what its page opened, so it's put into the page first.
+- **Why it's safe:** the proof reads the original with a parser that follows the standard, so a wrong guess shows up as a difference.
+- **Also:** when a page stays unbalanced, the message names the real place. Before, it blamed the footer that closes `<body>`.
+
+## ADR-066: What running Airlink in Chrome showed
+
+- **Routes loaded from a folder:** Airlink reads `src/modules/` and mounts every file it finds. The scan now follows such a loader: 154 routes instead of 0.
+- **Packages served by path:** `express.static("node_modules/monaco-editor/min")` found nothing, because npm puts a workspace's packages one level up. For apps that do this, a `postinstall` script links those packages into `apps/server/node_modules`. Alternative: npm's `install-strategy=nested`, which copies every package's own dependencies again.
+- **Transitions:** the page is drawn before its stylesheets arrive, so everything with a CSS `transition` slid into place, and a script that measured it got a size from halfway. They're finished before the scripts run.
+- **`document.readyState`** says `"loading"` while the page's scripts run, as it did on the EJS page. A script that starts at once when the page is ready now starts after the others again.
+- **Space next to an inline box:** the space before `<div class="inline-flex">` is visible, so it stays, in the page and in the proof. Known from the class (Tailwind, Bootstrap) or the `style`; a rule in a stylesheet isn't seen.
+- **Types:** attributes React's types don't know (`searchdata="…"`) go in through a spread. `JSON.parse(x)`, `encodeURIComponent(x)`, `x.slice()` next to text methods, `sort((a, b) => …)`, `new Date() - new Date(x)` and `x ? list() : []` are understood.
+- **Limit:** spaces with a line break just inside an element are dropped (ADR-020). Inside `<form style="display: inline">` that's 5 pixels.
