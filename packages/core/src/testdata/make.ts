@@ -33,11 +33,16 @@ export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
  * - all false: everything is there, but every boolean is false and number 0
  * - empty lists: everything is there, but lists inside objects have no items
  *
+ * - words 1, 2…: like full, but a value the page compares (`status ===
+ *   "paid"`) is one of those words, each of them once
+ *
  * "empty" can't reach inside an object: `order.paid` was true in the first
  * three, so `<% if (order.paid) %>` never took its else branch.
  */
 const MODES = ["full", "empty", "single", "all false", "empty lists"] as const;
 type Mode = (typeof MODES)[number];
+/** The most sets of words: more says little new, and takes long. */
+const MAX_WORDS = 24;
 
 /** The trees around a value: the type each name stands for, and how deep we are. */
 type Trees = ReadonlyMap<string, { type: Inferred; depth: number }>;
@@ -45,7 +50,13 @@ type Trees = ReadonlyMap<string, { type: Inferred; depth: number }>;
  * What's around a value: its trees, which item of a list it's in, and
  * whether it's inside an object (not a prop of the page itself).
  */
-type Around = { trees: Trees; nth: number; inside?: boolean };
+type Around = {
+  trees: Trees;
+  nth: number;
+  inside?: boolean;
+  /** Which of the words a value is compared with to use. */
+  word?: number;
+};
 const NOTHING: Around = { trees: new Map(), nth: 0 };
 /** A tree in the test data: the root, its children and theirs. */
 const TREE_DEPTH = 3;
@@ -63,16 +74,52 @@ export function makeDatasets(
   { quotes = true }: { quotes?: boolean } = {},
 ): Dataset[] {
   const seen = new Set<string>();
-  return MODES.flatMap((mode, i) => {
-    const made = makeShape(shape, mode);
+  const words = Math.min(MAX_WORDS, mostWords(shape));
+  const sets: { name: string; mode: Mode; around: Around }[] = [
+    ...MODES.map((mode) => ({ name: mode, mode, around: NOTHING })),
+    ...Array.from({ length: words }, (_, word) => ({
+      name: `words ${word + 1}`,
+      mode: "full" as const,
+      around: { ...NOTHING, word },
+    })),
+  ];
+  return sets.flatMap(({ name, mode, around }, i) => {
+    const made = makeShape(shape, mode, around);
     const data = quotes ? made : (withoutQuotes(made) as typeof made); // the same shape
     const text = JSON.stringify(data, (_, v: unknown) =>
       v === undefined ? "(undefined)" : typeof v === "function" ? "(f)" : v,
     );
     if (i >= 3 && seen.has(text)) return [];
     seen.add(text);
-    return [{ name: mode, data }];
+    return [{ name, data }];
   });
+}
+
+/** The longest list of words one value is compared with. */
+function mostWords(shape: Shape): number {
+  const of = (t: Inferred): number => {
+    switch (t.kind) {
+      case "string":
+        return Math.max(t.values?.length ?? 0, t.json ? of(t.json) : 0);
+      case "number":
+      case "printable":
+        return t.values?.length ?? 0;
+      case "array":
+        return of(t.of);
+      case "function":
+        return t.result ? of(t.result) : 0;
+      case "object":
+        return Math.max(mostWords(t.fields), t.index ? of(t.index) : 0);
+      case "unknown":
+      case "boolean":
+      case "date":
+      case "self":
+        return 0;
+      default:
+        return assertNever(t);
+    }
+  };
+  return Math.max(0, ...Object.values(shape).map((f) => of(f.type)));
 }
 
 function withoutQuotes(value: unknown): unknown {
@@ -148,6 +195,9 @@ function makeValue(
   key: string,
   around: Around = NOTHING,
 ): unknown {
+  // items of one list get different words
+  if (around.word !== undefined && "values" in t && t.values)
+    return t.values[(around.word + around.nth) % t.values.length];
   switch (t.kind) {
     case "self": {
       const tree = around.trees.get(t.id);
@@ -185,7 +235,11 @@ function makeValue(
       );
     case "function": {
       // `if (can("edit"))`, `price("a") > 5`: both ways
-      if (t.result?.kind === "boolean" || t.result?.kind === "number") {
+      if (
+        t.result?.kind === "boolean" ||
+        t.result?.kind === "number" ||
+        (around.word !== undefined && t.result && "values" in t.result)
+      ) {
         const result = makeValue(t.result, mode, key, around);
         return () => result;
       }

@@ -25,6 +25,7 @@ import {
   viewEntry,
   viewImport,
   viewName,
+  forApp,
 } from "./register";
 import { globalScripts, type DetectedLibrary } from "./libraries";
 import { minimumNode } from "./node-version";
@@ -227,7 +228,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   );
   out.set(
     "apps/server/ejs2react/views.json",
-    `${JSON.stringify({ webDist: "../web/dist", views: viewProps }, null, 2)}\n`,
+    `${JSON.stringify({ webDist: "../web/dist", views: viewProps }, forApp, 2)}\n`,
   );
 
   const deps = serverDependencies(input.files);

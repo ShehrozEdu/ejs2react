@@ -73,6 +73,8 @@ class Facts {
   compared = false;
   /** Read from (`x.name`) outside any check of x: it must be there. */
   unguarded = false;
+  /** What the template compares it with: `status === "paid"`. */
+  readonly values = new Set<string | number>();
   /** Written in the template: `const links = [{ text: user.name }]`. */
   literal = false;
 
@@ -1382,6 +1384,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   if (into === from || seen.has(from)) return;
   seen.add(from);
   for (const h of from.hints) into.hints.add(h);
+  for (const v of from.values) into.values.add(v);
   into.tested ||= from.tested;
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
@@ -1450,6 +1453,7 @@ function applyInferred(
     case "function":
     case "date":
       f.hints.add(t.kind);
+      if ("values" in t) for (const v of t.values ?? []) f.values.add(v);
       if (t.kind === "function") {
         f.takesData ||= t.takesData === true;
         if (t.result)
@@ -1618,9 +1622,13 @@ function compareWith(
     f.hints.add("null");
     if (loose) f.tested = true;
     else f.hints.add("strictNull");
-  } else if (typeof other.value === "string") f.hints.add("string");
-  else if (typeof other.value === "number") f.hints.add("number");
-  else if (typeof other.value === "boolean") f.hints.add("boolean");
+  } else if (typeof other.value === "string") {
+    f.hints.add("string");
+    f.values.add(other.value);
+  } else if (typeof other.value === "number") {
+    f.hints.add("number");
+    f.values.add(other.value);
+  } else if (typeof other.value === "boolean") f.hints.add("boolean");
 }
 
 /** The trees being resolved right now: meeting one again is a "self". */
@@ -1633,6 +1641,13 @@ function resolve(f: Facts): Inferred {
       : { kind: "self", id: f.id };
   resolving.add(f);
   const known = resolveKind(f);
+  if (
+    f.values.size > 0 &&
+    (known.kind === "string" ||
+      known.kind === "number" ||
+      known.kind === "printable")
+  )
+    known.values = [...f.values];
   const type = f.opaque === undefined ? known : asOpaque(known, f.opaque);
   resolving.delete(f);
   if (type.kind === "object" && f.id !== undefined && refersTo(type, f.id))
@@ -1695,6 +1710,9 @@ function resolveKind(f: Facts): Inferred {
     return h.has("printable") || h.has("string")
       ? { kind: "string" }
       : { kind: "date" };
+  // `range == 30 || range === ""`: it's one or the other
+  const kinds = new Set([...f.values].map((v) => typeof v));
+  if (kinds.size > 1) return { kind: "printable", used: true };
   if (h.has("number")) return { kind: "number" };
   if (h.has("string")) return { kind: "string" };
   if (h.has("boolean")) return { kind: "boolean" };

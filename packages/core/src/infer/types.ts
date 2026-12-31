@@ -15,15 +15,20 @@ export type Inferred =
    * `oneOf`: it names a partial, so test data must use one of these.
    * `json`: read with `JSON.parse(x)`, so it holds this, as JSON.
    */
-  | { kind: "string"; oneOf?: readonly string[]; json?: Inferred }
-  | { kind: "number" }
+  | {
+      kind: "string";
+      oneOf?: readonly string[];
+      json?: Inferred;
+      values?: Values;
+    }
+  | { kind: "number"; values?: Values }
   | { kind: "boolean" }
   /**
    * Only ever printed (`<%= x %>`): string or number, we can't tell which.
    * `used`: also tested, compared or given to a function, so the server must
    * send the value itself and not the text EJS prints for it.
    */
-  | { kind: "printable"; opaque?: string; used?: boolean }
+  | { kind: "printable"; opaque?: string; used?: boolean; values?: Values }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
   /**
@@ -59,6 +64,12 @@ export type Inferred =
    */
   | { kind: "self"; id: string };
 
+/**
+ * What the template compares a value with (`status === "paid"`). The test
+ * data uses each of them, or the proof would never see that part of the page.
+ */
+export type Values = readonly (string | number)[];
+
 /** `nullable`: compared with null (`x !== null`), so `T | null`. */
 export type Field = { type: Inferred; optional: boolean; nullable?: boolean };
 
@@ -78,11 +89,21 @@ export function mergeInferred(
   /** How two objects' fields merge: `combineShapes` for the same data. */
   fields: (a: Shape, b: Shape) => Shape = mergeShapes,
 ): Inferred {
-  const merged = mergeKinds(a, b, fields);
+  const merged = withValues(mergeKinds(a, b, fields), a, b);
   const by = opaqueBy(a) ?? opaqueBy(b);
   const out = by === undefined ? merged : asOpaque(merged, by);
   return isWhole(a) || isWhole(b) ? asWhole(out) : out;
 }
+
+/** The words either side is compared with, on what became of the two. */
+function withValues(t: Inferred, a: Inferred, b: Inferred): Inferred {
+  if (t.kind !== "string" && t.kind !== "number" && t.kind !== "printable")
+    return t;
+  const values = new Set([...valuesOf(a), ...valuesOf(b)]);
+  return values.size > 0 ? { ...t, values: [...values] } : t;
+}
+
+const valuesOf = (t: Inferred): Values => ("values" in t && t.values) || [];
 
 const opaqueBy = (t: Inferred): string | undefined =>
   t.kind === "object" || t.kind === "printable" ? t.opaque : undefined;

@@ -49,8 +49,15 @@ export const viewImport = (
   folder = "pages",
 ): string => `import ${name} from "./${folder}/${module}";`;
 
+/**
+ * For JSON.stringify: props as the app needs them, without the words the
+ * template compares a value with. Those are for the test data only.
+ */
+export const forApp = (key: string, value: unknown): unknown =>
+  key === "values" && Array.isArray(value) ? undefined : value;
+
 export const viewEntry = (template: string, name: string, props: Shape) =>
-  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props)},\n  },`;
+  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props, forApp)},\n  },`;
 
 /**
  * views.ts with one more page. `undefined` when the file doesn't look like
