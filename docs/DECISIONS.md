@@ -625,3 +625,18 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Space next to an inline box:** the space before `<div class="inline-flex">` is visible, so it stays, in the page and in the proof. Known from the class (Tailwind, Bootstrap) or the `style`; a rule in a stylesheet isn't seen.
 - **Types:** attributes React's types don't know (`searchdata="…"`) go in through a spread. `JSON.parse(x)`, `encodeURIComponent(x)`, `x.slice()` next to text methods, `sort((a, b) => …)`, `new Date() - new Date(x)` and `x ? list() : []` are understood.
 - **Limit:** spaces with a line break just inside an element are dropped (ADR-020). Inside `<form style="display: inline">` that's 5 pixels.
+
+## ADR-067: express-ejs-layouts, and what four unseen apps got wrong
+
+- **Context:** four apps we'd never seen, converted once with the tool as it was: 18 of 68 pages (Skyport 7 of 42, UniFi Voucher 2 of 11, TradeByte 9 of 15), and DynamoDB Admin wasn't recognised. TradeByte's 9 were wrong: it puts its pages in a layout with the package `express-ejs-layouts`, which we didn't know. We proved each page without its layout, and a link in the app showed the page's JSON. `ejs2react check` saw it; `convert` alone said "Verified".
+- **Decision (convert):** the scan reads `app.set("layout", …)`, the `layout` of each `res.render`, and `extractScripts`, `extractStyles` and `extractMetas`. The page goes into its layout, as with Handlebars (ADR-044), with `contentFor` parts and moved scripts where the layout prints them. Layout files aren't pages. A layout computed at runtime keeps the page EJS.
+- **Decision (server):** `views.json` says which layout a page was converted with. If a request asks for another one, it gets the EJS page.
+- **Decision (proof):** the old side does what the package does. A test compares it with the real package.
+- **Callbacks:** `res.render(view, data, callback)` gives the callback the EJS page's HTML. Before, an email made this way held our React page. If the app then sends exactly that HTML, the browser gets React.
+- **Finding the app:** `require("express")()` and `given || express()`. Routes that a function adds to the app it's given (`setup(app)`).
+- **Pages:** `texts[language]` with a key from a list. `include("components/nav")` found from the views folder. Content after `</body>` goes in the element that's still open, as in browsers. Closing tags like `</li>` that close nothing are ignored. Attributes from a template literal or a variable.
+- **Alpine.js:** React can't write `@click`, so it becomes `x-on:click`, its long form. Only when the page uses Alpine: Vue has `@click` too.
+- **`href="<%- id %>"`:** a quote in the data ends the attribute in the old page, and React keeps it inside. The test data for such a page has no quotes, and the report warns.
+- **Now:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13 (its two layouts don't count as pages any more), DynamoDB Admin 0 of 7.
+- **Stays EJS:** a `<div>` opened in an `if` and never closed; page data in server functions (`timeConvert(voucher)`); an extra `</div>` in a page that closes its layout's; types of lists written in the template (DynamoDB Admin).
+- **Not checked:** these four apps weren't started or compared in Chrome. The layouts were, with a small app of ours.

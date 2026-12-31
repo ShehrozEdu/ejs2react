@@ -102,6 +102,17 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-31: four unseen apps, the first try
+
+- **Done:** ADR-067, on the local branch `typescript-servers`.
+- **The first try, without touching the tool:** 18 of 68 pages in three apps; the fourth wasn't recognised. 9 of those 18 were wrong (the layout was missing).
+- **After the fixes:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13, DynamoDB Admin 0 of 7. Our own test apps are the same in Chrome as before.
+- **Not verified:** the four apps weren't started or compared in Chrome.
+- **TS concepts:** `Readonly<Record<Taken, RegExp>>` (a table with exactly these keys), a type for a package without types (`declare module`, `vendor/express-ejs-layouts.d.ts`), `Parameters<typeof f>[1]`, a labelled tuple as a return type (`[taken: Node[], rest: Node[]]`).
+- **Tests:** 691 (394 core, 297 CLI), `npm run check`'s four parts green.
+- **Next task:** compare Skyport and TradeByte in Chrome, then release 0.1.4 (the developer approves). After that another unseen app: the first try is the score that counts.
+- **Recap question:** why did the proof say "equal" for TradeByte's pages while the app was broken?
+
 ### 2026-12-31: Airlink Panel and a small shop
 
 - **Done:** ADR-064, 065 and 066, on the local branch `typescript-servers`. We fixed our tool, not the apps.

@@ -15,6 +15,10 @@
 - Routes in files that the app loads from a folder are found.
 - The space before a `<div class="inline-flex">` stays.
 - Attributes React's types don't know, dates subtracted from each other, `JSON.parse()` and `encodeURIComponent()` no longer keep a page EJS.
+- **Fixed: apps with `express-ejs-layouts`.** Pages were converted without their layout and marked as verified, and links between them showed raw data. The layout is part of the page now, with `contentFor` and `extractScripts`.
+- **Fixed: `res.render(view, data, callback)`.** The callback (for an email, say) got the React page instead of the HTML.
+- Apps that start with `require("express")()`, and routes added by a function that gets the app, are found.
+- Partials that EJS finds from the views folder, Alpine's `@click`, `texts[language]`, and attributes from a template literal are converted.
 
 ## 0.1.3
 
