@@ -9,7 +9,34 @@
  * `opaque`: given to a function ejs2react can't read (its name). If it's an
  * object, that function may need fields nothing else mentions.
  */
-export type Inferred =
+export type Inferred = InferredKind & Given;
+
+/**
+ * Evidence for `sealProps`: the page's functions this value goes into, as
+ * "function:position#value" (`fmt(x.minutes)`: "fmt:0#7"). `open`: the page also does
+ * something else with it than that, or testing whether it's there.
+ * `sealed`: `sealProps` decided the browser gets a placeholder for it.
+ */
+export type Given = {
+  given?: readonly string[];
+  open?: boolean;
+  sealed?: boolean;
+};
+
+/**
+ * What goes into a function, by position. `refs`: a value of the page's data
+ * as it is ("fmt:0#7", see `Given`). `constant`: something the template says
+ * itself. `data`: anything else.
+ */
+export type Calls = {
+  refs: readonly string[];
+  constant: readonly number[];
+  data: readonly number[];
+  /** `fmt(...xs)`: which position gets what isn't known. */
+  spread?: boolean;
+};
+
+type InferredKind =
   | { kind: "unknown"; whole?: boolean }
   /**
    * `oneOf`: it names a partial, so test data must use one of these.
@@ -37,7 +64,12 @@ export type Inferred =
    * (`gravatar(user.email)`), not only what the template says itself
    * (`t("login.title")`).
    */
-  | { kind: "function"; result?: Inferred; takesData?: boolean }
+  | {
+      kind: "function";
+      result?: Inferred;
+      takesData?: boolean;
+      calls?: Calls;
+    }
   | { kind: "array"; of: Inferred; whole?: boolean }
   /**
    * `orString`: the value may also be a plain string, e.g. a list of
@@ -89,10 +121,51 @@ export function mergeInferred(
   /** How two objects' fields merge: `combineShapes` for the same data. */
   fields: (a: Shape, b: Shape) => Shape = mergeShapes,
 ): Inferred {
-  const merged = withValues(mergeKinds(a, b, fields), a, b);
+  const merged = withGiven(withValues(mergeKinds(a, b, fields), a, b), a, b);
   const by = opaqueBy(a) ?? opaqueBy(b);
   const out = by === undefined ? merged : asOpaque(merged, by);
   return isWhole(a) || isWhole(b) ? asWhole(out) : out;
+}
+
+/** Where either side's value goes. Used by one side only: open. */
+function withGiven(t: Inferred, a: Inferred, b: Inferred): Inferred {
+  const rest = withoutEvidence(t);
+  const given = new Set([...(a.given ?? []), ...(b.given ?? [])]);
+  const elsewhere = [a, b].some(
+    (x) => x.open === true || (given.size > 0 && !x.given && isUsed(x)),
+  );
+  return {
+    ...rest,
+    ...(given.size > 0 ? { given: [...given] } : {}),
+    ...(elsewhere ? { open: true } : {}),
+  };
+}
+
+/** The type alone, without where its value goes. */
+export function withoutEvidence(t: Inferred): Inferred {
+  const out = { ...t };
+  delete out.given;
+  delete out.open;
+  return out;
+}
+
+const isUsed = (t: Inferred): boolean => t.kind !== "unknown";
+
+/** Two templates that call the same function. */
+export function mergeCalls(
+  a: Calls | undefined,
+  b: Calls | undefined,
+): Calls | undefined {
+  if (!a || !b) return a ?? b;
+  const all = <T>(x: readonly T[], y: readonly T[]): T[] => [
+    ...new Set([...x, ...y]),
+  ];
+  return {
+    refs: all(a.refs, b.refs),
+    constant: all(a.constant, b.constant),
+    data: all(a.data, b.data),
+    ...(a.spread || b.spread ? { spread: true } : {}),
+  };
 }
 
 /** The words either side is compared with, on what became of the two. */
@@ -191,6 +264,8 @@ function mergeKinds(
         : (a.result ?? b.result);
     if (result) out.result = result;
     if (a.takesData || b.takesData) out.takesData = true;
+    const calls = mergeCalls(a.calls, b.calls);
+    if (calls) out.calls = calls;
     return out;
   }
   if (a.kind === "printable" && b.kind === "printable")

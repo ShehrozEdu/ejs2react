@@ -52,6 +52,21 @@ export default function B(props: { n: number; key2: string; x: unknown }) {
     expect(r.casts).toBe(4);
   });
 
+  it("a list that starts empty", async () => {
+    const r = await relax(
+      "list.tsx",
+      `export default function L({ xs }: { xs: any[] }) {
+  let names = [];
+  try { xs.forEach((x) => { names.push(x.name); }); } catch { names = []; }
+  return <ul>{names.map((n) => <li key={n}>{n}</li>)}</ul>;
+}
+`,
+    );
+    expect(r.issues).toEqual([]);
+    expect(r.code).toContain("let names: any[] = [];");
+    expect(r.casts).toBe(1);
+  });
+
   it("an error it can't repair: the file stays as it was", async () => {
     const code = `export default function C(p: { u?: { n: string } }) {
   return <p>{p.u.n}{missing}</p>;

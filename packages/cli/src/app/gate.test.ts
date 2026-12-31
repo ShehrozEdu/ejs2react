@@ -25,6 +25,7 @@ app.locals.describe = require("describe-user");
 app.get("/", (req, res) => res.render("good", { title: "x" }));
 app.get("/count", (req, res) => res.render("count"));
 app.get("/badge", (req, res) => res.render("badge", { user: { id: 1 } }));
+app.get("/plus", (req, res) => res.render("plus", { user: { id: 1 } }));
 app.get("/newest", (req, res) => res.render("newest"));
 app.get("/bool", (req, res) => res.render("bool", { n: 1 }));
 app.get("/who", (req, res) => res.render("who", { user: { name: "a", age: 3 } }));
@@ -36,8 +37,10 @@ app.listen(3000);`,
   // helpers that need the server's database: their answers can be sent…
   "views/count.ejs":
     "<p><%= countAll() %></p><% if (canEdit('x')) { %><a href='/edit'>Edit</a><% } %>",
-  // …not when the browser would need data the page doesn't show…
+  // …also when data goes in: the browser gets a placeholder for it (ADR-070)…
   "views/badge.ejs": "<p><%= badge(user.id) %></p>",
+  // …not when it would need data the page doesn't show…
+  "views/plus.ejs": "<p><%= badge(user.id * 2) %></p>",
   // …or when the answer is a date
   "views/newest.ejs": "<p><%= newest().getFullYear() %></p>",
   // EJS prints true/false, React prints nothing: not the same page
@@ -84,7 +87,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
   it("says why each other page stays EJS", () => {
     expect(output).toContain("✔ views/good.ejs → apps/web/src/pages/Good.tsx");
     expect(output).toMatch(
-      /badge\.ejs\n.*stays an EJS page.*it calls badge\(\), which only exists on the server, with the page's data/,
+      /plus\.ejs\n[\s\S]*?badge\(\): it's given data the page doesn't show[\s\S]*?stays an EJS page/,
     );
     expect(output).toMatch(
       /newest\.ejs\n.*stays an EJS page.*it calls newest\(\), .*gives a date/,
@@ -96,7 +99,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
       /who\.ejs\n.*stays an EJS page.*it gives user to describe\(\)/,
     );
     expect(output).toMatch(/types\.ejs\n.*stays an EJS page.*type error/);
-    expect(output).toContain("3 of 8 pages are React now");
+    expect(output).toContain("4 of 9 pages are React now");
   });
 
   it("a server-only function whose answers can be sent: React (ADR-062)", () => {
@@ -115,6 +118,17 @@ describe("only good pages go into the React app (ADR-049)", () => {
     expect(read("apps/web/src/helpers.ts")).not.toContain("countAll");
   });
 
+  it("data only a server function gets is sealed (ADR-070)", () => {
+    const config = JSON.parse(read("apps/server/ejs2react/views.json")) as {
+      views: Record<string, unknown>;
+    };
+    expect(config.views["views/badge.ejs"]).toMatchObject({
+      props: { user: { type: { fields: { id: { type: { sealed: true } } } } } },
+      answers: { badge: { sealedAt: [0] } },
+    });
+    expect(read("apps/web/src/views.ts")).not.toMatch(/"given"|"calls"|#\d/);
+  });
+
   it("a page that's right but for its types goes in, and the report says so", () => {
     expect(read("apps/web/src/pages/Loose.tsx")).toContain(
       '(size as any) === "none"',
@@ -125,7 +139,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
   it("neither the React app nor the server knows them; the drafts are outside the app", () => {
     const views = read("apps/web/src/views.ts");
     expect(views).toContain("views/good.ejs");
-    expect(views).not.toMatch(/(badge|newest|bool|who|types)\.ejs/);
+    expect(views).not.toMatch(/(plus|newest|bool|who|types)\.ejs/);
     expect(
       Object.keys(
         (
@@ -134,7 +148,12 @@ describe("only good pages go into the React app (ADR-049)", () => {
           }
         ).views,
       ),
-    ).toEqual(["views/count.ejs", "views/good.ejs", "views/loose.ejs"]);
+    ).toEqual([
+      "views/badge.ejs",
+      "views/count.ejs",
+      "views/good.ejs",
+      "views/loose.ejs",
+    ]);
     expect(read("ejs2react-drafts/Bool.tsx")).toContain("function Bool");
     expect(read("MIGRATION_REPORT.html")).toContain("It stays an EJS page");
   });

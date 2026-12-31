@@ -366,11 +366,12 @@ class AnswerError extends UntypedError {}
  * The answers the page got from its server-only functions, for the browser
  * to look up. Only what this page asked, for this request; never the function.
  * - `wanted`: "t" or "i18n.t" → what the page does with its answers
- * - `calls`, `reads`: from `readBy`
+ * - `calls`, `reads`, `html`: from `readBy`
+ * - `seals`: the placeholders the data got (`sealFields`)
  * The browser gets { t: { '["login.title"]': ["Sign in"] } }. An answer sits
  * in a list, so that undefined ([]) isn't taken for null.
  */
-function takeAnswers(data, wanted, calls, reads) {
+function takeAnswers(data, wanted, { calls, reads, html }, seals) {
   const out = {};
   for (const [path, type] of Object.entries(wanted)) {
     const known = callsOf(data, path, calls);
@@ -378,6 +379,7 @@ function takeAnswers(data, wanted, calls, reads) {
     const { answers, objects, problem } = known;
     if (problem) throw new AnswerError(`${path}(): ${problem}`);
     const table = {};
+    const keyFor = (key) => sealKey(key, path, type, seals, html);
     for (const [key, answer] of answers) {
       let sent = answer;
       // EJS prints true as "true", React prints nothing. Fine when the page
@@ -389,13 +391,106 @@ function takeAnswers(data, wanted, calls, reads) {
           );
         sent = String(answer);
       }
-      table[key] = sent === undefined ? [] : [sent];
+      table[keyFor(key)] = sent === undefined ? [] : [sent];
     }
     for (const [key, { given }] of objects)
-      table[key] = [takeObject(path, type, given, reads)];
+      table[keyFor(key)] = [takeObject(path, type, given, reads)];
     out[path] = table;
   }
   return out;
+}
+
+/**
+ * Placeholders for values the page only hands to a function here (ADR-070):
+ * the browser looks the answer up with one, and never gets the value. The
+ * same value has the same one, for this request only.
+ */
+class Seals {
+  constructor() {
+    this.known = new Map();
+  }
+
+  /** What's empty stays: the page may test whether it's there. */
+  of(value) {
+    const json = value ? JSON.stringify(value) : "null";
+    if (json === "null") return value;
+    let seal = this.known.get(json);
+    if (seal === undefined) {
+      seal = `ejs2react:hidden:${this.known.size + 1}`;
+      this.known.set(json, seal);
+    }
+    return seal;
+  }
+}
+
+/** Put them in the data `pickFields` gave, where the types say `sealed`. */
+function sealFields(picked, fields, seals, trees = {}) {
+  for (const [key, field] of Object.entries(fields))
+    if (Object.hasOwn(picked, key))
+      picked[key] = sealValue(picked[key], field.type, seals, trees);
+  return picked;
+}
+
+function sealValue(value, type, seals, trees) {
+  if (type.sealed) {
+    // the page took it for a text or a number, and it isn't
+    if (value !== null && typeof value === "object") throw new UntypedError();
+    return seals.of(value);
+  }
+  if (value === null || typeof value !== "object" || type.whole) return value;
+  if (type.kind === "self")
+    return trees[type.id]
+      ? sealValue(value, trees[type.id], seals, trees)
+      : value;
+  if (type.kind === "array")
+    return Array.isArray(value)
+      ? value.map((v) => sealValue(v, type.of, seals, trees))
+      : value;
+  // (nothing in a lookup table is ever sealed)
+  if (type.kind !== "object" || type.index) return value;
+  if (type.id) trees = { ...trees, [type.id]: type };
+  return sealFields(value, type.fields, seals, trees);
+}
+
+/**
+ * A call's arguments as the browser has them. Data that isn't sealed must be
+ * something the old page showed this visitor: `gravatar(user.email)` prints
+ * a hash, and the address may not leave the server for it.
+ */
+function sealKey(key, path, type, seals, html) {
+  if (!type.sealedAt && !type.shownAt) return key;
+  const args = JSON.parse(key);
+  for (const i of type.shownAt ?? [])
+    if (!isShown(args[i], html))
+      throw new AnswerError(`${path}(): it's given data the page doesn't show`);
+  for (const i of type.sealedAt ?? [])
+    if (i < args.length) args[i] = seals.of(args[i]);
+  return JSON.stringify(args);
+}
+
+const ESCAPED = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&#34;",
+  "'": "&#39;",
+};
+
+/** Is all of it in the HTML, as a word of its own? */
+function isShown(value, html) {
+  if (value === null || value === undefined || value === "") return true;
+  if (typeof value === "object")
+    return Object.values(value).every((v) => isShown(v, html));
+  const text = String(value);
+  const escaped = text.replace(/[&<>"']/g, (c) => ESCAPED[c]);
+  return hasWord(html, escaped) || (escaped !== text && hasWord(html, text));
+}
+
+function hasWord(html, word) {
+  const inWord = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  for (let i = html.indexOf(word); i >= 0; i = html.indexOf(word, i + 1))
+    if (!inWord(html[i - 1]) && !inWord(html[i + word.length])) return true;
+  return false;
 }
 
 /** What a function in the data ("i18n.t") was asked, or undefined: nothing. */
@@ -552,6 +647,8 @@ function plain(value, reads) {
 module.exports = {
   readBy,
   pickFields,
+  sealFields,
+  Seals,
   takeAnswers,
   callsOf,
   UntypedError,

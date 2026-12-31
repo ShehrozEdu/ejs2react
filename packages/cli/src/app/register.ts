@@ -51,10 +51,19 @@ export const viewImport = (
 
 /**
  * For JSON.stringify: props as the app needs them, without the words the
- * template compares a value with. Those are for the test data only.
+ * template compares a value with (for the test data only), and without the
+ * evidence of where a value goes (`sealProps` has read it by then).
  */
 export const forApp = (key: string, value: unknown): unknown =>
-  key === "values" && Array.isArray(value) ? undefined : value;
+  ((key === "values" || key === "given") && Array.isArray(value)) ||
+  (key === "open" && value === true) ||
+  // a field with that name has a type
+  (key === "calls" && isRecord(value) && !("type" in value))
+    ? undefined
+    : value;
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null;
 
 export const viewEntry = (template: string, name: string, props: Shape) =>
   `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props, forApp)},\n  },`;

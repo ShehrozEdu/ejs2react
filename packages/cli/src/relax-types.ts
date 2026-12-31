@@ -16,6 +16,8 @@ import { typecheckFiles } from "./typecheck";
 const NO_SUCH_KEY = 7053;
 /** `style={{ enableBackground: … }}`: the object may not have that key. */
 const EXTRA_KEY = 2353;
+/** `let names = []`: a list of what? TypeScript wants to be told. */
+const ANY_LIST = 7034;
 /** "… is possibly null / undefined": a `!` says it isn't. */
 const MAY_BE_MISSING = new Set([2531, 2532, 2533, 18047, 18048, 18049]);
 /** One fix can bring up the next one, further in the same expression. */
@@ -47,7 +49,7 @@ export async function relaxTypes(paths: readonly string[]): Promise<Relaxed> {
       const edits = outermost(editsFor(source, found));
       if (edits.length === 0) continue;
       if (!before.has(file)) before.set(file, source);
-      const any = edits.filter((e) => e.after.includes(" as any")).length;
+      const any = edits.filter((e) => / as any|: any/.test(e.after)).length;
       casts.set(file, (casts.get(file) ?? 0) + any);
       writeFileSync(file, apply(source, edits));
       edited.push(file);
@@ -103,6 +105,19 @@ function editsFor(source: string, issues: readonly Issue[]): Edit[] {
     const code = Number(/^TS(\d+)/.exec(issue.message)?.[1]);
     if (!issue.loc) return [];
     const at = nodeAt(file, issue.loc.start, issue.loc.end);
+    if (code === ANY_LIST && at && ts.isVariableDeclaration(at.parent))
+      return at.parent.type
+        ? []
+        : [
+            {
+              start: at.getStart(file),
+              end: at.getEnd(),
+              before: "",
+              after: ": any[]",
+            },
+          ];
+    // said again where it's used: the line above sees to it
+    if (code === 7005) return [];
     const target =
       at && ts.isElementAccessExpression(at) && code === NO_SUCH_KEY
         ? at.expression

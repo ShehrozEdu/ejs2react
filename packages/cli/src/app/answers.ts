@@ -5,7 +5,9 @@
 import {
   assertNever,
   isHandlebars,
+  sealProps,
   type Inferred,
+  type SealedCalls,
   type Shape,
 } from "@ejs2react/core";
 import type { AppHelper } from "./helpers";
@@ -23,7 +25,8 @@ export type ServerFunction = {
  * Functions that turn a key into text in the visitor's language: i18next's
  * `t`, i18n's `__`, gettext… What goes in is a key, or a value to put in the
  * text. Any other function may hide what it's given: `gravatar(user.email)`
- * prints a hash, and React in the browser would need the address itself.
+ * prints a hash. Its data is replaced by a placeholder, or must be in the
+ * HTML the old page gave this visitor (ADR-070).
  */
 const TRANSLATORS = new Set([
   "t",
@@ -77,11 +80,13 @@ function problemOf(
   const { result } = t;
   if (result && !travels(result))
     return "which only exists on the server and gives a date or another function, which JSON can't hold";
-  const name = path.split(".").at(-1) ?? path;
-  if (t.takesData && !TRANSLATORS.has(name))
-    return "which only exists on the server, with the page's data: in React the browser would get that data itself, and the EJS page may not show it";
+  if (t.takesData && !isTranslator(path) && (!t.calls || t.calls.spread))
+    return "which only exists on the server, with a list of arguments (...xs) from the page's data: in React the browser would get that data itself, and the EJS page may not show it";
   return undefined;
 }
+
+const isTranslator = (path: string): boolean =>
+  TRANSLATORS.has(path.split(".").at(-1) ?? path);
 
 /** Whether JSON can hold it: text, or a list or an object of that (ADR-064). */
 function travels(t: Inferred): boolean {
@@ -109,13 +114,35 @@ function travels(t: Inferred): boolean {
   }
 }
 
-/** For views.json: the functions whose answers the server sends. */
-export function answeredFunctions(
-  functions: readonly ServerFunction[],
-): Record<string, Inferred> {
-  return Object.fromEntries(
-    functions.flatMap((f) =>
-      f.problem === undefined ? [[f.path, f.result]] : [],
-    ),
+/** What the page does with the answers, and what may go in (ADR-070). */
+export type Answered = Inferred & Partial<SealedCalls>;
+
+/**
+ * For views.json: the functions whose answers the server sends, and the props
+ * with `sealed` on the values the browser gets a placeholder for.
+ */
+export function answersFor(
+  template: string,
+  props: Shape,
+  helpers: readonly AppHelper[],
+): { props: Shape; answers: Record<string, Answered> } {
+  const functions = serverFunctions(template, props, helpers).filter(
+    (f) => f.problem === undefined,
   );
+  const sealed = sealProps(
+    props,
+    new Set(functions.map((f) => f.path).filter((path) => !isTranslator(path))),
+  );
+  const answers = functions.map(({ path, result }): [string, Answered] => {
+    const calls = isTranslator(path) ? undefined : sealed.functions.get(path);
+    return [
+      path,
+      {
+        ...result,
+        ...(calls?.sealedAt.length ? { sealedAt: calls.sealedAt } : {}),
+        ...(calls?.shownAt.length ? { shownAt: calls.shownAt } : {}),
+      },
+    ];
+  });
+  return { props: sealed.props, answers: Object.fromEntries(answers) };
 }

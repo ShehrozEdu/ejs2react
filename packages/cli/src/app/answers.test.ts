@@ -66,16 +66,17 @@ describe("which functions can stay on the server", () => {
     );
   };
 
-  it("page data only goes to translation functions", () => {
+  it("page data may go in; not a list of arguments nobody can follow", () => {
     const found = problems(
-      "<%= t(x.kind) %><%= i18n.__('a', { n: x.n }) %><%= asset('a.css') %><%= gravatar(user.email) %>",
+      "<%= t(x.kind) %><%= i18n.__('a', { n: x.n }) %><%= asset('a.css') %><%= gravatar(user.email) %><%= any(...xs) %>",
     );
     expect(found).toMatchObject({
       t: undefined,
       "i18n.__": undefined,
       asset: undefined,
+      gravatar: undefined,
     });
-    expect(found.gravatar).toContain("that data itself");
+    expect(found.any).toContain("that data itself");
   });
 
   it("lists and objects, not dates; not a function of each item", () => {

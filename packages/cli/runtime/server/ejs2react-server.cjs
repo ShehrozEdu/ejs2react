@@ -26,6 +26,8 @@ const path = require("node:path");
 const {
   readBy,
   pickFields,
+  sealFields,
+  Seals,
   takeAnswers,
   UntypedError,
   AnswerError,
@@ -392,13 +394,15 @@ function pageBody(app, res, view, own, frame) {
   // Its functions' answers are only known from watching the EJS page
   if (entry.answers && !seen) return { untyped: true };
   try {
+    const seals = new Seals();
+    const picked = pickFields(data, entry.props, seen?.reads);
     const body = {
       view: file,
-      data: pickFields(data, entry.props, seen?.reads),
+      data: entry.answers ? sealFields(picked, entry.props, seals) : picked,
     };
     if (seen) HTML.set(body, seen.html);
     if (entry.answers)
-      body.answers = takeAnswers(data, entry.answers, seen.calls, seen.reads);
+      body.answers = takeAnswers(data, entry.answers, seen, seals);
     return body;
   } catch (e) {
     if (!(e instanceof UntypedError)) throw e;

@@ -17,11 +17,12 @@ import {
   type SendPage,
   type Shape,
 } from "@ejs2react/core";
-import { answeredFunctions, serverFunctions } from "./answers";
+import { answersFor, type Answered } from "./answers";
 import type { AppHelper } from "./helpers";
 import { runtimeDir } from "./runtime";
 
 type Reads = WeakMap<object, { got: ReadonlySet<string> }>;
+type Seen = { html: string; reads: Reads; calls: unknown };
 type ReadsModule = {
   readBy: (
     engine: unknown,
@@ -33,7 +34,7 @@ type ReadsModule = {
       frame?: Frame;
     },
     data: object,
-  ) => { reads: Reads; calls: unknown };
+  ) => Seen;
   pickFields: (
     data: object,
     props: Shape,
@@ -41,10 +42,16 @@ type ReadsModule = {
   ) => Record<string, unknown>;
   takeAnswers: (
     data: object,
-    wanted: Record<string, Inferred>,
-    calls: unknown,
-    reads: Reads,
+    wanted: Record<string, Answered>,
+    seen: Seen,
+    seals: unknown,
   ) => Answers;
+  sealFields: (
+    picked: Record<string, unknown>,
+    props: Shape,
+    seals: unknown,
+  ) => Record<string, unknown>;
+  Seals: new () => unknown;
   callsOf: (
     data: object,
     path: string,
@@ -56,12 +63,13 @@ type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields, takeAnswers, callsOf } = require(
+const { readBy, pickFields, sealFields, Seals, takeAnswers, callsOf } = require(
   join(runtimeDir(), "server", "ejs2react-reads.cjs"),
 ) as ReadsModule;
 
 /** Every function is in the browser too: for a page a person or the AI wrote. */
-export const sendPage: SendPage = (page) => send(page, {});
+export const sendPage: SendPage = (page) =>
+  send(page, page.props ?? shapeOfData([page.data]), {});
 
 /**
  * As the converted app does it: `helpers` are in the browser, the answers of
@@ -69,18 +77,21 @@ export const sendPage: SendPage = (page) => send(page, {});
  */
 export const sendPageOf =
   (helpers: readonly AppHelper[]): SendPage =>
-  (page) =>
-    send(
-      page,
-      answeredFunctions(serverFunctions(page.entry, page.props ?? {}, helpers)),
+  (page) => {
+    const { props, answers } = answersFor(
+      page.entry,
+      page.props ?? shapeOfData([page.data]),
+      helpers,
     );
+    return send(page, props, answers);
+  };
 
 function send(
-  { entry, files, data, props, frame }: Parameters<SendPage>[0],
-  answered: Record<string, Inferred>,
+  { entry, files, data, frame }: Parameters<SendPage>[0],
+  shape: Shape,
+  answered: Record<string, Answered>,
 ): ReturnType<SendPage> {
-  const shape = props ?? shapeOfData([data]);
-  const { reads, calls } = readBy(
+  const seen = readBy(
     ejs,
     entry,
     {
@@ -100,8 +111,10 @@ function send(
     },
     data,
   );
+  const { reads, calls } = seen;
+  const seals = new Seals();
   const picked = JSON.parse(
-    JSON.stringify(pickFields(data, shape, reads)),
+    JSON.stringify(sealFields(pickFields(data, shape, reads), shape, seals)),
   ) as Record<string, unknown>;
   const sent = reviveFields(picked, shape);
   // helpers are in the browser already
@@ -113,7 +126,7 @@ function send(
       sent[key] = value;
   // the other functions aren't: only their answers
   const answers = JSON.parse(
-    JSON.stringify(takeAnswers(data, answered, calls, reads)),
+    JSON.stringify(takeAnswers(data, answered, seen, seals)),
   ) as Answers;
   for (const path of Object.keys(answered)) {
     const table = answers[path];

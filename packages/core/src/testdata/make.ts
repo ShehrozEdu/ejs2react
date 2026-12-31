@@ -248,6 +248,9 @@ function makeValue(
       if (result && ["array", "object", "date"].includes(result.kind))
         return () => makeValue(result, mode, key, around);
       // Helpers: echo the arguments so their output shows up in the HTML.
+      // Data only inside another word: a function may hide what it's given,
+      // and the page then hasn't shown it (ADR-070).
+      const letter = t.takesData ? "f" : "";
       return (...args: unknown[]) =>
         args
           .map((a) =>
@@ -257,6 +260,7 @@ function makeValue(
               ? String(a)
               : JSON.stringify(a),
           )
+          .map((text) => `${letter}${text}${letter}`)
           .join(" ");
     }
     case "array": {

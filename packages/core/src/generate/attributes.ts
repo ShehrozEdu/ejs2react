@@ -262,6 +262,9 @@ const NUMERIC_PROPS = new Set([
   "high",
   "low",
   "optimum",
+  "border",
+  "marginHeight",
+  "marginWidth",
   ...NUMERIC_ARIA,
 ]);
 

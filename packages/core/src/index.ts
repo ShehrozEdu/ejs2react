@@ -83,6 +83,7 @@ export type {
 } from "./convert";
 export { combineShapes } from "./infer/types";
 export { shapeOfData, shapeOfValue } from "./infer/from-data";
+export { sealProps, type SealedCalls } from "./infer/seal";
 export { datasetsFromJson } from "./testdata/make";
 export { fixWithAi, parseAnswer } from "./ai/fix";
 export type {

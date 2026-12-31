@@ -93,6 +93,18 @@ describe("server-only functions (ADR-062)", () => {
     expect(report?.verified, JSON.stringify(report)).toBe(true);
   });
 
+  it("data for a function on the server: hidden, or shown anyway (ADR-070)", async () => {
+    const hidden = await answered(
+      `<% if (u.mail && icon(u.mail)) { %><img src="<%= icon(u.mail) %>"><% } %><%= list.map(x => icon(x.id)).join() %>`,
+    );
+    expect(hidden?.verified, JSON.stringify(hidden)).toBe(true);
+    const shown = await answered(`<b><%= u.mail %></b><%= icon(u.mail) %>`);
+    expect(shown?.verified, JSON.stringify(shown)).toBe(true);
+    const not = await answered(`<%= icon(u.mail + "!") %>`);
+    expect(not?.verified).toBe(false);
+    expect(JSON.stringify(not)).toContain("data the page doesn't show");
+  });
+
   it("an object as an argument: not proven (the browser has only some of it)", async () => {
     const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
     expect(report?.verified).toBe(false);

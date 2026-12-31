@@ -200,7 +200,14 @@ export async function convertViews(
   const helpers = Object.fromEntries(
     scan.helpers
       .filter((h) => h.package === undefined)
-      .map((h) => [h.name, { source: h.source, uses: h.uses ?? [] }]),
+      .map((h) => [
+        h.name,
+        {
+          source: h.source,
+          uses: h.uses ?? [],
+          server: h.serverNames.length > 0,
+        },
+      ]),
   );
   const real = realHelpers(scan.helpers);
   const fileOf = (view: string) =>

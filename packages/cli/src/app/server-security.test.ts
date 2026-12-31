@@ -66,6 +66,29 @@ const VIEWS: Record<
       "user.can": { kind: "boolean" },
     },
   },
+  "views/hidden.ejs": {
+    source:
+      "<% if (who.mail && icon(who.mail)) { %><img src='<%= icon(who.mail) %>'><% } %><b><%= who.name %></b><%= size(who.name, 2) %><%= icon(who.none) %>",
+    props: {
+      who: object({
+        mail: { type: { kind: "printable", used: true, sealed: true } },
+        none: { type: { kind: "printable", used: true, sealed: true } },
+        name: given,
+      }),
+      icon: fn,
+      size: fn,
+    },
+    answers: {
+      icon: { ...printed, sealedAt: [0] },
+      size: { ...printed, shownAt: [0] },
+    },
+  },
+  "views/unshown.ejs": {
+    source:
+      "<% if (isAdmin) { %><%= mail %><% } %><img src='<%= icon(mail) %>'>",
+    props: { mail: given, isAdmin: bool, icon: fn },
+    answers: { icon: { ...printed, shownAt: [0] } },
+  },
   "views/once.ejs": {
     source: "<p><%= next() %></p>",
     props: { next: fn },
@@ -193,6 +216,19 @@ beforeAll(async () => {
       who: { name: "Ann", at: new Date(0), email: "EMAIL" },
       isAdmin: false,
     });
+  });
+  const icon = (mail?: string) =>
+    mail === undefined ? "none" : `/icons/${mail.length}.png`;
+  app.get("/hidden", (_req, res) => {
+    res.render("hidden", {
+      who: { mail: "ann@hidden.test", name: "O'Ann <x>" },
+      icon,
+      size: (name: string, by: number) => name.length * by,
+    });
+  });
+  app.get("/unshown", (req, res) => {
+    const isAdmin = req.query.admin === "1";
+    res.render("unshown", { mail: "ann@hidden.test", isAdmin, icon });
   });
   app.get("/once", (_req, res) => {
     // each answer is used up, and it's an object: only the EJS can show it
@@ -322,6 +358,31 @@ describe("functions that stay on the server: only their answers (ADR-062)", () =
     }
     // in the page's HTML it can't end the <script> it's in
     expect((await both("/login"))[1]).toContain("Sign in \\u003c/script>");
+  });
+
+  it("what only goes into a function here has a placeholder (ADR-070)", async () => {
+    const [api, page] = await both("/hidden");
+    const { data, answers } = JSON.parse(api ?? "") as Record<string, unknown>;
+    const seal = "ejs2react:hidden:1";
+    expect(data).toEqual({ who: { mail: seal, name: "O'Ann <x>" } });
+    expect(answers).toEqual({
+      icon: { [JSON.stringify([seal])]: ["/icons/15.png"], "[null]": ["none"] },
+      size: { [JSON.stringify(["O'Ann <x>", 2])]: [18] },
+    });
+    for (const answer of [api, page])
+      expect(answer).not.toContain("hidden.test");
+  });
+
+  it("data a function gets that this visitor's page doesn't show: the EJS page", async () => {
+    // the address is only shown to an admin
+    const [api, page] = await both("/unshown");
+    for (const answer of [api, page])
+      expect(answer).not.toContain("hidden.test");
+    expect(page).toContain("/icons/15.png");
+    const [admin] = await both("/unshown?admin=1");
+    expect(JSON.parse(admin ?? "")).toMatchObject({
+      data: { mail: "ann@hidden.test" },
+    });
   });
 
   it("a list: only the fields and the items this page read (ADR-064)", async () => {
