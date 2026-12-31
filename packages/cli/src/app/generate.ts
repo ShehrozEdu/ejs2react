@@ -27,6 +27,7 @@ import {
   viewName,
 } from "./register";
 import { globalScripts, type DetectedLibrary } from "./libraries";
+import { minimumNode } from "./node-version";
 import { withPageScripts } from "./page-script";
 import {
   rootScripts,
@@ -107,6 +108,8 @@ export type GeneratedApp = {
   addedDependencies: string[];
   /** Package managers its package.json lists and its code doesn't use. */
   removedDependencies: string[];
+  /** The lowest Node.js version that runs both apps. */
+  node: string;
   /** process.env names the server reads (for .env.example). */
   envNames: string[];
   /** Where the converted pages ended up: template → output path. */
@@ -248,7 +251,12 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   // ejs stays: Express's view lookup loads the engine to find templates
   for (const d of ["express", "ejs"] as const) dependencies[d] ??= VERSIONS[d];
   const typescript = isTypeScript(scan.entry)
-    ? serverScripts(scan.entry, original.scripts ?? {}, "tsx" in listed)
+    ? serverScripts(
+        scan.entry,
+        original.scripts ?? {},
+        "tsx" in listed,
+        scan.startFile,
+      )
     : undefined;
   if (typescript?.needsTsx) dependencies.tsx = VERSIONS.tsx;
   // express.static("node_modules/bootstrap/dist"): npm puts it elsewhere now
@@ -259,8 +267,9 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       runtimeFile(input.runtime, "server/ejs2react-link.cjs"),
     );
   const startTarget = typescript
-    ? scan.entry
-    : (/^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ?? scan.entry);
+    ? scan.startFile
+    : (/^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ??
+      scan.startFile);
   out.set(
     "apps/server/package.json",
     json({
@@ -459,6 +468,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     }
   }
 
+  const node = minimumNode(original.raw.engines);
   // ── root ──────────────────────────────────────────────────────────────────
   const pm = input.packageManager ?? "npm";
   const workspaces = ["apps/server", "apps/web"];
@@ -469,8 +479,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       private: true,
       // pnpm reads pnpm-workspace.yaml instead (and warns about this field)
       ...(pm === "pnpm" ? {} : { workspaces }),
-      // react-router 8 needs Node 22.22+
-      engines: { node: ">=22.22" },
+      engines: { node: `>=${node}` },
       scripts: {
         ...rootScripts(
           pm,
@@ -516,6 +525,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     files: out,
     addedDependencies,
     removedDependencies,
+    node,
     envNames,
     pageFiles,
     drafts,

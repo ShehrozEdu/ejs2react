@@ -58,6 +58,8 @@ export type ScanIssue = {
 export type AppScan = {
   /** The file that creates the main app, e.g. "app.js". */
   entry: string;
+  /** The file that starts the server: `entry`, or the file that imports it and calls listen(). */
+  startFile: string;
   /** Its variable name, e.g. "app". */
   app: string;
   /** Offset in `entry` right after the statement that creates the app. */
@@ -381,9 +383,6 @@ export function scanApp(
 
   // ── the main app ──────────────────────────────────────────────────────────
   const all = [...containers.values()].filter((c) => c.isApp);
-  // a test may start an app of its own
-  const isTest = (file: string) =>
-    /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[^/]*$/.test(file);
   const own = all.filter((a) => !isTest(a.file));
   const apps = own.length > 0 ? own : all;
   const calls = (a: Container, method: string) =>
@@ -442,7 +441,13 @@ export function scanApp(
   }
   extensions.add(viewExtension);
 
-  const port = portOf(main, mainModel, settings);
+  const startFile = startFileOf(main.file, models, resolveSpec);
+  const port = portOf(
+    main,
+    mainModel,
+    settings,
+    models.get(startFile) ?? mainModel,
+  );
 
   // routes, following mounts
   const routes: ScannedRoute[] = [];
@@ -546,6 +551,7 @@ export function scanApp(
   );
   return ok({
     entry: main.file,
+    startFile,
     app: main.name,
     insertAt: main.statementEnd,
     moduleType: mainModel.parsed.moduleType,
@@ -1018,26 +1024,30 @@ function renders(fn: Fn): {
 /** `app.listen(3000)`, `app.listen(PORT)`, `process.env.PORT || 3000`. */
 function portOf(
   main: Container,
-  model: FileModel,
+  mainModel: FileModel,
   settings: ReadonlyMap<string, AnyNode>,
+  starter: FileModel,
 ): number {
-  const numberIn = (n: AnyNode | undefined): number | undefined => {
+  const numberIn = (
+    n: AnyNode | undefined,
+    model = mainModel,
+  ): number | undefined => {
     if (!n) return undefined;
     if (n.type === "Literal" && typeof n.value === "number") return n.value;
     const text = stringValue(n);
     if (text !== undefined && /^\d+$/.test(text)) return Number(text);
     if (n.type === "LogicalExpression")
-      return numberIn(n.right) ?? numberIn(n.left);
+      return numberIn(n.right, model) ?? numberIn(n.left, model);
     if (n.type === "Identifier") {
       const b = model.bindings.get(n.name);
-      return b?.kind === "value" ? numberIn(b.node) : undefined;
+      return b?.kind === "value" ? numberIn(b.node, model) : undefined;
     }
     // Number(process.env.PORT ?? 3000), parseInt(…, 10)
     if (
       n.type === "CallExpression" &&
       /^(Number|parseInt)$/.test(calledName(n) ?? "")
     )
-      return numberIn(n.arguments[0]);
+      return numberIn(n.arguments[0], model);
     // app.get("port")
     if (
       n.type === "CallExpression" &&
@@ -1051,12 +1061,87 @@ function portOf(
   const listen = main.calls.find((c) => c.method === "listen");
   // const server = http.createServer(app); server.listen(3000)
   let other: number | undefined;
-  walkJs(model.parsed.program, (n) => {
-    if (n.type === "CallExpression" && calledName(n) === "listen")
-      other ??= numberIn(n.arguments[0]);
-    return undefined;
-  });
+  // listen(options.port), and somewhere: { default: process.env.PORT ?? 8001 }
+  let nextToEnv: number | undefined;
+  for (const model of new Set([mainModel, starter]))
+    walkJs(model.parsed.program, (n) => {
+      if (n.type === "CallExpression" && calledName(n) === "listen")
+        other ??= numberIn(n.arguments[0], model);
+      if (n.type === "LogicalExpression" && isEnvPort(n.left))
+        nextToEnv ??= numberIn(n.right, model);
+      return undefined;
+    });
   return (
-    numberIn(listen?.args[0]) ?? numberIn(settings.get("port")) ?? other ?? 3000
+    numberIn(listen?.args[0]) ??
+    numberIn(settings.get("port")) ??
+    other ??
+    nextToEnv ??
+    3000
   );
+}
+
+// a test may start an app of its own
+const isTest = (file: string): boolean =>
+  /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[^/]*$/.test(file);
+
+/** `process.env.PORT` */
+function isEnvPort(n: AnyNode): boolean {
+  return (
+    n.type === "MemberExpression" &&
+    n.property.type === "Identifier" &&
+    n.property.name === "PORT" &&
+    n.object.type === "MemberExpression" &&
+    n.object.property.type === "Identifier" &&
+    n.object.property.name === "env"
+  );
+}
+
+/**
+ * The file to run. Often the file that creates the app only exports it (or a
+ * function that makes it), and another one imports it and calls listen().
+ */
+function startFileOf(
+  entry: string,
+  models: ReadonlyMap<string, FileModel>,
+  resolveSpec: (from: string, spec: string) => string | undefined,
+): string {
+  const listens = (file: string): boolean => {
+    const model = models.get(file);
+    let found = false;
+    if (model)
+      walkJs(model.parsed.program, (n) => {
+        if (n.type === "CallExpression" && calledName(n) === "listen")
+          found = true;
+        return undefined;
+      });
+    return found;
+  };
+  const importsAny = (file: string, targets: readonly string[]): boolean => {
+    const model = models.get(file);
+    let found = false;
+    if (model)
+      walkJs(model.parsed.program, (n) => {
+        const spec =
+          n.type === "ImportDeclaration"
+            ? stringValue(n.source)
+            : n.type === "CallExpression"
+              ? requiredPath(n)
+              : undefined;
+        const target = spec === undefined ? undefined : resolveSpec(file, spec);
+        if (target !== undefined && targets.includes(target)) found = true;
+        return undefined;
+      });
+    return found;
+  };
+  const rest = [...models.keys()].filter((f) => f !== entry && !isTest(f));
+  // the entry, then the files that import it, then the files that import those
+  let level = [entry];
+  const seen = new Set(level);
+  while (level.length > 0) {
+    const found = level.find(listens);
+    if (found !== undefined) return found;
+    level = rest.filter((f) => !seen.has(f) && importsAny(f, level));
+    for (const f of level) seen.add(f);
+  }
+  return entry;
 }

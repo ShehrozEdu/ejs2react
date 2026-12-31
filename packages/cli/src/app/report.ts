@@ -275,6 +275,7 @@ export function renderReadme(
   scan: AppScan,
   pm: PackageManager = "npm",
   nextjs = false,
+  node = "22.22",
 ): string {
   const c = COMMANDS[pm];
   const web = nextjs
@@ -287,7 +288,7 @@ Converted from Express + EJS by [ejs2react](https://github.com/ShehrozEdu/ejs2re
 
 ## Run it
 
-Needs Node.js 22.22 or newer.
+Needs Node.js ${node} or newer.
 
 \`\`\`bash
 ${c.install}

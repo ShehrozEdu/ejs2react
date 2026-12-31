@@ -222,6 +222,73 @@ describe("serverScripts", () => {
   });
 });
 
+describe("the file that starts the server isn't the one that makes the app", () => {
+  const files = {
+    "lib/backend.ts": `import express from "express";
+export function createServer() {
+  const app = express();
+  return app;
+}`,
+    "lib/backend.test.ts": `import { createServer } from "./backend"; createServer().listen(1234);`,
+    "bin/run.ts": `import { createServer } from "../lib/backend";
+const args = parse({ port: { default: process.env.PORT ?? 8001 } });
+createServer().listen(args.port, args.host);`,
+  };
+  const scanned = (extra: Record<string, string> = {}) => {
+    const r = scanApp(new Map(Object.entries({ ...files, ...extra })));
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  };
+
+  it("finds the file that calls listen(), and the port there", () => {
+    expect(scanned()).toMatchObject({
+      entry: "lib/backend.ts",
+      startFile: "bin/run.ts",
+      port: 8001,
+    });
+  });
+
+  it("the entry itself when it listens, or when nothing does", () => {
+    const one = scanApp(
+      new Map([
+        [
+          "app.ts",
+          `import express from "express"; const app = express(); app.listen(3000);`,
+        ],
+      ]),
+    );
+    expect(one.ok && one.value.startFile).toBe("app.ts");
+    const none = scanApp(
+      new Map([["lib/backend.ts", files["lib/backend.ts"]]]),
+    );
+    expect(none.ok && none.value.startFile).toBe("lib/backend.ts");
+  });
+
+  it("a bundled dist/ can't find ejs2react's files: tsx runs the source", () => {
+    const start = "nodemon dist/run.js";
+    const build = "tsc --noEmit && rollup --config rollup.config.ts";
+    expect(
+      serverScripts("lib/backend.ts", { start, build }, false, "bin/run.ts"),
+    ).toEqual({
+      start: "tsx bin/run.ts",
+      dev: "tsx watch bin/run.ts",
+      build: false,
+      needsTsx: true,
+      replaced: start,
+    });
+  });
+
+  it("nodemon runs what tsc compiled: build does the server too", () => {
+    expect(
+      serverScripts(
+        "src/app.ts",
+        { start: "nodemon dist/app.js", build: "tsc" },
+        true,
+      ),
+    ).toMatchObject({ start: "nodemon dist/app.js", build: true });
+  });
+});
+
 it("fromAlias: patterns and exact names", () => {
   const aliases = [
     { from: "@/*", to: ["src/*"] },

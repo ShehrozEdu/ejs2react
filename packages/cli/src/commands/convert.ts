@@ -300,7 +300,7 @@ export async function runConvert(
   );
   app.files.set(
     "README.md",
-    renderReadme(name, scan, pm, config.output === "nextjs"),
+    renderReadme(name, scan, pm, config.output === "nextjs", app.node),
   );
 
   // 5. Write it
@@ -394,7 +394,7 @@ export async function runConvert(
     );
   if (app.replacedStart !== undefined)
     io.print(
-      `! The server's start script (${app.replacedStart}) runs compiled files that wouldn't find ejs2react's: ${SERVER} now starts ${scan.entry} with tsx.`,
+      `! The server's start script (${app.replacedStart}) runs compiled files that wouldn't find ejs2react's: ${SERVER} now starts ${scan.startFile} with tsx.`,
     );
   const failed = pages.some((p) => p.status === "failed");
   const code = !config.verify ? (failed ? 1 : 0) : verified ? 0 : 1;

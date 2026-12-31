@@ -96,6 +96,10 @@ export function fromAlias(spec: string, aliases: Aliases): string[] {
   return [];
 }
 
+/** Build tools that write many source files into one. */
+const BUNDLER =
+  /\b(rollup|rolldown|esbuild|webpack|tsup|tsdown|ncc|parcel|vite)\b/;
+
 export type ServerScripts = {
   start: string;
   dev: string;
@@ -111,25 +115,33 @@ export type ServerScripts = {
  * How to start a TypeScript server. Its own scripts stay when they work.
  * `node dist/app.js` works when dist/ mirrors the entry's folder ("src/app.ts"
  * → "dist/app.js"): the compiled file then finds ../ejs2react/server.cjs too.
+ * A bundler puts our server.cjs inside its own file, where it can't find its
+ * views.json: tsx runs the source instead.
+ * `startFile`: the file that calls listen(), when that isn't the entry.
  */
 export function serverScripts(
   entry: string,
   scripts: Readonly<Record<string, string>>,
   hasTsx: boolean,
+  startFile = entry,
 ): ServerScripts {
   const { start, dev, build } = scripts;
-  const compiled = /^node\s(?:.*\s)?(\S+\.[cm]?js)\s*$/.exec(start ?? "")?.[1];
+  const compiled = /^(?:node|nodemon)\s(?:.*\s)?(\S+\.[cm]?js)\s*$/.exec(
+    start ?? "",
+  )?.[1];
   const depth = (p: string) => posix.normalize(p).split("/").length;
   const works =
     start !== undefined &&
     (compiled === undefined ||
-      (build !== undefined && depth(compiled) === depth(entry)));
-  const own = `tsx ${entry}`;
+      (build !== undefined &&
+        !BUNDLER.test(build) &&
+        depth(compiled) === depth(entry)));
+  const own = `tsx ${startFile}`;
   // node … app.ts → node --watch … app.ts
   const watched =
     start !== undefined && /^node\s.*\.[cm]?ts\s*$/.test(start)
       ? start.replace(/^node/, "node --watch")
-      : `tsx watch ${entry}`;
+      : `tsx watch ${startFile}`;
   const result = {
     start: works ? start : own,
     dev: dev ?? watched,
