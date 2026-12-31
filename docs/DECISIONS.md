@@ -639,7 +639,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **`href="<%- id %>"`:** a quote in the data ends the attribute in the old page, and React keeps it inside. The test data for such a page has no quotes, and the report warns.
 - **Now:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13 (its two layouts don't count as pages any more), DynamoDB Admin 0 of 7.
 - **Stays EJS:** a `<div>` opened in an `if` and never closed; page data in server functions (`timeConvert(voucher)`); an extra `</div>` in a page that closes its layout's; types of lists written in the template (DynamoDB Admin).
-- **Chrome:** Skyport and TradeByte were compared later (ADR-068). UniFi Voucher and DynamoDB Admin weren't.
+- **Chrome:** Skyport and TradeByte were compared later (ADR-068). UniFi Voucher and DynamoDB Admin too (ADR-069).
 
 ## ADR-068: What running Skyport and TradeByte in Chrome showed
 
@@ -647,3 +647,11 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **`<table><tr>`:** a browser puts a `<tbody>` around the rows, React doesn't, so CSS like `tbody tr` missed them. We write the `<tbody>`, also around rows from a loop, an `if` or a partial. The proof couldn't see it: it reads React's HTML with a parser that adds the `<tbody>` too.
 - **Two `<title>`s:** a browser shows the first, React 19 in the browser the last. A page with a title of its own inside a layout got the wrong one. Titles after one that's always there are left out. The proof now takes the first for EJS and the last for React, so a case we can't fix keeps its page EJS.
 - **Limits, not fixed:** the space at the end of a link before more text is written after the link, so an underline is a space shorter; nothing moves. A `false` printed in an attribute (`src="<%= false %>"`) is `src="false"` in EJS and left out by React: a broken image in the one, none in the other.
+
+## ADR-069: The file that starts the server
+
+- **Context:** DynamoDB Admin converted fine and never started. `lib/backend.ts` makes the Express app, `bin/dynamodb-admin.ts` imports it and calls `listen()`. We took the first for both jobs: `dev` ran a file that only exports a function and stopped at once. Its own `start` runs a file made by Rollup, which holds our `server.cjs` too, so that looked for `views.json` in `dist/` and crashed.
+- **Decision:** the scan has `startFile` next to `entry`: the entry if it calls `listen()`, else the nearest file that imports it (or imports a file that does) and calls `listen()`. Tests don't count. `start`, `dev` and `ejs2react check` use it. The port is also looked for there, and as the number next to `process.env.PORT`.
+- **Bundlers:** when the build script names one, `start` runs the source with tsx, and `convert` says so. Alternative: copy `views.json` next to the bundle, but every bundler has its own way to do that.
+- **Node.js version:** `engines` and the README take the original's minimum when it's newer than react-router's 22.22 (UniFi Voucher needs 24). A range with alternatives keeps ours.
+- **Limit:** `bin/www` has no extension, so the scan doesn't read it. It works through the `start` script, as before.

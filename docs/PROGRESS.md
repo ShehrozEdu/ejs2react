@@ -102,6 +102,29 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2026-12-31: all eight real apps again in Chrome
+
+- **Done:** ADR-069. All eight apps converted again and compared, old and new, without outside internet.
+
+| App                             | Steps the same                    | Before     |
+| ------------------------------- | --------------------------------- | ---------- |
+| UniFi Voucher (desktop, phone)  | 38 of 38, 38 of 38                | first time |
+| DynamoDB Admin (desktop, phone) | 30 of 30, 30 of 30                | first time |
+| Skyport                         | 95 of 100                         | 95         |
+| TradeByte                       | 40 of 56 (39 in one run of three) | 40         |
+| Airlink                         | 77 of 86                          | 78 and 79  |
+| commerce shop                   | 14 of 18                          | 14         |
+| DVinyl                          | 26 of 28                          | 26         |
+| StreamFlow                      | 23 of 25                          | 24         |
+
+- **What differs:** Airlink's "online now" changes from run to run. StreamFlow's two are one pixel in a width. The others are as explained before.
+- **Bugs found and fixed in our tool:** DynamoDB Admin's `dev` and `start` didn't work; the README asked for too old a Node.js for UniFi Voucher. After the fix, the other apps' output is the same as before it, except that Node.js version.
+- **The TradeByte click that got lost once:** repeated 168 times. Lost only when the robot clicks without checking what's under the mouse, about 0.06 seconds after the page opens (6 of 84 in the new app). It hit the space next to the link. With normal clicks: 0 of 28.
+- **Not verified:** the Wi-Fi controller and the DynamoDB database were local stand-ins, the same for both apps. UniFi Voucher needs Node.js 24 and ran on 22.14, with one missing function added for the test. Fonts and Tailwind from outside servers were blocked. Only 6 of UniFi's 11 pages and 1 of DynamoDB Admin's 7 are React; the others are the old EJS pages.
+- **TS concepts:** a default parameter that uses another parameter (`startFile = entry`), `"node" in engines` narrows an object of unknown shape.
+- **Tests:** 704 (400 core, 304 CLI).
+- **Next task:** release 0.1.4 (the developer approves). Then another unseen app.
+
 ### 2026-12-31: Skyport and TradeByte in Chrome
 
 - **Done:** ADR-068, on the local branch `typescript-servers`. Both apps ran old and new, side by side, without outside internet, on a desktop and a phone size.

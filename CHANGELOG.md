@@ -22,6 +22,9 @@
 - **Fixed: `npm run dev` never started** when the app lists `npm`, `pnpm` or `yarn` among its own packages.
 - Rows directly in a `<table>` get the `<tbody>` a browser adds, so CSS for `tbody` works.
 - A page with two `<title>`s shows the first, as before.
+- **Fixed: TypeScript apps where one file makes the server and another starts it.** `npm run dev` ran the wrong file and stopped at once. The port is read from the file that starts it too.
+- **Fixed: TypeScript servers built with a bundler** (Rollup, esbuild, webpack…) crashed at `npm start`. They run from source with tsx now, and the report says so.
+- The converted app asks for the Node.js version the original asks for, when that's newer than ours.
 
 ## 0.1.3
 
