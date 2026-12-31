@@ -26,5 +26,7 @@ export default defineConfig({
     environment: "node",
     // some tests build and start whole apps, next to the others
     testTimeout: 20_000,
+    // closing a browser on a busy computer
+    hookTimeout: 60_000,
   },
 });
