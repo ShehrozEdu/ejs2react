@@ -8,7 +8,7 @@ import {
   type DefaultTreeAdapterTypes as P5,
 } from "parse5";
 import {
-  isBlock as laidOutAsBlock,
+  layoutOf,
   isAttributeName,
   BOOLEAN_ATTRIBUTES,
   PRESERVE_WHITESPACE,
@@ -60,9 +60,8 @@ export function normalizeHtml(
   const converted = options.ignoreShellAttributes
     ? parsed.map(startToHead)
     : parsed;
-  const tree = cleanChildren(
+  const tree = cleaned(
     options.dropTags ? dropTags(converted, options.dropTags) : converted,
-    false,
   );
   return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
 }
@@ -249,57 +248,104 @@ const isEmptyTbody = (n: NormNode): boolean =>
   n.attrs.length === 0 &&
   n.children.length === 0;
 
-const isBlock = (n: NormNode | undefined): boolean => {
-  if (n?.type !== "element") return false;
+function layoutOfNode(
+  n: Extract<NormNode, { type: "element" }>,
+): ReturnType<typeof layoutOf> {
   const attr = (name: string): string =>
     n.attrs.find(([key]) => key === name)?.[1] ?? "";
-  return laidOutAsBlock(n.tag, attr("class"), attr("style"));
+  return layoutOf(n.tag, attr("class"), attr("style"));
+}
+
+/** The line of text being read, through any inline elements it runs in. */
+type Line = {
+  /** At its start, or right after a space: another one doesn't show. */
+  space: boolean;
+  /** The text that space is in: it goes when the line ends there. */
+  last: Extract<NormNode, { type: "text" }> | undefined;
 };
+const newLine = (): Line => ({ space: true, last: undefined });
+function endLine(line: Line): void {
+  if (line.last) line.last.value = line.last.value.trimEnd();
+  Object.assign(line, newLine());
+}
+
+/** (not `\s`: a no-break space always shows) */
+const SPACES = /[ \t\r\n\f]+/g;
+/** Inside <svg> only these hold text in a line. */
+const SVG_TEXT = new Set(["a", "tspan", "textpath"]);
+
+function cleaned(nodes: readonly NormNode[]): NormNode[] {
+  const line = newLine();
+  const out = cleanChildren(nodes, line);
+  endLine(line);
+  return withoutEmptyTexts(out);
+}
 
 /**
- * Merge neighboring text, collapse whitespace, and trim it where a browser
- * wouldn't show it: at element edges and next to block elements.
+ * Merge neighboring text, and keep the spaces a browser shows, where it shows
+ * them: one between words, in the element it comes first in. None at the
+ * start and the end of a line. `<a>one </a><b>two</b>` has one, in the link.
  */
 function cleanChildren(
   nodes: readonly NormNode[],
-  preserve: boolean,
+  line: Line,
+  preserve = false,
+  inSvg = false,
 ): NormNode[] {
   const merged: NormNode[] = [];
   for (const n of nodes) {
     const last = merged.at(-1);
     if (n.type === "text" && last?.type === "text") last.value += n.value;
-    else merged.push(n.type === "element" ? { ...n } : { ...n });
+    else merged.push({ ...n });
   }
-
-  const out: NormNode[] = [];
-  merged.forEach((n, i) => {
-    if (n.type === "element") {
-      const children = cleanChildren(
-        n.children,
-        preserve || PRESERVE_WHITESPACE.has(n.tag),
-      );
-      out.push({
-        ...n,
-        children:
-          n.tag === "head"
-            ? orderHead(children)
-            : n.tag === "table"
-              ? children.filter((c) => !isEmptyTbody(c))
-              : children,
-      });
-      return;
+  return merged.map((n): NormNode => {
+    if (n.type === "text") {
+      if (!preserve) {
+        n.value = n.value.replace(SPACES, " ");
+        if (line.space && n.value.startsWith(" ")) n.value = n.value.slice(1);
+      }
+      if (n.value !== "") {
+        line.space = !preserve && n.value.endsWith(" ");
+        line.last = line.space ? n : undefined;
+      }
+      return n;
     }
-    if (preserve) {
-      out.push(n);
-      return;
-    }
-    let value = n.value.replace(/\s+/g, " ");
-    if (i === 0 || isBlock(merged[i - 1])) value = value.trimStart();
-    if (i === merged.length - 1 || isBlock(merged[i + 1]))
-      value = value.trimEnd();
-    if (value !== "") out.push({ type: "text", value });
+    const layout = inSvg
+      ? SVG_TEXT.has(n.tag.toLowerCase())
+        ? "inline"
+        : "block"
+      : layoutOfNode(n);
+    if (layout === "block") endLine(line);
+    const inner = layout === "inline" ? line : newLine();
+    const children = cleanChildren(
+      n.children,
+      inner,
+      preserve || PRESERVE_WHITESPACE.has(n.tag),
+      inSvg || n.tag === "svg",
+    );
+    if (layout !== "inline") endLine(inner);
+    if (layout === "box")
+      Object.assign(line, { space: false, last: undefined });
+    return {
+      ...n,
+      children:
+        n.tag === "head"
+          ? orderHead(withoutEmptyTexts(children))
+          : n.tag === "table"
+            ? withoutEmptyTexts(children).filter((c) => !isEmptyTbody(c))
+            : children,
+    };
   });
-  return out;
+}
+
+function withoutEmptyTexts(nodes: readonly NormNode[]): NormNode[] {
+  return nodes.flatMap((n): NormNode[] =>
+    n.type === "text"
+      ? n.value === ""
+        ? []
+        : [n]
+      : [{ ...n, children: withoutEmptyTexts(n.children) }],
+  );
 }
 
 /**
@@ -336,7 +382,7 @@ export function dropInjectedPreloads(
     });
   // Removing a node can leave two texts side by side, so clean again
   // (cleaning an already clean tree changes nothing).
-  return cleanChildren(strip(react), false);
+  return cleaned(strip(react));
 }
 
 function isImagePreload(n: Extract<NormNode, { type: "element" }>): boolean {

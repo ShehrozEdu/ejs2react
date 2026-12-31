@@ -6,7 +6,7 @@ import { decodeHTML } from "entities";
 import { assertNever, type Attr, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
-import { isBlock, PRESERVE_WHITESPACE } from "../html/elements";
+import { isBlock, layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
 import { asExpression, changesAfterUse } from "./order";
@@ -129,6 +129,23 @@ export class JsxPrinter {
       .map((n, i) => {
         const prev = nodes[i - 1];
         const next = nodes[i + 1];
+        if (n.kind === "element")
+          return this.element(n, ctx, undefined, {
+            start:
+              (prev?.kind === "text" && /\s$/.test(prev.value)) ||
+              touchesLayout(
+                nodes.slice(0, i).reverse(),
+                "end",
+                edges.start,
+                this.includeEdges,
+              ),
+            end: touchesLayout(
+              nodes.slice(i + 1),
+              "start",
+              edges.end,
+              this.includeEdges,
+            ),
+          });
         return this.child(n, ctx, {
           start:
             prev === undefined
@@ -146,7 +163,7 @@ export class JsxPrinter {
   private child(n: Node, ctx: Ctx, edges: Edges): string {
     switch (n.kind) {
       case "element":
-        return this.element(n, ctx);
+        return this.element(n, ctx, undefined, edges);
       case "text":
         return ctx.preserve
           ? `{${JSON.stringify(decodeHTML(n.value))}}`
@@ -180,7 +197,8 @@ export class JsxPrinter {
     const [only] = visible;
     if (only === undefined) return undefined;
     if (visible.length === 1) {
-      if (only.kind === "element") return this.element(only, ctx);
+      if (only.kind === "element")
+        return this.element(only, ctx, undefined, edges);
       if (only.kind === "if") return this.ternary(only, ctx, edges);
       if (only.kind === "loop") return this.loop(only, ctx);
       if (only.kind === "include") return this.include(only);
@@ -263,6 +281,8 @@ export class JsxPrinter {
     n: NodeOf<"element">,
     outer: Ctx,
     extraAttr?: string,
+    /** What it touches: the spaces inside an inline element may show. */
+    around: Edges = LOOP_EDGES,
   ): string {
     const tag = n.tag;
     const lower = tag.toLowerCase();
@@ -334,7 +354,16 @@ export class JsxPrinter {
       }
     }
 
-    const cleaned = clean(children, ctx, ELEMENT_EDGES, this.includeEdges);
+    const edges =
+      !inSvg &&
+      layoutOf(
+        lower,
+        attrText(n.attrs, "class"),
+        attrText(n.attrs, "style"),
+      ) === "inline"
+        ? around
+        : ELEMENT_EDGES;
+    const cleaned = clean(children, ctx, edges, this.includeEdges);
     const visible = cleaned.filter(this.shows);
     // A lone raw output becomes this element's innerHTML.
     const [only] = visible;
@@ -346,7 +375,7 @@ export class JsxPrinter {
 
     if (VOID.has(lower) || visible.length === 0)
       return `<${tag}${spaced(attrs)} />`;
-    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx, ELEMENT_EDGES)}</${tag}>`;
+    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx, edges)}</${tag}>`;
   }
 
   private rawWrapper(n: NodeOf<"expr">): string {
@@ -557,7 +586,8 @@ function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
 
 /**
  * Is what a text touches on one side layout, whatever the page shows? An
- * `if` without an else may show nothing: then it's what comes after it.
+ * `if` without an else, or a loop, may show nothing: then it's what comes
+ * after it.
  */
 function touchesLayout(
   neighbors: readonly Node[],
@@ -568,12 +598,17 @@ function touchesLayout(
   for (const [i, n] of neighbors.entries()) {
     if (i > 0 && n.kind === "text" && /^\s*$/.test(n.value)) continue;
     if (!isLayout(n, side, includes)) return false;
-    if (n.kind === "code") continue;
+    // a list may be empty: then it's what comes after it
+    if (n.kind === "code" || n.kind === "loop" || isUndrawn(n)) continue;
     if (n.kind !== "if" || (n.then.length > 0 && n.else?.some(shown)))
       return true;
   }
   return edge;
 }
+
+/** `<script>`, `<style>`: the texts around it meet as if it weren't there. */
+const isUndrawn = (n: Node): boolean =>
+  n.kind === "element" && layoutOf(n.tag.toLowerCase(), "", "") === "none";
 
 const shown = (n: Node): boolean =>
   n.kind !== "code" && !(n.kind === "text" && /^\s*$/.test(n.value));
@@ -586,7 +621,11 @@ function edgeIsLayout(
 ): boolean {
   const ordered = side === "start" ? nodes : [...nodes].reverse();
   for (const m of ordered) {
-    if (m.kind === "code" || (m.kind === "text" && /^\s*$/.test(m.value)))
+    if (
+      m.kind === "code" ||
+      isUndrawn(m) ||
+      (m.kind === "text" && /^\s*$/.test(m.value))
+    )
       continue;
     return isLayout(m, side, includes);
   }
