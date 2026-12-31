@@ -17,6 +17,7 @@ import type { Flow } from "../ejs/blocks";
 import type { EjsToken } from "../ejs/tokenize";
 import { parseIncludeCall } from "../include";
 import type { Locator } from "../locate";
+import { mergeShapes } from "./shapes";
 
 const VOID = new Set([
   "area",
@@ -175,7 +176,87 @@ export function buildTree(
   locate: Locator,
   repair?: Repair,
 ): Result<Node[], Issue> {
-  return buildSequence(flows, tokens, locate, false, true, repair);
+  if (!repair) return buildSequence(flows, tokens, locate, false, true);
+  const read = (answers: Answers): Attempt => {
+    const repairs: Issue[] = [];
+    const tree = buildSequence(
+      flows,
+      tokens,
+      locate,
+      false,
+      true,
+      (issue) => repairs.push(issue),
+      answers,
+    );
+    return { tree, repairs };
+  };
+  let result = read(new Map());
+  if (!result.tree.ok && result.tree.error.code === "UNBALANCED_HTML") {
+    const open = openIfs(flows, tokens, locate);
+    if (open.length > 0 && open.length <= MAX_OPEN_IFS) {
+      const both = bothShapes(open, new Map(), read);
+      // another mistake, in a shape that's fine itself: that one says more
+      if (both.tree.ok || both.tree.error.code !== "UNBALANCED_HTML")
+        result = both;
+    }
+  }
+  const said = new Set<string>();
+  for (const issue of result.repairs) {
+    const text = `${issue.message} ${issue.loc?.start ?? ""}`;
+    if (!said.has(text)) repair(issue);
+    said.add(text);
+  }
+  return result.tree;
+}
+
+/** An `if` read as if we knew which way it goes (see shapes.ts). */
+type Answers = ReadonlyMap<Flow, boolean>;
+type Attempt = { tree: Result<Node[], Issue>; repairs: Issue[] };
+/** Each one doubles the number of times the page is read. */
+const MAX_OPEN_IFS = 3;
+
+/** The page's own ifs that open an element for others to close, or close one. */
+function openIfs(
+  flows: readonly Flow[],
+  tokens: readonly EjsToken[],
+  locate: Locator,
+): { flow: IfFlow; issue: Issue }[] {
+  return flows.flatMap((flow) => {
+    if (flow.kind !== "if") return [];
+    for (const branch of [flow.then, flow.else ?? []]) {
+      const alone = buildSequence(branch, tokens, locate, false, false);
+      if (!alone.ok && alone.error.code === "UNBALANCED_HTML")
+        return [{ flow, issue: alone.error }];
+    }
+    return [];
+  });
+}
+
+/** Read the page for each way these ifs can go, and put the trees together. */
+function bothShapes(
+  open: readonly { flow: IfFlow; issue: Issue }[],
+  answers: Answers,
+  read: (answers: Answers) => Attempt,
+): Attempt {
+  const [first, ...rest] = open;
+  if (!first) return read(answers);
+  const { flow, issue } = first;
+  const yes = bothShapes(rest, new Map(answers).set(flow, true), read);
+  if (!yes.tree.ok) return yes;
+  const no = bothShapes(rest, new Map(answers).set(flow, false), read);
+  if (!no.tree.ok) return no;
+  return {
+    tree: ok(mergeShapes(flow.test, yes.tree.value, no.tree.value)),
+    repairs: [
+      {
+        code: "REPAIRED_HTML",
+        message: `An element opens or closes in \`if (${flow.test})\` and not outside it. The page has two shapes, and the React page has both. Check whether a closing tag is missing here.`,
+        loc: issue.loc ?? flow.loc,
+      },
+      ...yes.repairs,
+      ...no.repairs,
+    ],
+  };
 }
 
 function buildSequence(
@@ -186,9 +267,10 @@ function buildSequence(
   isRoot: boolean,
   /** Only for the top level: elsewhere the end tag may belong outside. */
   repair?: Repair,
+  answers?: Answers,
 ): Result<Node[], Issue> {
   const b = new SequenceBuilder(tokens, locate, inSvg, repair);
-  const fed = feed(b, flows, tokens);
+  const fed = feed(b, flows, tokens, answers);
   return fed.ok ? b.finish(isRoot) : fed;
 }
 
@@ -197,6 +279,7 @@ function feed(
   b: SequenceBuilder,
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
+  answers?: Answers,
 ): Result<undefined, Issue> {
   for (const f of flows) {
     switch (f.kind) {
@@ -218,6 +301,12 @@ function feed(
           break;
         }
         if (!b.beforeBlock(f.loc)) break;
+        const answer = answers?.get(f);
+        if (answer !== undefined) {
+          const fed = feed(b, answer ? f.then : (f.else ?? []), tokens);
+          if (!fed.ok) return fed;
+          break;
+        }
         const then = b.block(f.then);
         if (!then.ok) return then;
         const node: Node = {
@@ -1038,6 +1127,11 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
   } catch {
     return undefined;
   }
+  // <%= "readonly" %>
+  if (ast.end === code.length && ast.type === "Literal")
+    return typeof ast.value === "string" && !/[&<>"']/.test(ast.value)
+      ? staticAttrs(ast.value)?.map((a) => ({ ...a, loc: t.loc }))
+      : undefined;
   if (ast.end !== code.length || ast.type !== "ConditionalExpression")
     return undefined;
   const test = code.slice(ast.test.start, ast.test.end);

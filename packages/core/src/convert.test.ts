@@ -162,7 +162,7 @@ describe("convertTemplate", () => {
       entry: "a.ejs",
       load: loader({
         "a.ejs": "<%- include('b') %>",
-        "b.ejs": "<% if (x) { %><div><% } %></div>",
+        "b.ejs": "<% xs.forEach(x => { %><div><% }) %></div>",
       }),
     });
     expect(r.ok ? null : [r.error.code, r.error.file]).toEqual([
@@ -1165,9 +1165,9 @@ describe("HTML mistakes browsers forgive (ADR-065)", () => {
     expect(repairs).toHaveLength(1);
   });
 
-  it("not in an if, not in a partial, not for <p>, <b> or a table", async () => {
+  it("not in a loop, not in a partial, not for <p>, <b> or a table", async () => {
     for (const source of [
-      "<div><% if (x) { %></div><% } %>",
+      "<div><% xs.forEach(x => { %></div><% }) %>",
       "<i>a</i></p>",
       "<div><b>a</div>",
       "<table><tr><td><div>a</td></tr></table>",
