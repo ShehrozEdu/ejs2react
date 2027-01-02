@@ -9,6 +9,7 @@ import { HELPERS } from "../helpers";
 import { VIEWS } from "../views";
 import {
   withAnswers,
+  openDate,
   openRefs,
   methodsIn,
   sameRef,
@@ -23,11 +24,19 @@ export type Inferred =
       kind: "string";
       oneOf?: readonly string[];
       partial?: boolean;
+      values?: readonly (string | number)[];
       text?: boolean;
+      asIs?: boolean;
     }
   | { kind: "number" }
-  | { kind: "boolean" }
-  | { kind: "printable"; opaque?: string; used?: boolean; text?: boolean }
+  | { kind: "boolean"; tested?: boolean }
+  | {
+      kind: "printable";
+      opaque?: string;
+      used?: boolean;
+      text?: boolean;
+      asIs?: boolean;
+    }
   | { kind: "date" }
   | { kind: "function"; result?: Inferred; takesData?: boolean }
   | { kind: "array"; of: Inferred; whole?: boolean }
@@ -112,7 +121,7 @@ function revive(
   if (value === null || value === undefined) return value;
   switch (type.kind) {
     case "date":
-      return typeof value === "string" ? new Date(value) : value;
+      return openDate(value);
     case "array":
       return Array.isArray(value)
         ? sameRef(

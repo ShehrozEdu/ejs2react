@@ -7,12 +7,14 @@
 // <form action> keep working without a full page load.
 
 import {
+  Component as ReactComponent,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   version,
   type ComponentType,
+  type ReactNode,
 } from "react";
 import {
   BrowserRouter,
@@ -25,12 +27,14 @@ import {
   parsePage,
   readAnswers,
   withAnswers,
+  openDate,
   openRefs,
   methodsIn,
   sameRef,
   type Answers,
 } from "./answers";
 import { holdClicks } from "./hold";
+import { loadOldPage } from "./old-page";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
@@ -40,11 +44,19 @@ export type Inferred =
       kind: "string";
       oneOf?: readonly string[];
       partial?: boolean;
+      values?: readonly (string | number)[];
       text?: boolean;
+      asIs?: boolean;
     }
   | { kind: "number" }
-  | { kind: "boolean" }
-  | { kind: "printable"; opaque?: string; used?: boolean; text?: boolean }
+  | { kind: "boolean"; tested?: boolean }
+  | {
+      kind: "printable";
+      opaque?: string;
+      used?: boolean;
+      text?: boolean;
+      asIs?: boolean;
+    }
   | { kind: "date" }
   | { kind: "function"; result?: Inferred; takesData?: boolean }
   | { kind: "array"; of: Inferred; whole?: boolean }
@@ -85,6 +97,8 @@ type Page =
       /** What its server-only functions gave (answers.ts). */
       answers: Answers | undefined;
       status: number;
+      /** A form's answer, from a real form post: loading it again isn't one. */
+      posted?: boolean;
     }
   /** Not a page: res.send(html), an error page, plain text. */
   | { kind: "other"; body: string; type: string; status: number }
@@ -172,7 +186,32 @@ function takeInlinePage(url: string): Page | undefined {
     data: json.data,
     answers: readAnswers(json.answers),
     status: typeof json.status === "number" ? json.status : 200,
+    posted: json.posted === true,
   };
+}
+
+/** A page that fails: the visitor gets its EJS page (old-page.ts). */
+class OldPageInstead extends ReactComponent<
+  { posted: boolean; children: ReactNode },
+  { failed: "no" | "loading" | "yes" }
+> {
+  override state = { failed: "no" as const };
+  static getDerivedStateFromError() {
+    return { failed: "loading" };
+  }
+  override componentDidCatch() {
+    if (this.props.posted || !loadOldPage()) this.setState({ failed: "yes" });
+  }
+  override render() {
+    const { failed } = this.state as { failed: "no" | "loading" | "yes" };
+    if (failed === "no") return this.props.children;
+    if (failed === "loading") return null;
+    return (
+      <p style={{ color: "crimson", padding: 16 }}>
+        This page couldn&apos;t be shown. The browser&apos;s console says why.
+      </p>
+    );
+  }
 }
 
 /** attachment; filename="report.csv" → report.csv */
@@ -410,7 +449,14 @@ function CurrentPage({ views, helpers }: AppProps) {
     ...helpers,
     ...reviveFields(openData(page.data, page.answers), entry.props),
   };
-  return <Component key={shown.key} {...withAnswers(props, page.answers)} />;
+  return (
+    <OldPageInstead
+      key={shown.key}
+      posted={posted !== undefined || page.posted === true}
+    >
+      <Component {...withAnswers(props, page.answers)} />
+    </OldPageInstead>
+  );
 }
 
 /**
@@ -514,7 +560,7 @@ function revive(
   if (value === null || value === undefined) return value;
   switch (type.kind) {
     case "date":
-      return typeof value === "string" ? new Date(value) : value;
+      return openDate(value);
     case "array":
       return Array.isArray(value)
         ? sameRef(

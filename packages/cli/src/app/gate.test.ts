@@ -111,7 +111,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
     };
     expect(config.views["views/count.ejs"]?.answers).toEqual({
       countAll: { kind: "printable" },
-      canEdit: { kind: "boolean" },
+      canEdit: { kind: "boolean", tested: true },
     });
     expect(config.views["views/good.ejs"]).not.toHaveProperty("answers");
     // the function itself stays on the server

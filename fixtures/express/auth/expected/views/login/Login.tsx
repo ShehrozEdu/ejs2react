@@ -33,6 +33,7 @@ export default function Login(props: LoginProps) {
         <h1>Login</h1>
         <span
           data-ejs2react-raw=""
+          style={{ display: "contents" }}
           dangerouslySetInnerHTML={{ __html: message }}
         />{" "}
         Try accessing <a href="/restricted">/restricted</a>, then authenticate

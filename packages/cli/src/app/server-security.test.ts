@@ -100,6 +100,31 @@ const VIEWS: Record<
     },
     answers: { icon: { ...printed, sealedAt: [0], shownAt: [0] } },
   },
+  "views/whole.ejs": {
+    source:
+      "<% const open = users.filter((u) => u.open); %><script>const users = <%- JSON.stringify(open) %>; const api = <%- JSON.stringify(status()) %>;</script>",
+    props: {
+      users: {
+        type: { kind: "array", of: { kind: "unknown" }, whole: true },
+        optional: false,
+      },
+      status: fn,
+    },
+    answers: { status: { kind: "unknown", whole: true } },
+  },
+  "views/asked.ejs": {
+    source:
+      "<% if (plugin.cover) { %>COVER<% } %><% if (plugin.store) { %>STORE<% } %><% if (owner()) { %>OWNED<% } %><%= plugin.name %>",
+    props: {
+      plugin: object({
+        cover: { type: { kind: "boolean", tested: true }, optional: false },
+        store: { type: { kind: "boolean", tested: true }, optional: false },
+        name: text,
+      }),
+      owner: fn,
+    },
+    answers: { owner: { kind: "boolean", tested: true } },
+  },
   "views/kinds.ejs": {
     source: "<%= data.total %><% [].concat(data).map(x => x.title) %>",
     props: { data: object({ total: text }) },
@@ -261,6 +286,25 @@ beforeAll(async () => {
   app.get("/for-admins", (req, res) => {
     const isAdmin = req.query.admin === "1";
     res.render("for-admins", { mail: "ann@hidden.test", isAdmin, icon });
+  });
+  app.get("/whole", (_req, res) => {
+    res.render("whole", {
+      users: [
+        { open: true, name: "Ann", at: new Date(0), tags: [{ id: 1 }] },
+        { open: false, name: "HIDDENUSER", tags: [{ id: "HIDDENUSER" }] },
+      ],
+      status: () => ({ key: { set: true } }),
+    });
+  });
+  app.get("/asked", (req, res) => {
+    res.render("asked", {
+      plugin: {
+        cover: () => "x",
+        store: { secret: "HIDDENSTORE" },
+        name: req.query["fn"] ? () => "x" : "Music",
+      },
+      owner: () => ({ mail: "HIDDENOWNER" }),
+    });
   });
   app.get("/kinds", (_req, res) => {
     res.render("kinds", { data: [{ title: "a" }] });
@@ -455,6 +499,38 @@ describe("functions that stay on the server: only their answers (ADR-062)", () =
     expect(JSON.parse(admin ?? "")).toMatchObject({
       data: { mail: "ann@hidden.test" },
     });
+  });
+
+  it("JSON.stringify of a filtered list: nothing of the ones left out", async () => {
+    const [api] = await both("/whole");
+    expect(api).not.toContain("HIDDENUSER");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      data: {
+        users: [
+          {
+            open: true,
+            name: "Ann",
+            at: "1970-01-01T00:00:00.000Z",
+            tags: [{ id: 1 }],
+          },
+          { open: false },
+        ],
+      },
+      answers: { status: { "[]": [{ key: { set: true } }] } },
+    });
+  });
+
+  it("only asked whether it's there: that it is, for a function and an object too", async () => {
+    const [api, page] = await both("/asked");
+    expect(api).not.toContain("HIDDEN");
+    expect(page).not.toContain("HIDDEN");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      data: { plugin: { cover: true, store: true, name: "Music" } },
+      answers: { owner: { "[]": [true] } },
+    });
+    // a function the page prints: JSON would leave it out without a word
+    const [odd] = await both("/asked?fn=1");
+    expect(JSON.parse(odd ?? "")).toMatchObject({ legacy: "views/asked.ejs" });
   });
 
   it("a list where the page was typed to read an object: the EJS page", async () => {

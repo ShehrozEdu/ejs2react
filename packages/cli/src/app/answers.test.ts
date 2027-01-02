@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { inferProps, parseTemplate } from "@ejs2react/core";
 import {
   parsePage,
@@ -50,14 +50,9 @@ describe("the stand-in in the browser", () => {
     expect(call(props.menu)).toEqual(["b", "a"]);
   });
 
-  it("says so when there's no answer, and names like toString aren't one", () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {
-      /* quiet */
-    });
+  it("fails when there's no answer (the visitor gets the EJS page), also for names like toString", () => {
     const props = withAnswers({}, { t: {} });
-    expect(call(props.t, "constructor")).toBeUndefined();
-    expect(error).toHaveBeenCalledOnce();
-    error.mockRestore();
+    expect(() => call(props.t, "constructor")).toThrow(/sent no answer for t/);
   });
 
   it("takes only what looks like answers", () => {

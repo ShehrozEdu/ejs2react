@@ -49,10 +49,10 @@ function lookup(path: string, table: Answers[string], methodOf: MethodOf) {
     // [] is an answer too: undefined, which JSON doesn't have.
     // Opened anew each time: the page may sort or change a list it gets
     if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0], methodOf);
-    console.error(
+    // A page without it would be wrong: the visitor gets the EJS page
+    throw new Error(
       `ejs2react: the server sent no answer for ${path}(${key.slice(1, -1)}). The page calls it with something the EJS page didn't.`,
     );
-    return undefined;
   };
 }
 
@@ -92,6 +92,16 @@ export function keyOf(args: readonly unknown[]): string {
     return ref === undefined ? v : { [REF]: ref };
   });
 }
+
+/**
+ * A date of the page's data. An empty or another text that came instead of one
+ * stays what it is: `new Date("")` counts as there, and "" doesn't.
+ */
+export const openDate = (value: unknown): unknown =>
+  typeof value === "string" &&
+  /^(\d{4}|[+-]\d{6})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
+    ? new Date(value)
+    : value;
 
 /** Take the numbers off the data, and remember them. */
 export function openRefs(value: unknown, methodOf: MethodOf): unknown {

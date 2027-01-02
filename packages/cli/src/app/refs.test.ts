@@ -35,6 +35,13 @@ describe.each([
     expect(plugin.scan).toBeTypeOf("function");
     expect(plugin.scan as () => unknown).toThrow(/only exists on the server/);
   });
+
+  it("opens a date, and leaves an empty text or any other as it is", () => {
+    const now = new Date(0);
+    expect(side.openDate(now.toISOString())).toEqual(now);
+    for (const text of ["", "soon", "2026-01-02", null, 5])
+      expect(side.openDate(text)).toBe(text);
+  });
 });
 
 it("a stand-in handed on is known by its name", () => {

@@ -384,9 +384,11 @@ function byChance(
       if (t.oneOf) return { value: one(t.oneOf) };
       if (t.json || t.locale) return undefined;
       if (t.values && chance() < 0.8) return { value: one(t.values) };
+      if (t.asIs && chance() < 0.4) return { value: chance() < 0.5 };
       break;
     case "printable":
       if (t.values && chance() < 0.8) return { value: one(t.values) };
+      if (t.asIs && chance() < 0.4) return { value: chance() < 0.5 };
       break;
     case "array": {
       const tree = t.of.kind === "self" ? around.trees.get(t.of.id) : undefined;
@@ -476,8 +478,11 @@ function makeValue(
         );
       if (t.locale)
         return mode === "full" ? pick(LOCALES, around.nth) : LOCALES[1];
+      if (t.asIs && mode === "all false") return false;
       return makeText(mode, key, around.nth);
     case "printable":
+      if (t.asIs && mode === "all false") return false;
+      return makeText(mode, key, around.nth);
     case "unknown":
       return makeText(mode, key, around.nth);
     case "number":

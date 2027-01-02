@@ -323,7 +323,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     // answers, with the same code
     if (next && key === "web/src/ejs2react/scripts.ts")
       out.set("apps/web/src/ejs2react/scripts-run.ts", source);
-    if (next && /^web\/src\/ejs2react\/(answers|hold)\.ts$/.test(key))
+    if (next && /^web\/src\/ejs2react\/(answers|hold|old-page)\.ts$/.test(key))
       out.set(`apps/${key}`, source);
     if (!key.startsWith(kit)) continue;
     let text = source

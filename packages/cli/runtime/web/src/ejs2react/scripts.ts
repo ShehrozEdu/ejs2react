@@ -29,6 +29,12 @@ export function runPageScripts(rendered: HTMLScriptElement[]): void {
   for (const s of document.head.querySelectorAll("script[async][src]"))
     if (isReacts(s)) started = true;
 
+  // React puts what's in a <template> inside it, a browser in its `content`:
+  // that's where a script looks, and where it isn't part of the page
+  for (const t of document.querySelectorAll("template"))
+    if (isReacts(t) && !t.content.hasChildNodes())
+      t.content.append(...t.childNodes);
+
   // jQuery and such: index.html (or the layout) has loaded them already
   const others = [...document.scripts].filter((s) => !rendered.includes(s));
   const isLoaded = (s: HTMLScriptElement) =>
@@ -77,9 +83,11 @@ async function run(scripts: HTMLScriptElement[]): Promise<void> {
       copy.addEventListener("error", resolve);
     });
     const tailwind = tailwindConfig();
-    script.after(copy); // an inline script runs right here
-    if (copy.src === "") copy.remove();
-    else if (isAsync(script))
+    if (copy.src === "") runInPlace(script, copy);
+    else script.after(copy);
+    if (copy.src === "") {
+      // it has run
+    } else if (isAsync(script))
       void done.then(() => {
         copy.remove();
       });
@@ -91,6 +99,21 @@ async function run(scripts: HTMLScriptElement[]): Promise<void> {
   }
   document.write = write;
   release();
+}
+
+/**
+ * An inline script runs as soon as it's on the page. It stands where the one
+ * in the page stood, for `document.currentScript.previousElementSibling`.
+ */
+function runInPlace(script: HTMLScriptElement, copy: HTMLScriptElement): void {
+  const { parentNode: parent, nextSibling: next } = script;
+  script.replaceWith(copy);
+  // React's own goes back. (The script may have moved or removed itself.)
+  if (copy.parentNode === parent) copy.replaceWith(script);
+  else {
+    copy.remove();
+    parent?.insertBefore(script, next?.parentNode === parent ? next : null);
+  }
 }
 
 const HEAD_TAGS = /^(base|link|meta|noscript|script|style|title)$/i;

@@ -64,3 +64,10 @@ export function openRefs(value: unknown, methodOf: MethodOf): unknown {
 function onlyThere(): never {
   throw new Error("this function only exists on the server");
 }
+
+/** A date of the page's data; "" stays "" (it says that there's none). */
+export const openDate = (value: unknown): unknown =>
+  typeof value === "string" &&
+  /^(\d{4}|[+-]\d{6})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
+    ? new Date(value)
+    : value;

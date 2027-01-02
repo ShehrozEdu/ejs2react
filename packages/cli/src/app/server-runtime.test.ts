@@ -390,6 +390,29 @@ describe("ejs2react server runtime", () => {
     expect((await open("/sent", await ask("/sent"))).body).toBe("<p>run 1</p>");
   });
 
+  it("a page that failed in the browser, and one in an <iframe>: the EJS page (ADR-081)", async () => {
+    const { root, middleware } = project({ build: true });
+    const base = await start(exampleApp(root, middleware));
+    const isReact = async (r: ReturnType<typeof openPage>) =>
+      (await (await r).text()).includes("ejs2react-page");
+    const cookie = `ejs2react-old=${encodeURIComponent("/tree")}`;
+    expect(await isReact(openPage(`${base}/tree`))).toBe(true);
+    const old = await openPage(`${base}/tree?page=2`, "GET", { cookie });
+    expect(await old.text()).not.toContain("ejs2react-page");
+    // once, for that page only
+    expect(old.cookies.join()).toMatch(/ejs2react-old=; Path=\/; Max-Age=0/);
+    expect(
+      await isReact(
+        openPage(`${base}/tree`, "GET", { cookie: "ejs2react-old=%2Fother" }),
+      ),
+    ).toBe(true);
+    expect(
+      await isReact(
+        openPage(`${base}/tree`, "GET", { "Sec-Fetch-Dest": "iframe" }),
+      ),
+    ).toBe(false);
+  });
+
   it("with a build: a converted page is the React app with its data inside; files from dist, nothing outside it", async () => {
     const { root, middleware } = project({ build: true });
     const base = await start(exampleApp(root, middleware));

@@ -97,6 +97,7 @@ type InferredKind =
       json?: Inferred;
       values?: Values;
       text?: true;
+      asIs?: true;
       /** `date.toLocaleString(x)`: a language, or it throws. */
       locale?: true;
     }
@@ -118,6 +119,11 @@ type InferredKind =
       used?: boolean;
       values?: Values;
       text?: true;
+      /**
+       * (A string has it too.) Printed only where React writes "true" and "false" as EJS does
+       * (`value="<%= x %>"`), so a boolean can be sent as it is.
+       */
+      asIs?: true;
     }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
@@ -487,11 +493,17 @@ function onlyText(t: Inferred): boolean {
   );
 }
 
+const printsText = (t: Inferred): boolean =>
+  (t.kind === "string" || t.kind === "printable") && !t.asIs;
+
 /** `merged`, marked `text` only when that's true in both places. */
 function bothText(a: Inferred, b: Inferred, merged: Inferred): Inferred {
   if (merged.kind !== "string" && merged.kind !== "printable") return merged;
   const out = { ...merged };
   delete out.text;
+  delete out.asIs;
+  if ((out.kind === "string" || out.used) && !printsText(a) && !printsText(b))
+    out.asIs = true;
   if ((out.kind === "string" || out.used) && onlyText(a) && onlyText(b))
     out.text = true;
   return out;

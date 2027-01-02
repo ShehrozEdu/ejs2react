@@ -18,8 +18,16 @@ import {
   type Shape,
 } from "@ejs2react/core";
 import { answersFor, type Answered } from "./answers";
-import { keyOf, openRefs, sameRef, withName, type MethodOf } from "./refs";
+import {
+  keyOf,
+  openDate,
+  openRefs,
+  sameRef,
+  withName,
+  type MethodOf,
+} from "./refs";
 import type { AppHelper } from "./helpers";
+import { forApp } from "./register";
 import { runtimeDir } from "./runtime";
 
 type Reads = WeakMap<object, { got: ReadonlySet<string> }> & {
@@ -113,8 +121,12 @@ export const sendPageOf =
       page.props ?? shapeOfData([page.data]),
       helpers,
     );
-    return send(page, props, answers, methods);
+    return send(page, asInApp(props), asInApp(answers), methods);
   };
+
+/** The types as the app has them: what's lost on the way must fail here too. */
+const asInApp = <T extends object>(types: T): T =>
+  JSON.parse(JSON.stringify(types, forApp)) as T;
 
 function send(
   { entry, files, data, frame }: Parameters<SendPage>[0],
@@ -321,8 +333,7 @@ function revive(
   type: Inferred,
   trees: Record<string, Inferred>,
 ): unknown {
-  if (type.kind === "date")
-    return typeof value === "string" ? new Date(value) : value;
+  if (type.kind === "date") return openDate(value);
   if (typeof value !== "object" || value === null) return value;
   type = kindOf(value, type);
   if (type.kind === "array" && Array.isArray(value))

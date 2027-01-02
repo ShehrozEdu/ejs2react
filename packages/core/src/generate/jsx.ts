@@ -419,7 +419,8 @@ export class JsxPrinter {
 
   private rawWrapper(n: NodeOf<"expr">): string {
     this.rawWarning(n);
-    return `<span ${RAW_WRAPPER_ATTR}="" ${this.innerHtml(n.code)} />`;
+    // contents: laid out as if only what's in it were there (in a flex row)
+    return `<span ${RAW_WRAPPER_ATTR}="" style={{ display: "contents" }} ${this.innerHtml(n.code)} />`;
   }
 
   /** dangerouslySetInnerHTML for raw output, the way `rawHtml` says. */

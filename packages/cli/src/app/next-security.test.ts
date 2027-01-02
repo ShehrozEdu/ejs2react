@@ -176,7 +176,7 @@ beforeAll(async () => {
     join(RUNTIME, "../web/src/ejs2react/scripts.ts"),
     join(APP, "src/ejs2react/scripts-run.ts"),
   );
-  for (const file of ["answers.ts", "hold.ts"])
+  for (const file of ["answers.ts", "hold.ts", "old-page.ts"])
     cpSync(
       join(RUNTIME, "../web/src/ejs2react", file),
       join(APP, "src/ejs2react", file),

@@ -264,11 +264,12 @@ class Tracker {
     if (named) return { [NAMED]: named };
     if (typeof value !== "object") throw new UntypedError();
     // a date, a database id: the page has it as text
-    if (typeof value.toJSON === "function") {
-      const json = value.toJSON();
+    const raw = this.raws.get(value);
+    const data = raw ?? value; // the page itself doesn't read its toJSON
+    if (typeof data.toJSON === "function") {
+      const json = data.toJSON();
       if (json === null || typeof json !== "object") return json;
     }
-    const raw = this.raws.get(value);
     if (raw) return { [REF]: this.reads.refOf(raw) };
     // written in the template: { count: 2 }
     if (Array.isArray(value)) return value.map((v) => this.argument(v));
@@ -836,7 +837,8 @@ function callsOf(data, path, calls) {
  * it read.
  */
 function takeObject(path, type, given, reads, seals) {
-  if (!["array", "object", "date"].includes(type.kind))
+  const known = ["array", "object", "date"].includes(type.kind);
+  if (!known && !type.whole && !type.tested)
     throw new AnswerError(`${path}(): it answers with an object`);
   try {
     // the same list, given twice: the page may have read more of one of them
@@ -986,6 +988,7 @@ function pickOne(value, type, key, reads, trees, read) {
  * have it right: this request gets the EJS page.
  */
 function asPrinted(value, type, key, read, reads) {
+  if (type.asIs && typeof value === "boolean") return false;
   if (
     !reactDiffers(value) ||
     !(type.kind === "string" || type.kind === "number" || type.used)
@@ -1012,13 +1015,7 @@ const kindOf = (value, type) =>
 function pick(value, type, reads, trees) {
   if (value === null || value === undefined) return value;
   type = kindOf(value, type);
-  // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
-  // It prints what JSON.stringify makes of it here (an app may have changed
-  // that, with BigInt.prototype.toJSON).
-  if (type.whole) {
-    const json = JSON.stringify(value);
-    return json === undefined ? undefined : JSON.parse(json);
-  }
+  if (type.whole) return wholeOf(value, reads);
   switch (type.kind) {
     case "self": // a tree: the object around it with this id, again
       return trees[type.id]
@@ -1026,7 +1023,8 @@ function pick(value, type, reads, trees) {
         : plain(value);
     case "object":
       if (type.id) trees = { ...trees, [type.id]: type };
-      if (typeof value !== "object") return value; // string | object: a string
+      // string | object: a string
+      if (typeof value !== "object") return plain(value, reads);
       // A list where the page reads fields: {} would be wrong, or a crash
       if (Array.isArray(value)) throw new UntypedError();
       // a lookup table read with a computed key (counts[c.slug]): the page
@@ -1055,7 +1053,10 @@ function pick(value, type, reads, trees) {
       // The page only prints it, so the text EJS prints is all it needs. As
       // JSON, React would show `true` as nothing, ["a", "b"] as "ab" and a
       // date as 2024-03-09T14:05:00.000Z.
-      return !type.used && type.opaque === undefined && printsDifferently(value)
+      return !type.used &&
+        !type.asIs &&
+        type.opaque === undefined &&
+        printsDifferently(value)
         ? String(value)
         : plain(value, reads);
     case "date":
@@ -1070,6 +1071,11 @@ function pick(value, type, reads, trees) {
       return typeof value === "function" && type.asked
         ? { [FUNCTION]: true }
         : undefined;
+    case "boolean":
+      // the page only asks whether it's there: that's all it gets
+      return type.tested && ["object", "function"].includes(typeof value)
+        ? true
+        : plain(value, reads);
     case "string":
       if (
         type.partial &&
@@ -1088,6 +1094,37 @@ function pick(value, type, reads, trees) {
     default:
       return plain(value, reads);
   }
+}
+
+/**
+ * `<%- JSON.stringify(x) %>`: the page prints all of x, so all of it goes, as
+ * JSON.stringify makes it here (an app may have changed that, with
+ * BigInt.prototype.toJSON). But only what it did read: in
+ * `JSON.stringify(xs.filter((x) => x.open))`, nothing of the others but `open`.
+ */
+function wholeOf(value, reads) {
+  const json = () => {
+    const text = JSON.stringify(value);
+    return text === undefined ? undefined : JSON.parse(text);
+  };
+  if (!reads || value === null || typeof value !== "object" || isAtom(value))
+    return json();
+  const read = reads.get(value);
+  if (!read) return placeholder(value, reads);
+  if (typeof value.toJSON === "function" && read.got.has("toJSON"))
+    return json();
+  if (Array.isArray(value))
+    return items(value, reads, (v) => wholeOf(v, reads));
+  const out = {};
+  for (const key of Object.keys(value)) {
+    const v = read.got.has(key)
+      ? wholeOf(value[key], reads)
+      : read.asked.has(key)
+        ? placeholder(value[key], reads)
+        : undefined;
+    if (v !== undefined) out[key] = v;
+  }
+  return mark(out, value, reads);
 }
 
 function printsDifferently(value) {
@@ -1172,6 +1209,8 @@ function checkRefs(data, answers) {
 
 /** A value with no object in it, as JSON sends it (a Date, an ObjectId: text). */
 function plain(value, reads) {
+  // JSON would leave it out, and the page take it for missing
+  if (typeof value === "function") throw new UntypedError();
   if (value === null || typeof value !== "object") return value;
   if (isNoDate(value)) return value;
   if (typeof value.toJSON === "function") {

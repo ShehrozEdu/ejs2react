@@ -237,6 +237,7 @@ describe("generateComponent", () => {
               a{" "}
               <span
                 data-ejs2react-raw=""
+                style={{ display: "contents" }}
                 dangerouslySetInnerHTML={{ __html: more }}
               />
             </p>

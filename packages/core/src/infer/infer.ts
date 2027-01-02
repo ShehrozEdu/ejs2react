@@ -68,6 +68,12 @@ const COMPARED = new WeakSet<AnyNode>();
 const TESTED = new WeakSet<AnyNode>();
 /** …or read a field of it by a name from the data, which `index` is about. */
 const BY_KEY = new WeakSet<AnyNode>();
+/** `const a = b; const b = c; …`: more of those in a row isn't a real page. */
+const MAX_HOPS = 10;
+/** Reads printed where React shows nothing for `true`: `<p><%= x %></p>`. */
+const AS_TEXT = new WeakSet<AnyNode>();
+/** `value="<%= x %>"`, `data-on`, `aria-hidden`: React writes "true" there too. */
+const WRITES_BOOLEANS = /^(value|data-.+|aria-.+)$/;
 
 /** How many values have a number (see `Facts.number`). */
 let numbered = 0;
@@ -107,6 +113,8 @@ class Facts {
   /** It's a function: something from the data goes in. */
   takesData = false;
   tested = false;
+  /** A partial prints it, where React shows nothing for `true`. */
+  asText = false;
   /** Compared with another value (`a === b`), or either of them is printed. */
   compared = false;
   /** Used for more than printing and testing it: only the value itself does. */
@@ -368,6 +376,7 @@ export type InferOptions = {
 class Scope {
   private readonly vars = new Map<string, Facts | null>();
   private readonly functions = new Map<string, Known>();
+  private readonly inits = new Map<string, AnyNode>();
   /** Values checked on the way here (`if (user) { … }`): reading them is safe. */
   private readonly guards: ReadonlySet<Facts>;
   constructor(
@@ -390,6 +399,7 @@ class Scope {
 
   declare(name: string, facts: Facts | null): void {
     this.vars.set(name, facts);
+    this.inits.delete(name);
     this.functions.delete(name);
   }
 
@@ -400,6 +410,17 @@ class Scope {
       const now = this.vars.get(name);
       if (now === null || now?.literal) this.vars.set(name, facts);
     }
+  }
+
+  /** `const all = { a: x }`: what was written there. */
+  wrote(name: string, init: AnyNode): void {
+    this.inits.set(name, init);
+  }
+
+  writtenAs(name: string): { init: AnyNode; scope: Scope } | undefined {
+    const init = this.inits.get(name);
+    if (init) return { init, scope: this };
+    return this.vars.has(name) ? undefined : this.parent?.writtenAs(name);
   }
 
   declareFunction(name: string, fn: FunctionNode): void {
@@ -710,6 +731,7 @@ export class PropsInference {
       changed = false;
       for (const [a, b] of this.same) {
         a.compared = b.compared = true;
+        a.asText = b.asText = true; // who knows where the other one is printed
         for (const h of SCALAR_HINTS) {
           if (a.hints.has(h) && !b.hints.has(h)) {
             b.hints.add(h);
@@ -746,7 +768,12 @@ export class PropsInference {
                 this.expression(p.code, inner, "none")?.hints.add("boolean");
                 continue;
               }
-              const facts = this.expression(p.code, inner, "attribute");
+              const facts = this.expression(
+                p.code,
+                inner,
+                "attribute",
+                a.value?.length !== 1 || WRITES_BOOLEANS.test(name),
+              );
               if (isNumericAttribute(name) && a.value?.length === 1)
                 facts?.hints.add("number");
             }
@@ -853,6 +880,7 @@ export class PropsInference {
     code: string,
     scope: Scope,
     usage: Usage,
+    writesBooleans = false,
   ): Facts | undefined {
     let ast: Expression;
     try {
@@ -860,16 +888,32 @@ export class PropsInference {
     } catch {
       return undefined; // not parseable alone: nothing to learn from it
     }
+    const printed = usage === "printed" || usage === "attribute";
     const sources = this.values(ast, scope);
+    if (printed && !scope.lookup("JSON").found)
+      for (const n of stringified(ast)) this.showsAll(n, scope);
     for (const f of sources) applyUsage(f, usage);
     if (usage === "looped") settle(sources[0], ast);
-    if (usage === "printed" || usage === "attribute") {
-      for (const n of printedReads(ast)) PRINTED.add(n);
-      if (!scope.lookup("JSON").found)
-        for (const shown of stringified(ast))
-          for (const f of this.values(shown, scope)) f.hints.add("whole");
-    }
+    if (printed)
+      for (const n of printedReads(ast)) {
+        PRINTED.add(n);
+        if (!writesBooleans) AS_TEXT.add(n);
+      }
     return sources[0];
+  }
+
+  /** What each read stood for; more than one in a function that's called twice. */
+  private readonly factsOf = new WeakMap<AnyNode, Set<Facts>>();
+
+  /** `n` is printed whole: so is the data in it. */
+  private showsAll(n: AnyNode, scope: Scope, hops = 0): void {
+    for (const read of wholeReads(n)) {
+      for (const f of this.factsOf.get(read) ?? []) markWhole(f);
+      const made =
+        read.type === "Identifier" ? scope.writtenAs(read.name) : undefined;
+      if (made && hops < MAX_HOPS)
+        this.showsAll(made.init, made.scope, hops + 1);
+    }
   }
 
   /** An `if` test: marks what it checks as tested, and returns it. */
@@ -1020,7 +1064,7 @@ export class PropsInference {
       this.declareOwn(d.init, scope);
       return;
     }
-    let facts = d.init ? this.use(d.init, scope) : undefined;
+    let facts = d.init ? this.eitherOf(d.init, scope) : undefined;
     // let total = 0: what's added to it is a number
     if (d.init?.type === "Literal" && typeof d.init.value === "number") {
       facts = new Facts();
@@ -1036,8 +1080,24 @@ export class PropsInference {
     if (d.init) facts ??= this.literalList(d.init, scope);
     // what's done with x is noted on the data itself
     if (d.init && d.id.type === "Identifier") settle(facts, d.init);
-    if (d.id.type === "Identifier") scope.declare(d.id.name, facts ?? null);
-    else for (const name of patternNames(d.id)) scope.declare(name, null);
+    if (d.id.type === "Identifier") {
+      scope.declare(d.id.name, facts ?? null);
+      if (d.init) scope.wrote(d.id.name, d.init);
+    } else for (const name of patternNames(d.id)) scope.declare(name, null);
+  }
+
+  /**
+   * `const rows = plugin.rows.length ? plugin.rows : names.map(asRow)`: what's
+   * done with rows, is done with either.
+   */
+  private eitherOf(n: AnyNode, scope: Scope): Facts | undefined {
+    if (n.type !== "ConditionalExpression") return this.use(n, scope);
+    const fields = [...new Set(this.values(n, scope))];
+    if (fields.length < 2) return fields[0];
+    const read = new Facts();
+    for (const f of fields) settle(f, n);
+    this.oneOfFields.push({ read, fields });
+    return read;
   }
 
   /**
@@ -1171,6 +1231,7 @@ export class PropsInference {
     const into = (place: Facts, from: Facts): void => {
       const before = seen.get(place) ?? new Set<Facts>();
       if (place === from || before.has(from)) return;
+      if (place.hints.has("whole")) markWhole(from);
       seen.set(place, before.add(from));
       if (place.element && from.hints.has("array")) {
         this.same.push([place.element, from.items()]);
@@ -1378,6 +1439,7 @@ export class PropsInference {
     const f = this.walk(n, scope);
     if (n.type === "Identifier" || n.type === "MemberExpression")
       f?.reads.add(n);
+    if (f) this.factsOf.set(n, (this.factsOf.get(n) ?? new Set()).add(f));
     if (this.onServer) settle(f, n);
     return f;
   }
@@ -1780,7 +1842,10 @@ export class PropsInference {
           if (!known && name !== undefined && !HARMLESS.has(name))
             arg.opaque = bothNames(arg.opaque, name);
           // a helper's argument: printed by it, most likely (the weakest guess)
-          if (fn || (global && name?.startsWith("encodeURI")))
+          if (
+            fn ||
+            (global && (name === "String" || name?.startsWith("encodeURI")))
+          )
             arg.hints.add("argument");
           if (global && !scope.guarded(arg)) arg.unguarded = true;
         }
@@ -2115,6 +2180,14 @@ function shownReads(n: AnyNode): AnyNode[] {
   }
 }
 
+/** All of it is printed, also what the template put in it. */
+function markWhole(f: Facts): void {
+  if (f.hints.has("whole")) return;
+  f.hints.add("whole");
+  for (const inner of [...f.fields.values(), f.element, f.index])
+    if (inner) markWhole(inner);
+}
+
 /** An object for a function whose code is known: what that reads counts. */
 function settleAt(f: Facts | undefined, n: AnyNode | undefined): void {
   if (n) f?.handed.add(n);
@@ -2228,6 +2301,57 @@ function stringified(n: AnyNode): AnyNode[] {
   return [value];
 }
 
+/**
+ * What is in a value that's shown whole: x in `{ a: x }`, `[x]`, `{ ...x }`,
+ * `Object.values(x)`, and the x.a of `xs.map((x) => ({ a: x.a }))`. Also the
+ * xs of `xs.filter(…)`: the server sends what the page read of it, so nothing
+ * of the ones that are left out but what the filter looks at.
+ */
+function wholeReads(n: AnyNode): AnyNode[] {
+  switch (n.type) {
+    case "ObjectExpression":
+      return n.properties.flatMap((p) =>
+        wholeReads(p.type === "SpreadElement" ? p.argument : p.value),
+      );
+    case "ArrayExpression":
+      return n.elements.flatMap((e) =>
+        e ? wholeReads(e.type === "SpreadElement" ? e.argument : e) : [],
+      );
+    case "ChainExpression":
+      return wholeReads(n.expression);
+    case "ConditionalExpression":
+      return [n.consequent, n.alternate].flatMap(wholeReads);
+    case "LogicalExpression":
+      return [...(n.operator === "&&" ? [] : [n.left]), n.right].flatMap(
+        wholeReads,
+      );
+    case "CallExpression": {
+      const { callee } = n;
+      const [first] = n.arguments;
+      if (callee.type !== "MemberExpression" || callee.computed) return [n];
+      const name =
+        callee.property.type === "Identifier" ? callee.property.name : "";
+      if (
+        callee.object.type === "Identifier" &&
+        callee.object.name === "Object"
+      )
+        return first && ["fromEntries", "entries", "values"].includes(name)
+          ? wholeReads(first.type === "SpreadElement" ? first.argument : first)
+          : [];
+      if (name === "map" || name === "flatMap")
+        return first && isFunctionNode(first)
+          ? returned(first.body).flatMap(wholeReads)
+          : [];
+      return [n];
+    }
+    case "Identifier":
+    case "MemberExpression":
+      return [n];
+    default:
+      return [];
+  }
+}
+
 /** A scriptlet's statements; none if it can't be read alone. */
 function statementsOf(code: string): Program["body"] {
   try {
@@ -2312,6 +2436,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   for (const h of from.hints) into.hints.add(h);
   for (const v of from.values) into.values.add(v);
   into.tested ||= from.tested;
+  into.asText ||= from.asText;
   into.exact ||= from.exact;
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
@@ -2412,6 +2537,8 @@ function applyInferred(
         if (t.result)
           applyInferred((f.result ??= new Facts()), t.result, false);
       }
+      if (["string", "printable"].includes(t.kind) && !("asIs" in t))
+        f.asText = true;
       if (t.kind === "printable" && t.used) {
         if (t.text) f.tested = true;
         else f.compared = true;
@@ -2672,6 +2799,11 @@ function resolve(f: Facts): Inferred {
   )
     known.values = [...f.values];
   if (isOnlyText(f, known)) known.text = true;
+  if (
+    (known.kind === "printable" ? known.used : "text" in known && known.text) &&
+    isPrintedAsIs(f)
+  )
+    Object.assign(known, { asIs: true });
   const type = f.opaque === undefined ? known : asOpaque(known, f.opaque);
   if (f.given.size > 0) type.given = [...f.given];
   if (f.isKey) type.key = true;
@@ -2781,6 +2913,23 @@ function refersTo(t: Inferred, id: string): boolean {
   }
 }
 
+/** `true` and `false` too look the same in React everywhere it's printed. */
+const isPrintedAsIs = (f: Facts): boolean =>
+  !f.asText &&
+  !f.hints.has("argument") &&
+  ![...f.reads].some((n) => AS_TEXT.has(n));
+
+/**
+ * Every read of it only asks whether it's there, so that's all the browser
+ * gets (`String(id)` in another place needs the value itself).
+ */
+const isOnlyAsked = (f: Facts): boolean =>
+  f.given.size === 0 &&
+  f.opaque === undefined &&
+  !f.open &&
+  !f.compared &&
+  [...f.reads].every((n) => TESTED.has(n) || f.settled.has(n));
+
 function resolveKind(f: Facts): Inferred {
   const h = f.hints;
   if (f.oneOf)
@@ -2794,7 +2943,8 @@ function resolveKind(f: Facts): Inferred {
   if (h.has("function")) {
     const out: Inferred = { kind: "function" };
     const result = f.result && resolve(f.result);
-    if (result && result.kind !== "unknown") out.result = result;
+    if (result && (result.kind !== "unknown" || result.whole))
+      out.result = result;
     if (f.takesData) out.takesData = true;
     if (f.takesData && f.calls) out.calls = f.calls;
     if (f.readsAny) out.readsAny = true;
@@ -2859,11 +3009,17 @@ function resolveKind(f: Facts): Inferred {
           kind: "array",
           of: f.element ? resolve(f.element) : { kind: "unknown" },
         };
+  // [user] in JSON.stringify: not a text, as it is in a list that's joined
+  if (h.has("whole") && !h.has("printable") && f.values.size === 0)
+    return { kind: "unknown" };
   if (h.has("printable") || h.has("argument"))
     return f.tested || f.compared || h.has("argument")
       ? { kind: "printable", used: true }
       : { kind: "printable" };
-  if (f.tested) return { kind: "boolean", tested: true };
+  if (f.tested)
+    return isOnlyAsked(f)
+      ? { kind: "boolean", tested: true }
+      : { kind: "boolean" };
   return { kind: "unknown" };
 }
 

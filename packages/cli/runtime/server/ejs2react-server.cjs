@@ -118,6 +118,7 @@ function pageMode(req, res) {
         `<script id="ejs2react-page" type="application/json">${safeJson({
           url: req.originalUrl,
           status: res.statusCode,
+          ...(req.method === "GET" ? {} : { posted: true }),
           ...body,
         })}</script></head>`,
     );
@@ -213,11 +214,18 @@ function safeJson(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
-/** The browser opens a page. A script's fetch() of some HTML gets the EJS. */
+/**
+ * The browser opens a page. A script's fetch() of some HTML gets the EJS, and
+ * so does an <iframe>: the page around it may read what's in it as soon as it
+ * has loaded, and React isn't done by then.
+ */
 function isPageLoad(req) {
   const mode = req.headers["sec-fetch-mode"] || "navigate";
+  const to = req.headers["sec-fetch-dest"] || "document";
   return (
-    mode === "navigate" && (req.headers.accept || "").includes("text/html")
+    mode === "navigate" &&
+    to === "document" &&
+    (req.headers.accept || "").includes("text/html")
   );
 }
 
@@ -382,6 +390,10 @@ function pageBody(app, res, view, own, frame) {
     return {
       error: `ejs2react: the view ${file} wasn't converted (see MIGRATION_REPORT.html).`,
     };
+  if (wantsOld(res.req, res)) {
+    warnFailed(file);
+    return { untyped: true };
+  }
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
   // An EJS template also sees Node's globals: process.env.X, global.shop, and
@@ -427,6 +439,25 @@ function pageBody(app, res, view, own, frame) {
     warnAnswer(file, e.message);
     return { untyped: true, html: seen.html };
   }
+}
+
+/**
+ * The page failed in this browser, which then asks for the EJS one (ADR-081,
+ * old-page.ts). Once: the cookie goes with the answer.
+ */
+const OLD_COOKIE = "ejs2react-old";
+function wantsOld(req, res) {
+  const path = /(?:^|;\s*)ejs2react-old=([^;]+)/.exec(
+    req.headers.cookie || "",
+  )?.[1];
+  if (req.method !== "GET" || path === undefined) return false;
+  const [pathname] = req.originalUrl.split("?");
+  if (path !== encodeURIComponent(pathname)) return false;
+  res.append(
+    "Set-Cookie",
+    `${OLD_COOKIE}=; Path=/; Max-Age=0; SameSite=Strict`,
+  );
+  return true;
 }
 
 /**
@@ -531,6 +562,12 @@ function watch(app, file, data, frame, { answers = {}, methods }) {
 }
 
 const warned = new Set();
+function warnFailed(file) {
+  console.warn(
+    `ejs2react: ${file} failed in a visitor's browser, which then got the EJS page. Its console says why.`,
+  );
+}
+
 function warnUnwatched(file) {
   if (warned.has(file)) return;
   warned.add(file);

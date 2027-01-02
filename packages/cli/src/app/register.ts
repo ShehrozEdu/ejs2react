@@ -76,15 +76,20 @@ export const viewImport = (
  * template compares a value with (for the test data only), and without the
  * evidence of where a value goes (`sealProps` has read it by then).
  */
-export const forApp = (key: string, value: unknown): unknown =>
-  ((key === "values" || key === "given") && Array.isArray(value)) ||
-  ((key === "open" || key === "tested") && value === true) ||
+export function forApp(this: unknown, key: string, value: unknown): unknown {
+  // what a partial's name is compared with is no name of a partial
+  const isChoice = isRecord(this) && this["partial"] === true;
+  return isForTests(key, value, isChoice) ? undefined : value;
+}
+
+const isForTests = (key: string, value: unknown, isChoice: boolean): boolean =>
+  (((key === "values" && !isChoice) || key === "given") &&
+    Array.isArray(value)) ||
+  (key === "open" && (value === true || typeof value === "string")) ||
   ((key === "most" || key === "every" || key === "least") &&
     typeof value === "number") ||
   // a field with that name has a type
-  (key === "calls" && isRecord(value) && !("type" in value))
-    ? undefined
-    : value;
+  (key === "calls" && isRecord(value) && !("type" in value));
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null;
