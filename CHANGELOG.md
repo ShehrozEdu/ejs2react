@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - **Security fix: a form could be sent before the page's own script was ready.** On a converted page, a very quick click on "Sign in" could send the form without its script: as a GET, with the password in the address. Clicks on buttons and forms now wait for the page's scripts. Convert again if a script of yours sends a form.
 - **Translations and other server-only functions:** a page that calls `t("login.title")` can be React now. The server sends the page the answers it needs, never the function or the language files. A function that hides page data (`gravatar(user.email)`) keeps its page EJS. A list or an object works too: only the fields the page reads are sent.
