@@ -2,6 +2,7 @@
 // (ts.transpileModule, browser-safe), run it with a tiny CommonJS loader,
 // and call renderToStaticMarkup.
 
+import { asProps } from "../generate/own-props";
 import { ANOTHER, drawsAtRandom, withRandom } from "./random";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
@@ -256,7 +257,7 @@ export function renderReact(
     const draw = (): string =>
       withoutEval(() =>
         runtime.renderToStaticMarkup(
-          runtime.createElement(component, props) as never,
+          runtime.createElement(component, asProps(props)) as never,
         ),
       );
     const html = draw();
@@ -266,7 +267,9 @@ export function renderReact(
       : draw();
     if (second !== html)
       throw new Error(
-        "drawn a second time with the same props, it shows something else. It probably changes its props (a sort, a push): change a copy.",
+        Object.values(modules).some(drawsAtRandom)
+          ? "it shows a random value, another one each time. So it can't be proven the same as the old page. Make the value in the route, and give it to the page."
+          : "drawn a second time with the same props, it shows something else. It probably changes its props (a sort, a push): change a copy.",
       );
     outlining = true;
     return ok({ html, outline: draw(), warnings });

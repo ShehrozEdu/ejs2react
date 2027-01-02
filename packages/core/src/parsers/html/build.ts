@@ -123,6 +123,13 @@ const IGNORED_ENDS: ReadonlySet<string> = new Set([
   "small",
   "span",
   "strong",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
 ]);
 
 /**
@@ -211,11 +218,21 @@ const isSpace = (c: string): boolean => /\s/.test(c);
 /** Told about each mistake that was read as a browser reads it. */
 type Repair = (issue: Issue) => void;
 
+/** Inside an if, a loop, or a partial: what's outside may explain a mistake. */
+type Inside = {
+  /** Told about mistakes that are one whatever is outside. */
+  report: Repair;
+  /** The elements open around it; undefined: not known (a partial). */
+  outside: ReadonlySet<string> | undefined;
+};
+
 export function buildTree(
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
   locate: Locator,
   repair?: Repair,
+  /** A partial: only told about mistakes that can't be the page's affair. */
+  report: Repair = () => undefined,
 ): Result<Node[], Issue> {
   const named = namedTag(tokens);
   if (named) {
@@ -236,6 +253,7 @@ export function buildTree(
         ),
         locate,
         i === 0 ? repair : repair && (() => undefined), // said once
+        i === 0 ? report : undefined,
       ),
     );
     if (!first || !second || !first.ok) return first ?? ok([]);
@@ -249,30 +267,19 @@ export function buildTree(
       ),
     );
   }
-  if (!repair) return buildSequence(flows, tokens, locate, false, true);
+  if (!repair)
+    return buildSequence(flows, tokens, locate, false, true, {
+      inside: { report, outside: undefined },
+    });
   const read = (answers: Answers): Attempt => {
     const repairs: Issue[] = [];
-    const tree = buildSequence(
-      flows,
-      tokens,
-      locate,
-      false,
-      true,
-      (issue) => repairs.push(issue),
+    const tree = buildSequence(flows, tokens, locate, false, true, {
+      repair: (issue) => repairs.push(issue),
       answers,
-    );
+    });
     return { tree, repairs };
   };
-  let result = read(new Map());
-  if (!result.tree.ok && result.tree.error.code === "UNBALANCED_HTML") {
-    const open = openIfs(flows, tokens, locate);
-    if (open.length > 0 && open.length <= MAX_OPEN_IFS) {
-      const both = bothShapes(open, new Map(), read);
-      // another mistake, in a shape that's fine itself: that one says more
-      if (both.tree.ok || both.tree.error.code !== "UNBALANCED_HTML")
-        result = both;
-    }
-  }
+  const result = inShapes(flows, tokens, locate, read);
   const said = new Set<string>();
   for (const issue of result.repairs) {
     const text = `${issue.message} ${issue.loc?.start ?? ""}`;
@@ -321,17 +328,29 @@ function namedTag(
 /** An `if` read as if we knew which way it goes (see shapes.ts). */
 type Answers = ReadonlyMap<Flow, boolean>;
 type Attempt = { tree: Result<Node[], Issue>; repairs: Issue[] };
-/** Each one doubles the number of times the page is read. */
-const MAX_OPEN_IFS = 3;
+/** The most shapes a page is read in: five ifs, or an else-if chain of 32. */
+const MAX_SHAPES = 32;
 
-/** The page's own ifs that open an element for others to close, or close one. */
+/**
+ * The page's own ifs that open an element for others to close, or close one.
+ * Of an if with an answer, the ones in that branch: `else if` is an if there.
+ */
 function openIfs(
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
   locate: Locator,
+  answers: Answers,
 ): { flow: IfFlow; issue: Issue }[] {
   return flows.flatMap((flow) => {
     if (flow.kind !== "if") return [];
+    const answer = answers.get(flow);
+    if (answer !== undefined)
+      return openIfs(
+        answer ? flow.then : (flow.else ?? []),
+        tokens,
+        locate,
+        answers,
+      );
     for (const branch of [flow.then, flow.else ?? []]) {
       const alone = buildSequence(branch, tokens, locate, false, false);
       if (!alone.ok && alone.error.code === "UNBALANCED_HTML")
@@ -341,19 +360,42 @@ function openIfs(
   });
 }
 
-/** Read the page for each way these ifs can go, and put the trees together. */
-function bothShapes(
-  open: readonly { flow: IfFlow; issue: Issue }[],
-  answers: Answers,
+/** Read it; if that fails, for each way the ifs in it can go. */
+function inShapes(
+  flows: readonly Flow[],
+  tokens: readonly EjsToken[],
+  locate: Locator,
   read: (answers: Answers) => Attempt,
 ): Attempt {
-  const [first, ...rest] = open;
-  if (!first) return read(answers);
-  const { flow, issue } = first;
-  const yes = bothShapes(rest, new Map(answers).set(flow, true), read);
-  if (!yes.tree.ok) return yes;
-  const no = bothShapes(rest, new Map(answers).set(flow, false), read);
-  if (!no.tree.ok) return no;
+  const once = read(new Map());
+  if (once.tree.ok || once.tree.error.code !== "UNBALANCED_HTML") return once;
+  const shapes = { left: MAX_SHAPES };
+  const both = bothShapes(
+    (answers) => openIfs(flows, tokens, locate, answers)[0],
+    new Map(),
+    read,
+    shapes,
+  );
+  // another mistake, in a shape that's fine itself: that one says more
+  return both && (both.tree.ok || both.tree.error.code !== "UNBALANCED_HTML")
+    ? both
+    : once;
+}
+
+/** Read the page for each way these ifs can go, and put the trees together. */
+function bothShapes(
+  next: (answers: Answers) => { flow: IfFlow; issue: Issue } | undefined,
+  answers: Answers,
+  read: (answers: Answers) => Attempt,
+  shapes: { left: number },
+): Attempt | undefined {
+  const open = next(answers);
+  if (!open) return shapes.left-- > 0 ? read(answers) : undefined;
+  const { flow, issue } = open;
+  const yes = bothShapes(next, new Map(answers).set(flow, true), read, shapes);
+  if (!yes?.tree.ok) return yes;
+  const no = bothShapes(next, new Map(answers).set(flow, false), read, shapes);
+  if (!no?.tree.ok) return no;
   return {
     tree: ok(mergeShapes(flow.test, yes.tree.value, no.tree.value)),
     repairs: [
@@ -374,11 +416,15 @@ function buildSequence(
   locate: Locator,
   inSvg: boolean,
   isRoot: boolean,
-  /** Only for the top level: elsewhere the end tag may belong outside. */
-  repair?: Repair,
-  answers?: Answers,
+  how: {
+    /** Only for the top level: elsewhere the end tag may belong outside. */
+    repair?: Repair;
+    inside?: Inside;
+    answers?: Answers;
+  } = {},
 ): Result<Node[], Issue> {
-  const b = new SequenceBuilder(tokens, locate, inSvg, repair);
+  const { repair, inside, answers } = how;
+  const b = new SequenceBuilder(tokens, locate, inSvg, repair, inside);
   const fed = feed(b, flows, tokens, answers);
   return fed.ok ? b.finish(isRoot) : fed;
 }
@@ -412,7 +458,8 @@ function feed(
         if (!b.beforeBlock(f.loc)) break;
         const answer = answers?.get(f);
         if (answer !== undefined) {
-          const fed = feed(b, answer ? f.then : (f.else ?? []), tokens);
+          const branch = answer ? f.then : (f.else ?? []);
+          const fed = feed(b, branch, tokens, answers);
           if (!fed.ok) return fed;
           break;
         }
@@ -500,6 +547,7 @@ class SequenceBuilder {
     private readonly locate: Locator,
     private readonly svgBase: boolean,
     private readonly repair?: Repair,
+    private readonly inside?: Inside,
   ) {}
 
   inSvg(): boolean {
@@ -981,14 +1029,38 @@ class SequenceBuilder {
 
   /** The nodes of a branch or a loop body, read on their own. */
   block(flows: readonly Flow[]): Result<Node[], Issue> {
-    if (this.state !== "rawText")
-      return buildSequence(
+    if (this.state !== "rawText") {
+      const report = this.repair ?? this.inside?.report;
+      const svg = this.inSvg();
+      if (!report)
+        return buildSequence(flows, this.tokens, this.locate, svg, false);
+      const around = this.inside ? this.inside.outside : new Set<string>();
+      const outside =
+        around && new Set([...around, ...this.stack.map((e) => e.tag)]);
+      const { tree, repairs } = inShapes(
         flows,
         this.tokens,
         this.locate,
-        this.inSvg(),
-        false,
+        (answers) => {
+          const repairs: Issue[] = [];
+          const inside = {
+            report: (issue: Issue) => repairs.push(issue),
+            outside,
+          };
+          const tree = buildSequence(
+            flows,
+            this.tokens,
+            this.locate,
+            svg,
+            false,
+            { inside, answers },
+          );
+          return { tree, repairs };
+        },
       );
+      if (tree.ok) repairs.forEach(report);
+      return tree;
+    }
     // inside <script>: text, and it can't close the element
     const inner = new SequenceBuilder(this.tokens, this.locate, false);
     inner.state = "rawText";
@@ -1093,6 +1165,25 @@ class SequenceBuilder {
     const tag = this.tagName(this.name);
     const lower = tag.toLowerCase();
     const loc = this.locate(this.tagStart, end);
+
+    // `<a href="/">Home<a></li>`: the slash is missing
+    const report = this.repair ?? this.inside?.report;
+    if (
+      report &&
+      lower === "a" &&
+      this.attrs.length === 0 &&
+      this.stack.at(-1)?.tag === "a"
+    ) {
+      report({
+        code: "REPAIRED_HTML",
+        message:
+          "`<a>` where `</a>` was most likely meant: the React page ends the link here. A browser makes empty links of it, so the old page may show a little extra space there.",
+        loc,
+      });
+      this.stack.pop();
+      this.state = "data";
+      return;
+    }
 
     // Implied end tags: `<li>a<li>b` closes the first <li>.
     const closes = AUTO_CLOSE[lower] ?? [];
@@ -1264,9 +1355,15 @@ class SequenceBuilder {
     loc: Loc,
     also?: ReadonlySet<string>,
   ): boolean {
-    if (!this.repair || !(PLAIN_BLOCKS.has(tag) || also?.has(tag)))
-      return false;
-    this.repair({ code: "REPAIRED_HTML", message, loc });
+    // in an if: only an end tag that no element around it can be closed by
+    const { outside } = this.inside ?? {};
+    const isNobodys =
+      outside !== undefined &&
+      !outside.has(tag) &&
+      (also === IGNORED_ENDS || also === PARAGRAPH);
+    const repair = this.repair ?? (isNobodys ? this.inside?.report : undefined);
+    if (!repair || !(PLAIN_BLOCKS.has(tag) || also?.has(tag))) return false;
+    repair({ code: "REPAIRED_HTML", message, loc });
     return true;
   }
 

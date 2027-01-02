@@ -1,7 +1,7 @@
 // HTML attributes → JSX props.
 //   class → className, for → htmlFor, style="a: b" → style={{ a: "b" }}, …
 
-import { parseExpressionAt } from "acorn";
+import { parseExpressionAt, type Expression } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import { jsxEntities } from "./jsx-entities";
 import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
@@ -116,7 +116,8 @@ export type AttrContext = {
    * An inline handler (`onclick="…"`): its name and its code as a JS
    * expression (a string). The element puts them back with a ref.
    */
-  inlineHandler: (name: string, code: string) => void;
+  /** `unless`: a condition, true when React writes the attribute itself. */
+  inlineHandler: (name: string, code: string, unless?: string) => void;
 };
 
 /**
@@ -203,6 +204,34 @@ export function printAttribute(
     });
     ctx.inlineHandler(lower, firstThere(group, attributeText));
     return "";
+  }
+
+  // href={ok ? url : "javascript:void(0)"}: the same for that one side
+  const [only, ...others] = a.value ?? [];
+  const sides =
+    group.length === 1 &&
+    !a.when &&
+    others.length === 0 &&
+    only?.kind === "expr"
+      ? scriptSides(lower, only.code)
+      : undefined;
+  if (sides) {
+    ctx.warn({
+      code: "INLINE_EVENT_HANDLER",
+      message: `Kept the ${sides.link} in ${a.name}: React refuses such a link, so a ref puts it back on the element, and the browser runs it as before. Consider a <button> with an onClick.`,
+      loc: a.loc,
+    });
+    ctx.inlineHandler(lower, sides.link, sides.unless);
+    return printAttribute(
+      [
+        {
+          ...a,
+          value: [{ kind: "expr", code: sides.rest, escaped: true }],
+          when: sides.unless,
+        },
+      ],
+      ctx,
+    );
   }
 
   // `@click` is a framework's own: the proof says that React can't write it
@@ -476,6 +505,40 @@ export function styleToObject(css: string): Record<string, string> {
  * did (`this` is the element, `this.form` works). React itself only takes
  * functions for events. Server rendering (and `verify`) never runs refs.
  */
+/** `ok ? url : "javascript:void(0)"`: the link, and what's left without it. */
+function scriptSides(
+  name: string,
+  code: string,
+): { link: string; unless: string; rest: string } | undefined {
+  if (!/javascript:/i.test(code)) return undefined;
+  let e: Expression;
+  try {
+    e = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
+  } catch {
+    return undefined;
+  }
+  if (e.type !== "ConditionalExpression") return undefined;
+  const of = (n: Expression): string => code.slice(n.start, n.end);
+  const isLink = (n: Expression): boolean =>
+    n.type === "Literal" &&
+    typeof n.value === "string" &&
+    isScriptUrl(name, n.value);
+  const [yes, no] = [isLink(e.consequent), isLink(e.alternate)];
+  if (yes === no) return undefined;
+  const test = of(e.test);
+  return yes
+    ? {
+        link: of(e.consequent),
+        unless: `!(${test})`,
+        rest: of(e.alternate),
+      }
+    : {
+        link: of(e.alternate),
+        unless: test,
+        rest: of(e.consequent),
+      };
+}
+
 export const INLINE_HANDLERS_SOURCE = `/** Puts inline handlers (onclick="…") back on the element, so the browser runs them as before (added by ejs2react). */
 function inlineHandlers(handlers: Record<string, string | undefined>) {
   return (element: Element | null) => {

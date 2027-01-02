@@ -334,7 +334,7 @@ function makeValue(
         mode === "empty" || (mode === "empty lists" && around.inside)
           ? 0
           : mode === "full"
-            ? Math.max(FULL_LIST, choices(t.of))
+            ? Math.max(FULL_LIST, choices(t.of), Math.min(t.least ?? 0, 20))
             : 1;
       const items = Array.from({ length: count }, (_, i) =>
         makeValue(t.of, mode, `${key}${i + 1}`, { ...around, nth: i }),

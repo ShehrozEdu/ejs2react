@@ -108,7 +108,8 @@ type InferredKind =
       /** One of an object that isn't always the same: `item.plugin.cover()`. */
       method?: true;
     }
-  | { kind: "array"; of: Inferred; whole?: boolean }
+  /** `least`: how many items `xs[1].name` needs (2). */
+  | { kind: "array"; of: Inferred; whole?: boolean; least?: number }
   /**
    * `orString`: the value may also be a plain string, e.g. a list of
    * `'Name'` or `{ name, url }` that the template tells apart with
@@ -363,7 +364,12 @@ function mergeKinds(
   if (a.kind === "object" && isText(b)) return { ...a, orString: true };
   if (b.kind === "object" && isText(a)) return { ...b, orString: true };
   if (a.kind === "array" && b.kind === "array") {
-    return { kind: "array", of: mergeInferred(a.of, b.of, merge) };
+    const least = Math.max(a.least ?? 0, b.least ?? 0);
+    return {
+      kind: "array",
+      of: mergeInferred(a.of, b.of, merge),
+      ...(least > 0 ? { least } : {}),
+    };
   }
   if (a.kind === "printable" && (b.kind === "string" || b.kind === "number"))
     return bothText(a, b, b);

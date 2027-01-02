@@ -1,6 +1,7 @@
 // IR → JSX source (a string printer, ADR-006). Prettier formats it afterwards,
 // so this file only has to be *correct*, not pretty.
 
+import { propName } from "./own-props";
 import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
 import { jsxEntities } from "./jsx-entities";
@@ -350,8 +351,12 @@ export class JsxPrinter {
           inSvg,
           warn: (issue) => this.warnings.push(issue),
           needHelper: (h) => this.own(h),
-          inlineHandler: (name, code) =>
-            handlers.push(`${JSON.stringify(name)}: ${code}`),
+          inlineHandler: (name, code, unless) => {
+            const one = `${JSON.stringify(name)}: ${code}`;
+            handlers.push(
+              unless === undefined ? one : `...(${unless} ? {} : { ${one} })`,
+            );
+          },
         }),
       )
       .filter((a) => a !== "");
@@ -561,9 +566,9 @@ function includeArgs(args: string, takes?: ReadonlySet<string>): string {
           typeof p.value.value === "string" &&
           !/["\\\n]/.test(p.value.value)
         ) {
-          return `${key}="${p.value.value}"`;
+          return `${propName(key)}="${p.value.value}"`;
         }
-        return `${key}={${value}}`;
+        return `${propName(key)}={${value}}`;
       })
       .filter((arg) => arg !== "")
       .join(" ");

@@ -12,7 +12,7 @@ export function withAnswers(
   props: Record<string, unknown>,
   answers: Answers | undefined,
 ): Record<string, unknown> {
-  let out = props;
+  let out = asProps(props);
   for (const [path, table] of Object.entries(answers ?? {}))
     if (!path.startsWith("#"))
       out = put(
@@ -21,6 +21,14 @@ export function withAnswers(
         withName(path, lookup(path, table, methodsIn(answers))),
       );
   return out;
+}
+
+/** React keeps `key` and `ref` for itself: a page gets these as `key_`. */
+function asProps(data: Record<string, unknown>): Record<string, unknown> {
+  const { key, ref, ...props } = data;
+  if (key !== undefined) props.key_ = key;
+  if (ref !== undefined) props.ref_ = ref;
+  return props;
 }
 
 /** The stand-in for function number n of the page's objects. */

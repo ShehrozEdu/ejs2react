@@ -112,6 +112,21 @@ function copyData<T>(value: T): T {
   return value;
 }
 
+/** Names that only EJS in an HTML comment uses: `<!-- <%= user.age %> -->`. */
+function onlyInComments(sources: readonly string[]): ReadonlySet<string> {
+  const COMMENT = /<!--[\s\S]*?-->/g;
+  const words = (text: string): string[] => text.match(/[\w$]+/g) ?? [];
+  const inside = sources.flatMap((s) =>
+    (s.match(COMMENT) ?? []).flatMap((c) => c.match(/<%[\s\S]*?%>/g) ?? []),
+  );
+  const found = new Set(inside.flatMap(words));
+  if (found.size > 0)
+    for (const s of sources)
+      for (const code of s.replace(COMMENT, "").match(/<%[\s\S]*?%>/g) ?? [])
+        for (const word of words(code)) found.delete(word);
+  return found;
+}
+
 export function verify(input: VerifyInput): VerifyReport {
   const hbs = isHandlebars(input.ejs.entry);
   const { layout, layoutTakes } = input.ejs;
@@ -119,6 +134,7 @@ export function verify(input: VerifyInput): VerifyReport {
     hbs || layout === undefined
       ? undefined
       : { path: layout, ...(layoutTakes ? { takes: layoutTakes } : {}) };
+  const commented = onlyInComments(Object.values(input.ejs.files));
   const one = (d: Dataset): DatasetResult => {
     // the original engine: EJS, or Handlebars for .hbs (ADR-040), with its
     // layout (ADR-044)
@@ -156,9 +172,13 @@ export function verify(input: VerifyInput): VerifyReport {
               message: `The server serves the EJS page for this data: ${sent.old}`,
             },
           };
-        if (sent.unknown.length > 0)
+        // (React prints no comments, so it needs nothing for them)
+        const unknown = sent.unknown.filter(
+          (path) => !commented.has(path.replace(/^.*\./, "")),
+        );
+        if (unknown.length > 0)
           return failed(
-            `The page (or a helper it calls) reads ${sent.unknown.join(", ")}, which ejs2react didn't find in the template. Without it the page would be wrong.`,
+            `The page (or a helper it calls) reads ${unknown.join(", ")}, which ejs2react didn't find in the template. Without it the page would be wrong.`,
           );
         data = sent.data;
       } catch (e: unknown) {

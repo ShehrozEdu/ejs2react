@@ -668,9 +668,8 @@ function parseGraph(
       file: path,
       inline,
       mentions: (path, name) => mentions(path, name, load),
-      ...(path === entry
-        ? { repair: (i: Issue) => repairs.push({ ...i, file: path }) }
-        : {}),
+      [path === entry ? "repair" : "report"]: (i: Issue) =>
+        repairs.push({ ...i, file: path }),
     });
     const nodes = own.ok
       ? expandDynamicIncludes(own.value, path, choices)

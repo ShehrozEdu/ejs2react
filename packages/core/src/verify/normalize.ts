@@ -211,11 +211,21 @@ function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
         out.push(...convert(kids)); // our own <span> around raw HTML: not real
         continue;
       }
+      const children = convert(kids);
+      // `<a>` typed for `</a>`: a browser makes links with nothing in them
+      if (
+        n.tagName === "a" &&
+        n.attrs.length === 0 &&
+        children.every((c) => c.type === "text" && c.value.trim() === "")
+      ) {
+        out.push(...children);
+        continue;
+      }
       out.push({
         type: "element",
         tag: n.tagName,
         attrs: normalizeAttrs(n.tagName, n.attrs),
-        children: convert(kids),
+        children,
       });
     }
     // comments and doctypes: React never renders them

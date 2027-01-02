@@ -52,6 +52,8 @@ type Hint =
   | "argument"
   /** `x.includes(y)`: a list or a string; a list, if nothing else says. */
   | "includes"
+  /** `x[0]`: a list, or a text if it's printed too (`time[0]`: "0"). */
+  | "indexed"
   /** Printed whole: `<%- JSON.stringify(x) %>`. */
   | "whole";
 
@@ -80,6 +82,8 @@ class Facts {
   opaque: string | undefined;
   /** Text read with `JSON.parse(x)`: what it holds. */
   json: Facts | undefined;
+  /** A list: how many items it has at least (`xs[1]`: 2). */
+  least = 0;
   /** It's this text, written in the template: `options("width")`. */
   text: string | undefined;
   /** It's one of these, written in the template: `['light', 'dark'].map(mode => …)`. */
@@ -1370,8 +1374,12 @@ export class PropsInference {
         // obj[key]: the key expression is analyzed too (it may read data)
         const keyFacts =
           key.type !== "PrivateIdentifier" ? this.use(key, scope) : undefined;
-        if (key.type === "Literal" && typeof key.value === "number")
-          return obj?.items();
+        if (key.type === "Literal" && typeof key.value === "number") {
+          if (!obj) return undefined;
+          obj.least = Math.max(obj.least, key.value + 1);
+          obj.hints.add("indexed");
+          return (obj.element ??= new Facts());
+        }
         // stats[key], key from Object.keys(stats) or for…in: any key
         if (keyFacts && this.keys.has(keyFacts)) return obj?.anyKey();
         // names[id], id from a list or a value in the data: a lookup table,
@@ -1400,7 +1408,8 @@ export class PropsInference {
           return obj.items();
         // texts[error], texts written in the template: error is a key
         if (!obj) keyFacts?.hints.add("argument");
-        if (!obj || obj.hints.has("array")) return undefined;
+        if (!obj || obj.hints.has("array") || obj.hints.has("indexed"))
+          return undefined;
         // counts[c.slug]: a lookup table, keyed by data
         keyFacts?.hints.add("printable");
         if (keyFacts && !this.inHelper) keyFacts.isKey = true;
@@ -2098,6 +2107,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   into.partial ||= from.partial;
   into.every ??= from.every;
   into.most ??= from.most;
+  into.least = Math.max(into.least, from.least);
   if (from.json) {
     if (into.json) absorb(into.json, from.json, seen);
     else into.json = from.json;
@@ -2203,6 +2213,7 @@ function applyInferred(
     case "self":
       return; // linked by the array or object that holds it (`link`)
     case "array": {
+      f.least = Math.max(f.least, t.least ?? 0);
       const tree = link(f.items(), t.of, trees);
       if (tree) f.element = tree;
       else applyInferred(f.items(), t.of, false, trees);
@@ -2553,6 +2564,11 @@ function resolveKind(f: Facts): Inferred {
     if (!f.result) out.asked = true;
     return out;
   }
+  if (h.has("indexed") && !h.has("array")) {
+    const isText = h.has("printable") || h.has("string");
+    if (isText && f.fields.size === 0 && !f.index) return { kind: "string" };
+    h.add("array");
+  }
   const index = f.index && !h.has("array") && !h.has("lengthy");
   // rows[id] on something that's a list after all
   if (f.index && h.has("array")) absorb(f.items(), f.index);
@@ -2573,6 +2589,7 @@ function resolveKind(f: Facts): Inferred {
     return {
       kind: "array",
       of: f.element ? resolve(f.element) : { kind: "unknown" },
+      ...(f.least > 0 ? { least: f.least } : {}),
     };
   }
   if (h.has("date"))

@@ -79,7 +79,8 @@ export const viewImport = (
 export const forApp = (key: string, value: unknown): unknown =>
   ((key === "values" || key === "given") && Array.isArray(value)) ||
   ((key === "open" || key === "tested") && value === true) ||
-  ((key === "most" || key === "every") && typeof value === "number") ||
+  ((key === "most" || key === "every" || key === "least") &&
+    typeof value === "number") ||
   // a field with that name has a type
   (key === "calls" && isRecord(value) && !("type" in value))
     ? undefined

@@ -24,6 +24,7 @@ import { randomOnce } from "./once";
 import { satisfyStrict } from "./non-null";
 
 export { componentName };
+import { propName } from "./own-props";
 import {
   ESCAPE_HTML_SOURCE,
   JsxPrinter,
@@ -58,8 +59,18 @@ export type ComponentParts = {
 export type Emitter = (parts: ComponentParts) => string;
 
 const react19: Emitter = (p) => {
+  // (`key` is React's own: that one comes as `key_`)
+  const taken = (name: string): string =>
+    propName(name) === name ? name : `${propName(name)}: ${name}`;
   const take = (keyword: string, names: readonly string[]): string =>
-    names.length > 0 ? `${keyword} { ${names.join(", ")} } = props;` : "";
+    names.length > 0
+      ? `${keyword} { ${names.map(taken).join(", ")} } = props;`
+      : "";
+  const renamed = p.propNames
+    .filter((name) => propName(name) !== name)
+    .map((name) => `${name}: props.${propName(name)}`);
+  const locals =
+    renamed.length > 0 ? `{ ...props, ${renamed.join(", ")} }` : "props";
   const isChanged = (name: string): boolean => p.changedNames.has(name);
   const destructure = [
     take(
@@ -79,7 +90,7 @@ const react19: Emitter = (p) => {
     `export default function ${p.name}(props: ${p.propsTypeName}) {`,
     p.changesData ? "props = ownCopy(props);" : "",
     destructure,
-    p.usesLocals ? "const locals = props;" : "",
+    p.usesLocals ? `const locals = ${locals};` : "",
     ...p.statements,
     `return (${p.jsx});`,
     "}",
@@ -180,7 +191,13 @@ export async function generateComponent(
 
   const changesData = changesItsData(statements, jsx);
   const named: NamedTypes = new Map();
-  const propsType = printShape(props, "", named);
+  const propsType = printShape(
+    Object.fromEntries(
+      Object.entries(props).map(([name, field]) => [propName(name), field]),
+    ),
+    "",
+    named,
+  );
   const source = EMITTERS[options.reactVersion ?? "19"]({
     name: options.name,
     propsTypeName: `${options.name}Props`,

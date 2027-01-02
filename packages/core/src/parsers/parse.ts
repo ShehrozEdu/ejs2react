@@ -29,6 +29,8 @@ export type ParseOptions = {
    * and reported here. (A partial may close what its page opened.)
    */
   repair?: (issue: Issue) => void;
+  /** A partial: mistakes in it that can't be the page's affair. */
+  report?: (issue: Issue) => void;
 };
 
 export function parseTemplate(
@@ -70,6 +72,7 @@ export function parseTemplate(
     normalized,
     createLocator(source),
     options.repair,
+    options.report,
   );
   if (!tree.ok) return tree;
   return ok(tree.value);

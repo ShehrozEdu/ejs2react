@@ -127,9 +127,44 @@ function takeStrays(children: readonly Node[], strays: Node[]): Node[] {
     }
     if (n.kind === "element" && TABLE_PARTS.test(n.tag.toLowerCase()))
       return [{ ...n, children: takeStrays(n.children, strays) }];
+    // `<% rows.forEach(r => { %><tr>…<div>menu</div></tr>`: one loop for the
+    // menus, before the table, and one for the rows
+    if (n.kind === "loop") {
+      const [body, out] = split(n.body);
+      if (out.length > 0) strays.push({ ...n, body: out });
+      return [{ ...n, body }];
+    }
+    if (n.kind === "if") {
+      const [then, out] = split(n.then);
+      const [other, otherOut] = split(n.else ?? []);
+      if (out.length + otherOut.length === 0) return [n];
+      strays.push({
+        kind: "if",
+        test: n.test,
+        loc: n.loc,
+        then: out,
+        ...(otherOut.length > 0 ? { else: otherOut } : {}),
+      });
+      return [{ ...n, then, ...(n.else ? { else: other } : {}) }];
+    }
     return [n];
   });
 }
+
+/** What stays, and the strays with the names they may use. */
+function split(nodes: readonly Node[]): [Node[], Node[]] {
+  const strays: Node[] = [];
+  const rest = takeStrays(nodes, strays);
+  if (strays.length === 0) return [[...nodes], []];
+  const code = nodes.filter((n) => n.kind === "code");
+  // `total += r.price` can't run twice
+  if (!code.every((n) => ONLY_NAMES.test(n.code))) return [[...nodes], []];
+  return [rest, [...code, ...strays]];
+}
+
+/** `const x = …`, and nothing that changes another name. */
+const ONLY_NAMES =
+  /^\s*(?:const|let|var|function)\b(?![\s\S]*(?:\+\+|--|[-+*/]=))/;
 
 /** An element that can't be there, or an if/loop with nothing else in it. */
 function isStray(n: Node): boolean {
