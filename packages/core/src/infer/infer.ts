@@ -80,6 +80,8 @@ class Facts {
   opaque: string | undefined;
   /** Text read with `JSON.parse(x)`: what it holds. */
   json: Facts | undefined;
+  /** It's this text, written in the template: `options("width")`. */
+  text: string | undefined;
   /** It's a function: what the page does with what it gives. */
   result: Facts | undefined;
   /** It's a function: something from the data goes in. */
@@ -99,6 +101,8 @@ class Facts {
   readonly reads = new Set<AnyNode>();
   /** …whether it's there, a field of it, or to hand it to a function. */
   readonly settled = new Set<AnyNode>();
+  /** …or, if it's an object, to one that isn't known by a path. */
+  readonly handed = new Set<AnyNode>();
   /** Tells it from every other value handed to a function. */
   number: number | undefined;
   /** The functions it's handed to: "fmt:0#7" (see `Given`). */
@@ -107,6 +111,8 @@ class Facts {
   open = false;
   /** It's a function: what goes in, by position. */
   calls: Calls | undefined;
+  /** It's a function: it reads an object it's given with computed keys. */
+  readsAny = false;
 
   anyKey(): Facts {
     this.hints.add("object");
@@ -221,6 +227,8 @@ const SAME_LIST_METHODS = new Set([
   "toSorted",
   "toReversed",
 ]);
+/** …and of these, those that don't look at what's in it. */
+const SAME_ITEMS_METHODS = new Set(["slice", "reverse", "toReversed"]);
 /** Array methods whose callback's first parameter is one element. */
 const CALLBACK_METHODS = new Set([
   "map",
@@ -520,6 +528,10 @@ export class PropsInference {
       const n = valueOrText(arg)?.node;
       if (!n) return undefined;
       const facts = this.use(n, scope);
+      // badge.text(item), badge from `plugin || null`: one that an object
+      // brings along, which stays on the server and only gets its number
+      if (path === undefined && callee.type === "MemberExpression")
+        facts?.handed.add(n);
       if (!facts || path === undefined) return undefined;
       facts.number ??= ++numbered;
       const ref = `${path}:${i}#${facts.number}`;
@@ -543,7 +555,25 @@ export class PropsInference {
   ): Facts | undefined {
     const first = fn?.result === undefined;
     const result = fn && this.resultOf(fn, nodes);
-    const given = this.callKnown(known, args);
+    const objects = args.map((f) => ({
+      f,
+      before: new Set(f?.reads),
+      index: f?.index,
+    }));
+    const given = this.callKnown(
+      known,
+      nodes.map((n, i) => args[i] ?? textOf(n)),
+    );
+    if (fn)
+      for (const { f, before, index } of objects) {
+        const any = [...(f?.reads ?? [])].filter(
+          (n) => !before.has(n) && !f?.settled.has(n) && !f?.handed.has(n),
+        );
+        if (any.length === 0 || !f?.hints.has("object")) continue;
+        fn.readsAny = true;
+        f.index = index; // the helper's own affair, on the server
+        for (const n of any) f.handed.add(n);
+      }
     if (fn && given && first) fn.result = given;
     return given ?? result;
   }
@@ -727,6 +757,7 @@ export class PropsInference {
       if (facts && key !== undefined && self !== undefined)
         this.selves.push({ child: facts, prop: key, id: treeName(self, key) });
       const field = key !== undefined ? child?.[key] : undefined;
+      if (child && key !== undefined && !field) settle(facts, prop.value); // unused
       if (facts && field) {
         applyInferred(facts, field.type, field.optional);
         settle(facts, prop.value);
@@ -750,9 +781,9 @@ export class PropsInference {
     for (const f of sources) applyUsage(f, usage);
     if (usage === "looped") settle(sources[0], ast);
     if (usage === "printed" || usage === "attribute") {
-      const shown = stringified(ast);
-      if (shown && !scope.lookup("JSON").found)
-        for (const f of this.values(shown, scope)) f.hints.add("whole");
+      if (!scope.lookup("JSON").found)
+        for (const shown of stringified(ast))
+          for (const f of this.values(shown, scope)) f.hints.add("whole");
     }
     return sources[0];
   }
@@ -859,10 +890,17 @@ export class PropsInference {
   /** Variables with `new URLSearchParams()` in them. */
   private readonly searchParams = new Set<string>();
 
+  /** The parameters of a function that's read where it's declared. */
+  private uncalled: ReadonlySet<string> = new Set();
+
   private declare(d: VariableDeclarator, scope: Scope): void {
     if (d.id.type === "Identifier" && d.init && isFunctionNode(d.init)) {
       scope.declareFunction(d.id.name, d.init);
+      // what it does with its parameters is known where it's called
+      const before = this.uncalled;
+      this.uncalled = new Set(d.init.params.flatMap(patternNames));
       this.fn(d.init, scope);
+      this.uncalled = before;
       return;
     }
     let facts = d.init ? this.use(d.init, scope) : undefined;
@@ -891,12 +929,31 @@ export class PropsInference {
    * `user.name` is. `[]` is one too: `push` fills it.
    */
   private literalList(n: AnyNode, scope: Scope): Facts | undefined {
+    // [a ? { … } : null, …].filter(Boolean)
+    if (
+      n.type === "CallExpression" &&
+      n.callee.type === "MemberExpression" &&
+      !n.callee.computed &&
+      n.callee.property.type === "Identifier" &&
+      n.callee.property.name === "filter" &&
+      n.callee.object.type !== "Super" &&
+      n.arguments.length === 1 &&
+      n.arguments[0]?.type === "Identifier" &&
+      n.arguments[0].name === "Boolean"
+    )
+      return this.literalList(n.callee.object, scope);
     if (n.type !== "ArrayExpression") return undefined;
+    if (!n.elements.every((e) => e !== null && itemsOf(e))) return undefined;
     const list = this.newList();
-    for (const e of n.elements) {
-      if (e?.type !== "ObjectExpression") return undefined;
-      this.literalItem(list, e, scope);
-    }
+    const add = (e: AnyNode, inside: Scope): void => {
+      if (e.type === "ObjectExpression") this.literalItem(list, e, inside);
+      else if (e.type === "ConditionalExpression") {
+        add(e.consequent, inside.guardedBy(this.testedIn(e.test, inside)));
+        add(e.alternate, inside);
+      } else if (e.type === "LogicalExpression")
+        add(e.right, inside.guardedBy(this.testedIn(e.left, inside)));
+    };
+    for (const e of n.elements) if (e) add(e, scope);
     return list;
   }
 
@@ -1039,7 +1096,23 @@ export class PropsInference {
     f.params.forEach((p, i) => {
       this.bind(p, known[i] ?? null, inner);
     });
-    return this.use(f.body, inner);
+    return f.body.type === "ObjectExpression"
+      ? this.literalObject(f.body, inner)
+      : this.use(f.body, inner);
+  }
+
+  /**
+   * `plugins.map(p => ({ id: p.id, settings: p.settings || [] }))`: what's
+   * read of `x.settings` is read of the plugin's.
+   */
+  private literalObject(
+    n: Extract<AnyNode, { type: "ObjectExpression" }>,
+    scope: Scope,
+  ): Facts | undefined {
+    const list = this.newList();
+    this.use(n, scope); // functions in it, computed keys
+    this.literalItem(list, n, scope);
+    return list.element;
   }
 
   /** The facts of a name that holds an object's key. */
@@ -1118,6 +1191,22 @@ export class PropsInference {
     return f;
   }
 
+  /** The list in `[...x]`; `new Set(x)` only leaves the doubles out. */
+  private copied(n: AnyNode, scope: Scope): Facts | undefined {
+    const [list] = n.type === "NewExpression" ? n.arguments : [];
+    const from =
+      n.type === "NewExpression" &&
+      n.callee.type === "Identifier" &&
+      n.callee.name === "Set" &&
+      list &&
+      list.type !== "SpreadElement"
+        ? list
+        : n;
+    const facts = this.use(from, scope);
+    settle(facts, from);
+    return facts;
+  }
+
   private walk(n: AnyNode, scope: Scope): Facts | undefined {
     switch (n.type) {
       case "Identifier": {
@@ -1170,6 +1259,8 @@ export class PropsInference {
         // unless it's used as a list too. A counter (`i`) is a number.
         if (key.type === "Identifier") {
           const { found, facts } = scope.lookup(key.name);
+          if (facts?.text !== undefined) return obj?.field(facts.text);
+          if (!facts && this.uncalled.has(key.name)) return undefined;
           const counts = !facts || facts.hints.has("number");
           if (found && (counts || obj?.hints.has("array"))) return obj?.items();
         }
@@ -1227,6 +1318,7 @@ export class PropsInference {
                 return (
                   fn && this.called(fn, n.arguments, undefined, scope, callee)
                 );
+              args.forEach((arg, i) => settleAt(arg, n.arguments[i]));
               return this.resultOfKnown(fn, known, n.arguments, args);
             }
           }
@@ -1355,13 +1447,23 @@ export class PropsInference {
             this.fn(first, scope, obj.items(), obj.items());
             return obj;
           }
+          // rows.map(inWords), a function of the template's own
+          const named =
+            first?.type === "Identifier"
+              ? scope.functionNamed(first.name)
+              : undefined;
           if (
             CALLBACK_METHODS.has(method) &&
-            (first?.type === "ArrowFunctionExpression" ||
+            (named ||
+              first?.type === "ArrowFunctionExpression" ||
               first?.type === "FunctionExpression")
           ) {
             settle(obj, callee.object);
-            const result = this.fn(first, scope, obj ? obj.items() : null);
+            const result = named
+              ? this.callKnown(named, [obj?.items()])
+              : first && isFunctionNode(first)
+                ? this.fn(first, scope, obj ? obj.items() : null)
+                : undefined;
             // filter/find/some/every use the callback's result as a test
             if (result && PREDICATE_METHODS.has(method)) result.tested = true;
             for (const a of rest) this.use(a, scope);
@@ -1400,7 +1502,11 @@ export class PropsInference {
           }
           // xs.filter(…), xs.slice(…): the same list, so fields read from the
           // result type xs's elements
-          return SAME_LIST_METHODS.has(method) ? obj : undefined;
+          if (!SAME_LIST_METHODS.has(method)) return undefined;
+          // what's done with the result says whether its items are used
+          if (SAME_ITEMS_METHODS.has(method)) settle(obj, callee.object);
+          obj?.reads.add(n);
+          return obj;
         }
         const fn =
           callee.type === "Super" ? undefined : this.use(callee, scope);
@@ -1425,6 +1531,7 @@ export class PropsInference {
         if (known) {
           if (known.server)
             return fn && this.called(fn, n.arguments, undefined, scope, callee);
+          args.forEach((arg, i) => settleAt(arg, n.arguments[i]));
           return this.resultOfKnown(fn, known, n.arguments, args);
         }
         return fn && this.called(fn, n.arguments, name, scope, callee);
@@ -1486,8 +1593,9 @@ export class PropsInference {
       }
       case "ConditionalExpression": {
         // ui ? ui.menu() : []: the one that comes from the data
+        // all ? xs.slice(0, 4) : xs.slice(0, 2): xs, whichever it is
         const [only, ...more] = this.values(n, scope);
-        return more.length === 0 ? only : undefined;
+        return more.every((f) => f === only) ? only : undefined;
       }
       case "LogicalExpression":
         // `(user || {}).name` reads user.name: the first source stands in
@@ -1510,7 +1618,8 @@ export class PropsInference {
           this.isLocale(language, scope);
         for (const a of n.arguments) {
           const f = this.use(a, scope);
-          if (isDate) f?.hints.add("date");
+          // new Date(year, month, 1)
+          if (isDate) f?.hints.add(n.arguments.length > 1 ? "number" : "date");
         }
         return undefined;
       }
@@ -1566,8 +1675,22 @@ export class PropsInference {
         return returned;
       }
       case "ReturnStatement":
+        if (n.argument?.type === "ObjectExpression")
+          return this.literalObject(n.argument, scope);
         return n.argument ? this.use(n.argument, scope) : undefined;
       case "ArrayExpression":
+        // [...tags], [...new Set(tags)]: a copy of the list
+        if (
+          n.elements.length === 1 &&
+          n.elements[0]?.type === "SpreadElement"
+        ) {
+          const list = this.copied(n.elements[0].argument, scope);
+          if (list) {
+            list.items();
+            list.reads.add(n);
+          }
+          return list;
+        }
         // [['Home', '/'], [project.name, url]]: shown as text, most likely
         for (const e of n.elements)
           if (e) this.use(e, scope)?.hints.add("argument");
@@ -1598,9 +1721,25 @@ export class PropsInference {
   }
 }
 
+/** A text among a call's arguments. */
+function textOf(n: AnyNode): Facts | undefined {
+  if (n.type !== "Literal" || typeof n.value !== "string") return undefined;
+  const facts = new Facts();
+  facts.text = n.value;
+  return facts;
+}
+
 /** This read of `f` needs no more of it than what's noted elsewhere. */
 function settle(f: Facts | undefined, n: AnyNode): void {
   f?.settled.add(n.type === "ChainExpression" ? n.expression : n);
+  // all ? xs : xs.slice(0, 2)
+  if (n.type === "ConditionalExpression")
+    for (const side of [n.consequent, n.alternate]) settle(f, side);
+}
+
+/** An object for a function whose code is known: what that reads counts. */
+function settleAt(f: Facts | undefined, n: AnyNode | undefined): void {
+  if (n) f?.handed.add(n);
 }
 
 /** `xs.length - 1`, or a sum with a number in it (a list's place). */
@@ -1638,6 +1777,18 @@ function dataPath(n: AnyNode, scope: Scope): string | undefined {
   return object === undefined ? undefined : `${object}.${n.property.name}`;
 }
 
+/** An item written in the template, or one that may not be there. */
+function itemsOf(n: AnyNode): boolean {
+  if (n.type === "ConditionalExpression")
+    return (
+      (itemsOf(n.consequent) || isNullish(n.consequent)) &&
+      (itemsOf(n.alternate) || isNullish(n.alternate))
+    );
+  if (n.type === "LogicalExpression")
+    return n.operator === "&&" && itemsOf(n.right);
+  return n.type === "ObjectExpression";
+}
+
 function isFunctionNode(n: AnyNode): n is FunctionNode {
   return (
     n.type === "ArrowFunctionExpression" ||
@@ -1646,10 +1797,43 @@ function isFunctionNode(n: AnyNode): n is FunctionNode {
   );
 }
 
-/** `JSON.stringify(x)`, `JSON.stringify(x) || "[]"` (every field of it) → x. */
-function stringified(n: AnyNode): AnyNode | undefined {
+/**
+ * A pattern that only finds signs (`/</g`, `/<\/script/gi`), not words: what
+ * it replaces is still there to read. `/"email":"[^"]*"/` takes something out.
+ */
+function findsSigns(n: AnyNode | undefined): boolean {
+  if (n?.type !== "Literal") return false;
+  const source = "regex" in n && n.regex ? n.regex.pattern : n.value;
+  if (typeof source !== "string") return false;
+  if (/\[[^\]]*-/.test(source)) return false; // [!-~]: everything
+  return !/[\w\s.*+?^\\]/.test(
+    source.replace(/\\u20(28|29)|script/gi, "").replace(/\\([^\w])/g, "$1"),
+  );
+}
+
+/**
+ * What a printed value shows every field of: `JSON.stringify(x)` → x, also in
+ * `JSON.stringify(x) || "[]"` and `JSON.stringify(x).replace(/</g, "\\u003c")`.
+ */
+function stringified(n: AnyNode): AnyNode[] {
   if (n.type === "LogicalExpression" && n.right.type === "Literal")
-    return n.operator === "&&" ? undefined : stringified(n.left);
+    return n.operator === "&&" ? [] : stringified(n.left);
+  if (n.type === "ConditionalExpression")
+    return [n.consequent, n.alternate].flatMap(stringified);
+  if (n.type === "BinaryExpression" && n.operator === "+")
+    return [n.left, n.right].flatMap((side) =>
+      side.type === "PrivateIdentifier" ? [] : stringified(side),
+    );
+  if (
+    n.type === "CallExpression" &&
+    n.callee.type === "MemberExpression" &&
+    !n.callee.computed &&
+    n.callee.property.type === "Identifier" &&
+    ["replace", "replaceAll"].includes(n.callee.property.name) &&
+    n.callee.object.type !== "Super" &&
+    findsSigns(n.arguments[0])
+  )
+    return stringified(n.callee.object);
   if (
     n.type !== "CallExpression" ||
     n.callee.type !== "MemberExpression" ||
@@ -1659,11 +1843,11 @@ function stringified(n: AnyNode): AnyNode | undefined {
     n.callee.property.type !== "Identifier" ||
     n.callee.property.name !== "stringify"
   )
-    return undefined;
+    return [];
   const [value, filter] = n.arguments;
   // JSON.stringify(x, ["id"]) shows less than x; (x, null, 2) shows all of it
-  if (filter && !isNullish(filter)) return undefined;
-  return value;
+  if (!value || (filter && !isNullish(filter))) return [];
+  return [value];
 }
 
 /** A scriptlet's statements; none if it can't be read alone. */
@@ -1824,9 +2008,13 @@ function applyInferred(
   switch (t.kind) {
     case "unknown":
       return;
+    case "boolean":
+      // only asked about there: what another place does with it says more
+      if (t.tested) f.tested = true;
+      else f.hints.add("boolean");
+      return;
     case "string":
     case "number":
-    case "boolean":
     case "printable":
     case "function":
     case "date":
@@ -1834,6 +2022,7 @@ function applyInferred(
       if ("values" in t) for (const v of t.values ?? []) f.values.add(v);
       if (t.kind === "function") {
         f.takesData ||= t.takesData === true;
+        f.readsAny ||= t.readsAny === true;
         f.calls = mergeCalls(f.calls, t.calls);
         if (t.result)
           applyInferred((f.result ??= new Facts()), t.result, false);
@@ -2146,7 +2335,9 @@ function isOpen(f: Facts, t: Inferred): boolean {
   return (
     f.open ||
     (f.hints.has("lengthy") && t.kind !== "array") ||
-    [...f.reads].some((n) => !f.settled.has(n))
+    [...f.reads].some(
+      (n) => !f.settled.has(n) && !(t.kind === "object" && f.handed.has(n)),
+    )
   );
 }
 
@@ -2197,6 +2388,7 @@ function resolveKind(f: Facts): Inferred {
     if (result && result.kind !== "unknown") out.result = result;
     if (f.takesData) out.takesData = true;
     if (f.takesData && f.calls) out.calls = f.calls;
+    if (f.readsAny) out.readsAny = true;
     if (!f.result) out.asked = true;
     return out;
   }
@@ -2247,7 +2439,7 @@ function resolveKind(f: Facts): Inferred {
     return f.tested || f.compared || h.has("argument")
       ? { kind: "printable", used: true }
       : { kind: "printable" };
-  if (f.tested) return { kind: "boolean" };
+  if (f.tested) return { kind: "boolean", tested: true };
   return { kind: "unknown" };
 }
 

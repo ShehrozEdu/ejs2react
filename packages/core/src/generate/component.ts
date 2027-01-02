@@ -20,6 +20,7 @@ import {
 } from "./attributes";
 import { componentName } from "./naming";
 import { assignedNames } from "./order";
+import { randomOnce } from "./once";
 import { satisfyStrict } from "./non-null";
 
 export { componentName };
@@ -140,7 +141,10 @@ export async function generateComponent(
     options.resolveInclude ?? defaultInclude,
     options.rawHtml,
   );
-  const { statements, jsx } = printer.body(nodes);
+  const body = printer.body(nodes);
+  const { jsx } = body;
+  const statements = randomOnce(body.statements);
+  const once = statements.some((s, i) => s !== body.statements[i]);
   const shell = printShellAttributes(options.shell ?? []);
   if (shell) statements.push(shell);
 
@@ -148,6 +152,7 @@ export async function generateComponent(
   const fromReact = [
     ...(printer.usesFragment ? ["Fragment"] : []),
     ...(shell ? ["useLayoutEffect"] : []),
+    ...(once ? ["useState"] : []),
   ];
   if (fromReact.length > 0)
     imports.push(`import { ${fromReact.join(", ")} } from "react";`);

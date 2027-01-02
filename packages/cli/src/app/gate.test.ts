@@ -42,7 +42,7 @@ app.listen(3000);`,
   // …not when it would need data the page doesn't show…
   "views/plus.ejs": "<p><%= badge(user.id * 2) %></p>",
   // …or when the page calls a function of the answer
-  "views/newest.ejs": "<p><%= newest().title(2) %></p>",
+  "views/newest.ejs": "<p><%= newest()(2) %></p>",
   // EJS prints true/false, React prints nothing: not the same page
   "views/bool.ejs": "<% const some = n > 0; %><p><%= some %></p>",
   // the package may read any field of user, and the page only names one
@@ -90,7 +90,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
       /plus\.ejs\n[\s\S]*?badge\(\): it's given data the page doesn't show[\s\S]*?stays an EJS page/,
     );
     expect(output).toMatch(
-      /newest\.ejs\n.*stays an EJS page.*it calls newest\(\), .*gives another function \(title\(\)\)/,
+      /newest\.ejs\n[\s\S]*?stays an EJS page.*it calls newest\(\), .*gives another function, which can't be sent/,
     );
     expect(output).toMatch(
       /bool\.ejs\n[\s\S]*?stays an EJS page.*isn't proven to render the same/,

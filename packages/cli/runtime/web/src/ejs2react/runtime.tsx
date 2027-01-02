@@ -26,6 +26,7 @@ import {
   readAnswers,
   withAnswers,
   openRefs,
+  methodsIn,
   sameRef,
   type Answers,
 } from "./answers";
@@ -405,7 +406,7 @@ function CurrentPage({ views, helpers }: AppProps) {
   // stays as it is, and then the new data gets new inputs.
   const props = {
     ...helpers,
-    ...reviveFields(openData(page.data), entry.props),
+    ...reviveFields(openData(page.data, page.answers), entry.props),
   };
   return <Component key={shown.key} {...withAnswers(props, page.answers)} />;
 }
@@ -548,8 +549,11 @@ function parseJson(text: string): unknown {
 }
 
 /** The numbers on objects that go to server-only functions (answers.ts). */
-function openData(data: Record<string, unknown>): Record<string, unknown> {
-  const open = openRefs(data);
+function openData(
+  data: Record<string, unknown>,
+  answers: Answers | undefined,
+): Record<string, unknown> {
+  const open = openRefs(data, methodsIn(answers));
   return isRecord(open) ? open : data;
 }
 

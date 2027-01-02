@@ -18,12 +18,17 @@ import {
   type Shape,
 } from "@ejs2react/core";
 import { answersFor, type Answered } from "./answers";
-import { keyOf, openRefs, sameRef } from "./refs";
+import { keyOf, openRefs, sameRef, withName, type MethodOf } from "./refs";
 import type { AppHelper } from "./helpers";
 import { runtimeDir } from "./runtime";
 
-type Reads = WeakMap<object, { got: ReadonlySet<string> }>;
-type Seen = { html: string; reads: Reads; calls: unknown };
+type Reads = WeakMap<object, { got: ReadonlySet<string> }> & {
+  /** Functions objects brought along (ADR-079), and what they were asked. */
+  methods: readonly { holder: object; name: string; type: Inferred }[];
+  calls: WeakMap<object, Map<string, { calls: Calls }>>;
+};
+type Calls = { objects: Map<string, { given: Set<object> }> };
+type Seen = { html: string; reads: Reads; calls: Reads["calls"] };
 type ReadsModule = {
   readBy: (
     engine: unknown,
@@ -34,6 +39,7 @@ type ReadsModule = {
       layout?: (name: string) => string;
       frame?: Frame;
       answered?: readonly string[];
+      methods?: readonly string[];
     },
     data: object,
   ) => Seen;
@@ -56,11 +62,8 @@ type ReadsModule = {
   Seals: new () => unknown;
   toWire: (value: unknown) => unknown;
   checkRefs: (data: unknown, answers: unknown) => void;
-  callsOf: (
-    data: object,
-    path: string,
-    calls: unknown,
-  ) => { objects: Map<string, { given: Set<object> }> } | undefined;
+  HiddenError: new () => Error;
+  callsOf: (data: object, path: string, calls: unknown) => Calls | undefined;
 };
 /** Function → arguments as JSON → [answer], or [] for undefined. */
 type Answers = Record<string, Record<string, unknown[]>>;
@@ -76,6 +79,7 @@ const {
   callsOf,
   toWire,
   checkRefs,
+  HiddenError,
 } = require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
 
 /** Sent as JSON, and read like parsePage does in the browser (answers.ts). */
@@ -90,7 +94,7 @@ const overWire = (value: unknown): unknown =>
 
 /** Every function is in the browser too: for a page a person or the AI wrote. */
 export const sendPage: SendPage = (page) =>
-  send(page, page.props ?? shapeOfData([page.data]), {});
+  send(page, page.props ?? shapeOfData([page.data]), {}, []);
 
 /**
  * As the converted app does it: `helpers` are in the browser, the answers of
@@ -99,18 +103,19 @@ export const sendPage: SendPage = (page) =>
 export const sendPageOf =
   (helpers: readonly AppHelper[]): SendPage =>
   (page) => {
-    const { props, answers } = answersFor(
+    const { props, answers, methods } = answersFor(
       page.entry,
       page.props ?? shapeOfData([page.data]),
       helpers,
     );
-    return send(page, props, answers);
+    return send(page, props, answers, methods);
   };
 
 function send(
   { entry, files, data, frame }: Parameters<SendPage>[0],
   shape: Shape,
   answered: Record<string, Answered>,
+  methods: readonly string[],
 ): ReturnType<SendPage> {
   const seen = readBy(
     ejs,
@@ -130,6 +135,7 @@ function send(
           }),
       ...(frame ? { frame } : {}),
       answered: Object.keys(answered),
+      methods,
     },
     data,
   );
@@ -137,11 +143,25 @@ function send(
   const seals = new Seals();
   const fields = sealFields(pickFields(data, shape, reads), shape, seals);
   // first: it may find that two objects are one (ADR-078)
-  const taken = takeAnswers(data, answered, seen, seals);
+  let taken: Answers;
+  try {
+    taken = takeAnswers(data, answered, seen, seals);
+  } catch (e) {
+    // what the app's server does then: see pageBody in server.cjs
+    if (e instanceof HiddenError)
+      return { data: {}, unknown: [], old: e.message };
+    throw e;
+  }
   const wire = toWire(fields);
-  const picked = openRefs(overWire(wire)) as Record<string, unknown>;
-  const sent = reviveFields(picked, shape);
   // helpers are in the browser already
+  const answerWire = toWire(taken);
+  checkRefs(wire, answerWire);
+  const answers = overWire(answerWire) as Answers;
+  const names = reads.methods.map((m) => m.name);
+  const methodOf: MethodOf = (n) =>
+    lookup(names[n] ?? "", answers[`#${n}`] ?? {}, methodOf);
+  const picked = openRefs(overWire(wire), methodOf) as Record<string, unknown>;
+  const sent = reviveFields(picked, shape);
   for (const [key, value] of Object.entries(data))
     if (
       typeof value === "function" ||
@@ -149,12 +169,13 @@ function send(
     )
       sent[key] = value;
   // the other functions aren't: only their answers
-  const answerWire = toWire(taken);
-  checkRefs(wire, answerWire);
-  const answers = overWire(answerWire) as Answers;
   for (const path of Object.keys(answered)) {
     const table = answers[path];
-    put(sent, path.split("."), table && lookup(path, table));
+    put(
+      sent,
+      path.split("."),
+      table && withName(path, lookup(path, table, methodOf)),
+    );
   }
   const unknown = unknownReads(data, shape, reads);
   // a list a function gave has fields too
@@ -162,15 +183,27 @@ function send(
     for (const { given } of callsOf(data, path, calls)?.objects.values() ?? [])
       for (const value of given)
         unknown.push(...unknownIn(value, type, `${path}()`, reads));
+  for (const { holder, name, type } of reads.methods)
+    for (const { given } of calls
+      .get(holder)
+      ?.get(name)
+      ?.calls.objects.values() ?? [])
+      for (const value of given)
+        if (type.kind === "function" && type.result)
+          unknown.push(...unknownIn(value, type.result, `${name}()`, reads));
   return { data: sent, unknown: [...new Set(unknown)] };
 }
 
 /** What the browser has instead of the function (answers.ts in its runtime). */
-function lookup(path: string, table: Record<string, unknown[]>) {
+function lookup(
+  path: string,
+  table: Record<string, unknown[]>,
+  methodOf: MethodOf,
+) {
   return (...args: unknown[]): unknown => {
     const key = keyOf(args);
     // a new list each time, like in the browser
-    if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0]);
+    if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0], methodOf);
     throw new Error(
       `React calls ${path}(${key.slice(1, -1)}), and the EJS page didn't`,
     );

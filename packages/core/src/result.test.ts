@@ -77,6 +77,7 @@ describe("Issue", () => {
       | "REPAIRED_HTML"
       | "RAW_ATTRIBUTE"
       | "LOOSE_TYPE"
+      | "SERVED_AS_EJS"
       | "RESERVED_ATTRIBUTE"
       | "KEPT_CODE"
       | "DOCUMENT_ATTRIBUTES"

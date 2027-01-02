@@ -62,6 +62,7 @@ export function failingDatasets(
           { name: r.name, data: data.get(r.name), problems: [r.issue.message] },
         ];
       case "equal":
+      case "old-page":
       case "skipped":
         return [];
       default: {

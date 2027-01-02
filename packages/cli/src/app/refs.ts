@@ -11,6 +11,12 @@ const number = (value: object, ref: unknown): void => {
   Object.defineProperty(value, NUMBER, { value: ref });
 };
 
+/** A stand-in's name, for a page that hands it on: `fields(plugin, t)`. */
+const NAMED = Symbol.for("ejs2react:named");
+export function withName<T extends object>(path: string, fn: T): T {
+  return Object.defineProperty(fn, NAMED, { value: path });
+}
+
 /** A copy of an object is still that object. */
 export function sameRef<T extends object>(from: object, to: T): T {
   const ref = refOf(from);
@@ -21,28 +27,37 @@ export function sameRef<T extends object>(from: object, to: T): T {
 /** A call's arguments, written like the server wrote them. */
 export function keyOf(args: readonly unknown[]): string {
   return JSON.stringify(args, (_key, v: unknown) => {
+    if (typeof v === "function") {
+      const name: unknown = Reflect.get(v, NAMED);
+      return name === undefined ? undefined : { "ejs2react:named": name };
+    }
     const ref = typeof v === "object" && v !== null ? refOf(v) : undefined;
     return ref === undefined ? v : { [REF]: ref };
   });
 }
 
+/** The stand-in for function number n of the page's objects ("#3"). */
+export type MethodOf = (n: number) => (...args: unknown[]) => unknown;
+
 /** Take the numbers off the data, and remember them. */
-export function openRefs(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(openRefs);
+export function openRefs(value: unknown, methodOf: MethodOf): unknown {
+  if (Array.isArray(value)) return value.map((v) => openRefs(v, methodOf));
   if (typeof value !== "object" || value === null || value instanceof Date)
     return value;
   const record = value as Record<string, unknown>; // not a list: see above
   if (record["ejs2react:function"] === true) return onlyThere;
+  const method = record["ejs2react:method"];
+  if (typeof method === "number") return methodOf(method);
   const date = record["ejs2react:date"];
   if (typeof date === "string") return new Date(date);
   const ref = record[REF];
   if (typeof ref === "number") {
-    const inner = openRefs(record["value"]);
+    const inner = openRefs(record["value"], methodOf);
     if (typeof inner === "object" && inner !== null) number(inner, ref);
     return inner;
   }
   return Object.fromEntries(
-    Object.entries(record).map(([k, v]) => [k, openRefs(v)]),
+    Object.entries(record).map(([k, v]) => [k, openRefs(v, methodOf)]),
   );
 }
 

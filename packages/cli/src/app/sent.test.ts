@@ -153,4 +153,54 @@ describe("server-only functions (ADR-062)", () => {
       expect(report?.verified, page + JSON.stringify(report)).toBe(true);
     }
   });
+
+  it("functions that objects bring along (ADR-079)", async () => {
+    for (const page of [
+      // each item has its own
+      "<% xs.forEach(x => { %><p><%= x.label(2) %><%= x.name %></p><% }) %>",
+      // one in an answer, with an object and a literal
+      "<% xs.forEach(x => { const p = r.byKind(x.kind); %><% const c = (p && typeof p.cover === 'function') ? p.cover(x, { big: true }) : null; %><% if (c) { %><img src='<%= c.url %>'><% } %><% }) %>",
+      // under another name, and what it gives has one too
+      "<% const p = r.main() || null; %><% if (p && p.badge) { %><b><%= p.badge(user).text('a') %><%= user.name %></b><% } %>",
+      // a list it gives
+      "<% xs.forEach(x => { x.parts().forEach(y => { %><i><%= y.name %></i><% }) }) %>",
+      // the page's own function goes in
+      "<% r.all().map(p => ({ id: p.id, fields: fields(p, t) })).forEach(m => { %><%= m.id %><% m.fields.forEach(f => { %><u><%= f.label %></u><% }) %><% }) %><%= t('x') %>",
+    ]) {
+      const report = await answered(page);
+      expect(report?.verified, page + JSON.stringify(report)).toBe(true);
+    }
+  });
+
+  it("a helper that reads any field of an object stays on the server", async () => {
+    const source =
+      "(plugin, item) => plugin.fields.map((f) => String(item[f.name]))";
+    const template =
+      "<% values(plugin, item).forEach(v => { %><i><%= v %></i><% }) %><img src='<%= icon(item.cover) %>'><%= has(item) ? 1 : 2 %>";
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: (p) => (p === "a.ejs" ? template : undefined),
+      helpers: { values: { source, uses: [] } },
+      send: sendPageOf([helper("values", source)]),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, JSON.stringify(r.value.report)).toBe(true);
+  });
+
+  it("hidden data with some of the data only: the old page then, and it says so", async () => {
+    // the code is on the page for some, and elsewhere it's only handed on
+    const page =
+      "<% if (x.shown) { %><b><%= x.code %></b><% } %><% if (x.code !== 'zz') { %><%= icon(x.code) %><% } %>";
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: (p) => (p === "a.ejs" ? page : undefined),
+      send: sendPageOf([]),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const { report, warnings } = r.value;
+    const old = report?.results.filter((d) => d.status === "old-page") ?? [];
+    expect(old.length, JSON.stringify(report)).toBeGreaterThan(0);
+    if (report?.verified)
+      expect(warnings.map((w) => w.code)).toContain("SERVED_AS_EJS");
+  });
 });

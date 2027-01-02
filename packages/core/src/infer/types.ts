@@ -63,7 +63,8 @@ type InferredKind =
     }
   /** `most`: higher makes no sense (`"☆".repeat(5 - rating)`). */
   | { kind: "number"; values?: Values; most?: number }
-  | { kind: "boolean" }
+  /** `tested`: all we know is that it's asked about (`if (user)`). */
+  | { kind: "boolean"; tested?: true }
   /**
    * Only ever printed (`<%= x %>`): string or number, we can't tell which.
    * `used`: also tested, compared or given to a function, so the server must
@@ -94,6 +95,13 @@ type InferredKind =
       calls?: Calls;
       /** Never called, only `typeof plugin.scan === "function"`. */
       asked?: true;
+      /**
+       * Its code could run in the browser, but it reads any field of an object
+       * it's given (`item[plugin.kindField]`): that would need all of them.
+       */
+      readsAny?: true;
+      /** One of an object that isn't always the same: `item.plugin.cover()`. */
+      method?: true;
     }
   | { kind: "array"; of: Inferred; whole?: boolean }
   /**
@@ -157,7 +165,10 @@ function withGiven(t: Inferred, a: Inferred, b: Inferred): Inferred {
   const rest = withoutEvidence(t);
   const given = new Set([...(a.given ?? []), ...(b.given ?? [])]);
   const elsewhere = [a, b].some(
-    (x) => x.open === true || (given.size > 0 && !x.given && isUsed(x)),
+    (x) =>
+      x.open === true ||
+      // (what's read of an object says so itself)
+      (given.size > 0 && !x.given && isUsed(x) && x.kind !== "object"),
   );
   return {
     ...rest,
@@ -295,6 +306,10 @@ export function asWhole(t: Inferred): Inferred {
     : t;
 }
 
+/** Only given to a function: it may be anything, "printable" is a guess. */
+const isHandedOn = (t: Inferred): boolean =>
+  t.kind === "printable" && !!t.given && !t.open && !t.values && !t.text;
+
 function mergeKinds(
   a: Inferred,
   b: Inferred,
@@ -302,6 +317,8 @@ function mergeKinds(
 ): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
+  if (isHandedOn(a) && ["object", "array"].includes(b.kind)) return b;
+  if (isHandedOn(b) && ["object", "array"].includes(a.kind)) return a;
   if (a.kind === "function" && b.kind === "function") {
     const out: Inferred = { kind: "function" };
     const result =
@@ -313,6 +330,7 @@ function mergeKinds(
     const calls = mergeCalls(a.calls, b.calls);
     if (calls) out.calls = calls;
     if (a.asked && b.asked) out.asked = true;
+    if (a.readsAny || b.readsAny) out.readsAny = true;
     return out;
   }
   if (a.kind === "printable" && b.kind === "printable")
@@ -355,6 +373,7 @@ function mergeKinds(
   }
   if (a.kind === "number" && b.kind === "number")
     return a.most === undefined ? { ...a, ...b } : a;
+  if (a.kind === "boolean" && b.kind === "boolean") return a.tested ? b : a;
   if (a.kind === b.kind) return a;
   // `if (user)` in the menu, `user.name` in the page: asking whether it's
   // there says nothing about what it is

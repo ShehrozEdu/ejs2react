@@ -130,6 +130,10 @@ function unite(a, b) {
 class ReadLog extends WeakMap {
   refs = new Map();
   numbers = [];
+  /** Functions objects brought along, as sent: see `methodOf` (ADR-079). */
+  methods = [];
+  /** What they were asked: raw object → name → { calls }. */
+  calls = new WeakMap();
 
   refOf(raw) {
     let ref = this.refs.get(raw);
@@ -149,10 +153,15 @@ class ReadLog extends WeakMap {
 /** Wraps data so that reads are remembered: raw object → what was read. */
 class Tracker {
   /** `answered`: [object, name] of each function that stays on the server. */
-  constructor(answered = []) {
+  constructor(answered = [], methods = [], paths = []) {
     this.answered = answered;
-    this.calls = new WeakMap(); // raw object → name → { fn, proxy, calls }
+    /** …and what they're called: "t", "i18n.t". */
+    this.paths = paths;
+    this.named = new WeakMap(); // such a function, as the page has it → its name
+    /** Names of functions that any object may bring along. */
+    this.methods = new Set(methods);
     this.reads = new ReadLog();
+    this.calls = this.reads.calls; // raw object → name → { fn, proxy, calls }
     this.proxies = new WeakMap(); // raw → proxy: the same object stays one object
     this.own = new WeakSet(); // our proxies
     this.raws = new WeakMap(); // proxy → raw
@@ -185,7 +194,9 @@ class Tracker {
     const before = known.get(name);
     if (before?.fn === fn) return before.proxy;
     const calls = before?.calls ?? new Calls();
-    const stays = this.answered.some(([on, key]) => on === raw && key === name);
+    const stays =
+      this.methods.has(name) ||
+      this.answered.some(([on, key]) => on === raw && key === name);
     const proxy = new Proxy(bound, {
       apply: (target, self, args) => {
         // before the call: it may change its arguments
@@ -205,11 +216,18 @@ class Tracker {
       },
     });
     known.set(name, { fn, proxy, calls });
+    this.raws.set(proxy, bound);
+    const at = this.answered.findIndex(
+      ([on, key]) => on === raw && key === name,
+    );
+    if (at >= 0) this.named.set(proxy, this.paths[at]);
     return proxy;
   }
 
   /** Without our proxies, also in a list the template made. */
   unwrap(value) {
+    // fields(plugin, t): what it asks t isn't what the page asks
+    if (typeof value === "function") return this.raws.get(value) ?? value;
     if (value === null || typeof value !== "object") return value;
     const raw = this.raws.get(value);
     if (raw) return raw;
@@ -239,6 +257,8 @@ class Tracker {
   argument(value) {
     if (value === undefined || value === null) return value;
     if (["string", "number", "boolean"].includes(typeof value)) return value;
+    const named = typeof value === "function" && this.named.get(value);
+    if (named) return { [NAMED]: named };
     if (typeof value !== "object") throw new UntypedError();
     // a date, a database id: the page has it as text
     if (typeof value.toJSON === "function") {
@@ -336,11 +356,14 @@ class Tracker {
  * - `files.layout(name)`: the path `layout(name)` means (ejs-mate only)
  * - `files.frame`: the layout express-ejs-layouts puts the page in
  * - `files.answered`: functions that stay on the server ("t", "i18n.t")
+ * - `files.methods`: and those that objects bring along, by name ("cover")
  * Throws what the template throws.
  */
 function readBy(ejs, entry, files, data, options = {}) {
   const tracker = new Tracker(
     (files.answered ?? []).map((path) => holderOf(data, path)),
+    files.methods,
+    files.answered,
   );
   // EJS hands every value it prints to this function
   const escape = options.escape ?? options.escapeFunction ?? ejs.escapeXML;
@@ -480,6 +503,9 @@ class UntypedError extends Error {
 /** A function whose answers can't be sent: the page has to stay EJS. */
 class AnswerError extends UntypedError {}
 
+/** …because the old page doesn't show what went in (ADR-070). */
+class HiddenError extends AnswerError {}
+
 /**
  * The answers the page got from its server-only functions, for the browser
  * to look up. Only what this page asked, for this request; never the function.
@@ -492,26 +518,41 @@ class AnswerError extends UntypedError {}
 function takeAnswers(data, wanted, { calls, reads, html }, seals) {
   const texts = {}; // path → key → [answer]
   const lists = {}; // path → key → copies of what it gave
-  for (const [path, type] of Object.entries(wanted)) {
-    const known = callsOf(data, path, calls);
-    if (!known) continue; // not used this time
+  const types = { ...wanted };
+  const names = {}; // for the message
+  const take = (path, name, type, known) => {
+    if (!known) return; // not used this time
     const { answers, objects, problem } = known;
-    if (problem) throw new AnswerError(`${path}(): ${problem}`);
+    names[path] = name;
+    if (problem) throw new AnswerError(`${name}(): ${problem}`);
     texts[path] = [...answers].map(([key, answer]) => [
       key,
-      takeText(path, type, answer, seals),
+      takeText(name, type, answer, seals),
     ]);
     lists[path] = [...objects].map(([key, { given }]) => [
       key,
-      takeObject(path, type, given, reads, seals),
+      takeObject(name, type, given, reads, seals),
     ]);
+  };
+  for (const [path, type] of Object.entries(wanted))
+    take(path, path, type, callsOf(data, path, calls));
+  // what they gave may bring functions along too: the list grows meanwhile
+  for (const { holder, name, type, n } of reads.methods) {
+    types[`#${n}`] = {
+      ...(type.result ?? { kind: "unknown" }),
+      ...goesIn(type),
+    };
+    take(`#${n}`, name, types[`#${n}`], calls.get(holder)?.get(name)?.calls);
   }
   // Only now is it known which values have a placeholder: an answer of one
   // function may be what another is asked with
   for (const all of [texts, lists])
     for (const [path, found] of Object.entries(all))
       all[path] = found.flatMap(([key, answer]) =>
-        sealKeys(key, path, wanted[path], seals, html).map((k) => [k, answer]),
+        sealKeys(key, names[path], types[path], seals, html).map((k) => [
+          k,
+          answer,
+        ]),
       );
   // Two objects may turn out to be one for the browser, and then so may the
   // arguments they're in: again, until nothing new comes up
@@ -520,30 +561,58 @@ function takeAnswers(data, wanted, { calls, reads, html }, seals) {
       /"ejs2react:ref":(\d+)/g,
       (_, n) => `"ejs2react:ref":${reads.sent(Number(n))}`,
     );
-  const joined = {};
+  const joined = new Map();
+  const numbered = [...reads.refs.values(), ...reads.methods];
   for (let before = -1, now = 0; before !== now;) {
     before = now;
+    joined.clear();
     for (const [path, found] of Object.entries(lists)) {
-      const byKey = new Map();
+      const at = methodPath(path, reads);
+      const byKey = joined.get(at) ?? new Map();
+      joined.set(at, byKey);
       for (const [k, copies] of found)
         byKey.set(key(k), [...(byKey.get(key(k)) ?? []), ...copies]);
-      joined[path] = [...byKey].map(([k, copies]) => [k, copies.reduce(both)]);
     }
-    now = [...reads.refs.values()].filter((r) => r.same).length;
+    for (const byKey of joined.values())
+      for (const [k, copies] of byKey) byKey.set(k, [copies.reduce(both)]);
+    now = numbered.filter((r) => r.same).length;
   }
+  for (const method of reads.methods) method.sent[METHOD] = first(method).n;
   const out = {};
   for (const path of Object.keys(texts)) {
-    const table = (out[path] = {});
+    const table = (out[methodPath(path, reads)] ??= {});
     for (const [k, answer] of texts[path]) {
       const at = key(k);
       if (Object.hasOwn(table, at) && !Object.is(table[at][0], answer[0]))
-        throw new AnswerError(`${path}(): it answers differently each time`);
+        throw new AnswerError(
+          `${names[path]}(): it answers differently each time`,
+        );
       table[at] = answer;
     }
-    for (const [k, answer] of joined[path]) table[k] = [answer];
   }
+  for (const [path, byKey] of joined)
+    for (const [k, answer] of byKey) {
+      if (Object.hasOwn(out[path], k))
+        throw new AnswerError(
+          `${names[path]}(): it answers differently each time`,
+        );
+      out[path][k] = answer;
+    }
   return out;
 }
+
+/** "#5", or the number of the one it turned out to be; "t" stays "t". */
+function methodPath(path, reads) {
+  return path.startsWith("#")
+    ? `#${first(reads.methods[Number(path.slice(1))]).n}`
+    : path;
+}
+
+const goesIn = ({ shownAt, texts, near }) => ({
+  ...(shownAt?.length ? { shownAt } : {}),
+  ...(texts ? { texts } : {}),
+  ...(near ? { near } : {}),
+});
 
 /** An answer that's one value, in a list; [] is undefined. */
 function takeText(path, type, answer, seals) {
@@ -656,7 +725,7 @@ function sealKeys(key, path, type, seals, html) {
       !isShown(args[i], html) &&
       !isNextToShown(args[i], type.near?.[i], html)
     )
-      throw new AnswerError(`${path}(): it's given data the page doesn't show`);
+      throw new HiddenError(`${path}(): it's given data the page doesn't show`);
     if (!hidden) continue;
     const sealed = seals.of(args[i]);
     keys = keys.flatMap((k) =>
@@ -677,7 +746,10 @@ const ESCAPED = {
 /** Is all of it in the HTML, as a word of its own? */
 function isShown(value, html) {
   if (value === null || value === undefined || value === "") return true;
-  if (isRef(value)) return true; // its number says nothing
+  // yes or no: the page sends what it tests in an if, too
+  if (typeof value === "boolean") return true;
+  // its number says nothing, nor does the name of a function
+  if (isRef(value) || Object.hasOwn(Object(value), NAMED)) return true;
   if (typeof value === "object")
     return Object.values(value).every((v) => isShown(v, html));
   const text = String(value);
@@ -741,6 +813,12 @@ function both(a, b) {
   if (a === null || a === undefined) return b;
   if (typeof a !== "object" || typeof b !== "object" || b === null) return a;
   if (a instanceof Date) return a;
+  if (METHODS.has(a) && METHODS.has(b)) {
+    // both answer for what is one object in the browser
+    const [x, y] = [a, b].map((m) => first(METHODS.get(m)));
+    if (x !== y) y.same = x;
+    return a;
+  }
   unite(a, b);
   if (Array.isArray(a))
     return a.length === 0
@@ -784,6 +862,8 @@ function sameRef(from, to) {
 }
 
 const REF = "ejs2react:ref";
+/** A function among the arguments: `fields(plugin, t)`. */
+const NAMED = "ejs2react:named";
 const isRef = (value) =>
   value !== null && typeof value === "object" && Object.hasOwn(value, REF);
 
@@ -805,11 +885,39 @@ function put(out, value, key, type, reads, trees) {
   const v = value[key];
   if (v === undefined) return;
   const read = reads?.get(value);
-  if (!reads || read?.got.has(key))
+  if (type.kind === "function" && type.method && typeof v === "function") {
+    if (read?.got.has(key)) out[key] = methodOf(value, key, type, reads);
+  } else if (!reads || read?.got.has(key))
     out[key] = at(key, () => pickOne(v, type, key, reads, trees, read));
   else if (read?.asked.has(key) && type.kind !== "function")
     out[key] = placeholder(v, reads);
 }
+
+/**
+ * A function of an object in the page's data, or in an answer:
+ * `item.plugin.cover(item)`. The browser gets a number for it, and what it
+ * answered is under that number in the answers ("#3").
+ */
+function methodOf(holder, name, type, reads) {
+  const sent = {};
+  const method = {
+    sent,
+    holder,
+    name,
+    type,
+    n: reads.methods.length,
+    same: undefined,
+  };
+  // each object once, however often the page has it
+  const before = reads.methods.find(
+    (m) => m.holder === holder && m.name === name && m.type === type,
+  );
+  if (before) return before.sent;
+  reads.methods.push(method);
+  METHODS.set(sent, method);
+  return sent;
+}
+const METHODS = new WeakMap();
 
 /** Do it, and if it's refused, say in which field. */
 function at(key, make) {
@@ -984,6 +1092,7 @@ function toWire(value) {
 }
 const WIRE = "ejs2react:value";
 const FUNCTION = "ejs2react:function";
+const METHOD = "ejs2react:method";
 const DATE = "ejs2react:date";
 /** In `trees`: this is an answer. */
 const DATES = Symbol("dates");
@@ -1039,4 +1148,5 @@ module.exports = {
   checkRefs,
   UntypedError,
   AnswerError,
+  HiddenError,
 };

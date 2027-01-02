@@ -362,7 +362,16 @@ export async function runConvert(
           `      ! no test data gave ${untyped.join(", ")} a value: the server sends ${untyped.length === 1 ? "it" : "them"} whole`,
         );
     } else {
+      const old = (p.result.report?.results ?? []).filter(
+        (r) => r.status === "old-page",
+      );
+      if (old[0] && !p.keep)
+        io.print(
+          `      ! with some data (${old.length} of ${p.result.report?.results.length ?? 0} tests) the server serves its EJS page: ${reasonOf(old[0].issue.message)}`,
+        );
       for (const r of p.result.report?.results ?? []) {
+        if (r.status === "old-page" && p.keep)
+          io.print(`      ${r.name}: ${r.issue.message}`);
         if (r.status === "different")
           for (const d of r.diffs.slice(0, 3))
             io.print(`      ${r.name}: ${formatDiff(d)}`);
@@ -624,3 +633,7 @@ function readPackage(
     return { deps: [] };
   }
 }
+
+/** "The server serves the EJS page for this data: t(): why" → "t(): why" */
+const reasonOf = (message: string): string =>
+  message.slice(message.indexOf(": ") + 2);

@@ -467,6 +467,9 @@ export async function convertTemplate(
           runtime,
         });
 
+  const [old] = (report?.results ?? []).filter((r) => r.status === "old-page");
+  if (report?.verified && old) warnings.push(old.issue);
+
   return ok({
     files,
     warnings,

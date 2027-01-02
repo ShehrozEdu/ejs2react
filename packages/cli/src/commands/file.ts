@@ -410,6 +410,9 @@ export function printVerification(
       case "react-failed":
         io.print(`  ✘ ${r.name}: ${r.issue.message}`);
         break;
+      case "old-page":
+        io.print(`  – ${r.name}: ${r.issue.message}`);
+        break;
       case "skipped":
         io.print(
           `  – ${r.name}: skipped, the original template can't render this data (${r.issue.message})`,

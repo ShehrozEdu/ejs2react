@@ -7,7 +7,13 @@
 import { useEffect, type ComponentType } from "react";
 import { HELPERS } from "../helpers";
 import { VIEWS } from "../views";
-import { withAnswers, openRefs, sameRef, type Answers } from "./answers";
+import {
+  withAnswers,
+  openRefs,
+  methodsIn,
+  sameRef,
+  type Answers,
+} from "./answers";
 import { runPageScripts, TYPE } from "./scripts-run";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
@@ -77,7 +83,10 @@ export function View({
     );
   const Component = entry.component;
   // like Express: app.locals (here: its helpers) < the route's data
-  const props = { ...HELPERS, ...reviveFields(openData(data), entry.props) };
+  const props = {
+    ...HELPERS,
+    ...reviveFields(openData(data, answers), entry.props),
+  };
   return <Component {...withAnswers(props, answers)} />;
 }
 
@@ -130,8 +139,11 @@ function revive(
 }
 
 /** The numbers on objects that go to server-only functions (answers.ts). */
-function openData(data: Record<string, unknown>): Record<string, unknown> {
-  const open = openRefs(data);
+function openData(
+  data: Record<string, unknown>,
+  answers: Answers | undefined,
+): Record<string, unknown> {
+  const open = openRefs(data, methodsIn(answers));
   return isRecord(open) ? open : data;
 }
 

@@ -92,14 +92,16 @@ describe("which functions can stay on the server", () => {
     expect(found.any).toContain("that data itself");
   });
 
-  it("lists, objects and dates; not a function of each item", () => {
+  it("lists, objects and dates; a function of each item too, not one it gives", () => {
     const found = problems(
       "<% all().forEach(x => { %><%= x.a %><% }) %><%= now().getFullYear() %><% log().forEach(x => { %><%= x.at.getMonth() %><% if (typeof x.undo === 'function') { %>!<% } %><% }) %><% menu().forEach(x => { %><%= x.price(2) %><% }) %><% xs.forEach(x => { %><%= x.label() %><% }) %>",
     );
     expect(found).toHaveProperty("all", undefined);
     expect(found).toHaveProperty("now", undefined);
     expect(found).toHaveProperty("log", undefined); // only asked: undo
-    expect(found.menu).toContain("another function (price())");
-    expect(found["xs[].label"]).toContain("each item");
+    expect(found).toHaveProperty("menu", undefined);
+    expect(found).toHaveProperty(["menu()[].price"], undefined);
+    expect(found).toHaveProperty(["xs[].label"], undefined);
+    expect(problems("<%= make()(2) %>").make).toContain("another function");
   });
 });

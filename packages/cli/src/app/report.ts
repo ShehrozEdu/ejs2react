@@ -226,6 +226,8 @@ function resultItems(report: VerifyReport): string[] {
           .join("")}</ul></li>`;
       case "react-failed":
         return `<li class="bad">✘ ${esc(d.name)}: ${esc(d.issue.message)}</li>`;
+      case "old-page":
+        return `<li class="muted">– ${esc(d.name)}: ${esc(d.issue.message)}</li>`;
       case "skipped":
         return `<li class="muted">– ${esc(d.name)}: skipped (the original template can't render this data: ${esc(firstLine(d.issue.message))})</li>`;
       default: {

@@ -160,3 +160,68 @@ it("one that calls itself stays refused", async () => {
     }),
   ).rejects.toThrow("contains HTML");
 });
+
+const props = (template: string): string => {
+  const nodes = parseTemplate(template);
+  if (!nodes.ok) throw new Error(nodes.error.message);
+  return JSON.stringify(inferProps(nodes.value));
+};
+
+it("escaped JSON shows every field; not when words are taken out of it", () => {
+  const whole = (js: string): boolean =>
+    props("<script>const x = <%- " + js + " %></script>").includes(
+      '"whole":true',
+    );
+  expect(whole("JSON.stringify(xs).replace(/</g, '\\\\u003c')")).toBe(true);
+  expect(
+    whole(
+      "JSON.stringify(xs).replace(/<\\/script/gi, '').replace(/\"/g, '&quot;')",
+    ),
+  ).toBe(true);
+  expect(whole('JSON.stringify(xs).replace(/"email":"[^"]*"/g, \'\')')).toBe(
+    false,
+  );
+  expect(whole("JSON.stringify(xs).replace(/[!-~]/g, '')")).toBe(false);
+  expect(whole("JSON.stringify(xs).replace(secret, '')")).toBe(false);
+});
+
+it("a partial only asks whether it's there, the page prints it: text", async () => {
+  const r = await convert({
+    "views/a.ejs": "<h1><%= item.title %></h1><%- include('b', { item }) %>",
+    "views/b.ejs": "<% if (item.title) { %><p>named</p><% } %>",
+  });
+  expect(printShape(r.props)).not.toContain("boolean");
+  expect(r.report?.verified).toBe(true);
+});
+
+it("a list cut in two ways, and copies of one, are that list", async () => {
+  const r = await convert({
+    "views/a.ejs": `<% const shown = all ? covers.slice(0, 4) : covers.slice(0, 2);
+const tags = [...new Set(names)]; %>
+<% shown.forEach(c => { %><img src="<%= c.url %>"><% }) %>
+<% tags.forEach(x => { %><i><%= x %></i><% }); %><% [...rows].reverse().forEach(r => { %><b><%= r.id %></b><% }) %>`,
+  });
+  const types = printShape(r.props);
+  expect(types).toContain("url: string");
+  expect(types).toContain("id: string");
+  expect(types).toMatch(/names: \(?string/);
+  expect(r.report?.verified).toBe(true);
+});
+
+it("a random id is made once per page, and proven", async () => {
+  const r = await convert({
+    "views/a.ejs":
+      '<% const id = \'box\' + Math.random().toString(36).slice(2); %><label for="<%= id %>"><%= name %></label><input id="<%= id %>">',
+  });
+  expect(code(r)).toContain("const [id] = useState(");
+  expect(code(r)).toMatch(/import \{[^}]*useState/);
+  expect(r.report?.verified).toBe(true);
+});
+
+it("random on every draw isn't proven", async () => {
+  const r = await convert({
+    "views/a.ejs":
+      '<% xs.forEach(x => { %><p id="<%= Math.random() %>"><%= x %></p><% }) %>',
+  });
+  expect(r.report?.verified).toBe(false);
+});

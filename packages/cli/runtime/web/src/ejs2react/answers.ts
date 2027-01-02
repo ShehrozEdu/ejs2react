@@ -14,30 +14,38 @@ export function withAnswers(
 ): Record<string, unknown> {
   let out = props;
   for (const [path, table] of Object.entries(answers ?? {}))
-    out = put(out, path.split("."), lookup(path, openTable(table)));
+    if (!path.startsWith("#"))
+      out = put(
+        out,
+        path.split("."),
+        withName(path, lookup(path, table, methodsIn(answers))),
+      );
   return out;
 }
 
-function lookup(path: string, table: Record<string, readonly unknown[]>) {
+/** The stand-in for function number n of the page's objects. */
+export type MethodOf = (n: number) => (...args: unknown[]) => unknown;
+
+/**
+ * `item.plugin.cover(item)` (ADR-079): a function an object brings along. It's
+ * { "ejs2react:method": 3 } there, and what it answered is under "#3".
+ */
+export const methodsIn =
+  (answers: Answers | undefined): MethodOf =>
+  (n) =>
+    lookup(`#${n}`, answers?.[`#${n}`] ?? {}, methodsIn(answers));
+
+function lookup(path: string, table: Answers[string], methodOf: MethodOf) {
   return (...args: unknown[]): unknown => {
     const key = keyOf(args);
-    // [] is an answer too: undefined, which JSON doesn't have
-    if (Object.hasOwn(table, key)) return ownCopy(table[key]?.[0]);
+    // [] is an answer too: undefined, which JSON doesn't have.
+    // Opened anew each time: the page may sort or change a list it gets
+    if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0], methodOf);
     console.error(
       `ejs2react: the server sent no answer for ${path}(${key.slice(1, -1)}). The page calls it with something the EJS page didn't.`,
     );
     return undefined;
   };
-}
-
-/** The page may sort or change a list it gets: each call gives a new one. */
-function ownCopy(value: unknown): unknown {
-  if (Array.isArray(value)) return sameRef(value, value.map(ownCopy));
-  if (!isRecord(value) || value instanceof Date) return value;
-  return sameRef(
-    value,
-    Object.fromEntries(Object.entries(value).map(([k, v]) => [k, ownCopy(v)])),
-  );
 }
 
 /**
@@ -53,6 +61,11 @@ const number = (value: object, ref: unknown): void => {
   Object.defineProperty(value, NUMBER, { value: ref });
 };
 
+/** A stand-in's name, for a page that hands it on: `fields(plugin, t)`. */
+const NAMED = Symbol.for("ejs2react:named");
+const withName = <T extends object>(path: string, fn: T): T =>
+  Object.defineProperty(fn, NAMED, { value: path });
+
 /** A copy of an object is still that object. */
 export function sameRef<T extends object>(from: object, to: T): T {
   const ref = refOf(from);
@@ -63,38 +76,39 @@ export function sameRef<T extends object>(from: object, to: T): T {
 /** A call's arguments, written like the server wrote them. */
 export function keyOf(args: readonly unknown[]): string {
   return JSON.stringify(args, (_key, v: unknown) => {
+    if (typeof v === "function") {
+      const name: unknown = Reflect.get(v, NAMED);
+      return name === undefined ? undefined : { "ejs2react:named": name };
+    }
     const ref = typeof v === "object" && v !== null ? refOf(v) : undefined;
     return ref === undefined ? v : { [REF]: ref };
   });
 }
 
 /** Take the numbers off the data, and remember them. */
-export function openRefs(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(openRefs);
+export function openRefs(value: unknown, methodOf: MethodOf): unknown {
+  if (Array.isArray(value)) return value.map((v) => openRefs(v, methodOf));
   if (!isRecord(value) || value instanceof Date) return value;
   // `typeof plugin.scan === "function"`: it's on the server, and that's all
   if (value["ejs2react:function"] === true) return onlyThere;
+  const method = value["ejs2react:method"];
+  if (typeof method === "number") return methodOf(method);
   const date = value["ejs2react:date"];
   if (typeof date === "string") return new Date(date);
   const ref = value[REF];
   if (typeof ref === "number") {
-    const inner = openRefs(value["value"]);
+    const inner = openRefs(value["value"], methodOf);
     if (typeof inner === "object" && inner !== null) number(inner, ref);
     return inner;
   }
   return Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [k, openRefs(v)]),
+    Object.entries(value).map(([k, v]) => [k, openRefs(v, methodOf)]),
   );
 }
 
 function onlyThere(): never {
   throw new Error("ejs2react: this function only exists on the server");
 }
-
-const openTable = (table: Answers[string]): Answers[string] =>
-  Object.fromEntries(
-    Object.entries(table).map(([key, answer]) => [key, answer.map(openRefs)]),
-  );
 
 /**
  * Read the server's JSON. It marks what JSON doesn't have as

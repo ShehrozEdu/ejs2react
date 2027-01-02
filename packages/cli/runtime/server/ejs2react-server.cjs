@@ -42,7 +42,8 @@ const ROOT = path.join(__dirname, "..");
 
 /**
  * { webDist, views: { "views/users.ejs": { props: Shape, answers? } } }, written
- * by ejs2react. `answers`: its functions that only exist here (ADR-062).
+ * by ejs2react. `answers`: its functions that only exist here (ADR-062);
+ * `methods`: names of those its objects bring along (ADR-079).
  */
 const CONFIG = JSON.parse(
   fs.readFileSync(path.join(__dirname, "views.json"), "utf8"),
@@ -389,7 +390,7 @@ function pageBody(app, res, view, own, frame) {
     if (!(key in data) && key in globalThis) data[key] = globalThis[key];
   let seen;
   try {
-    seen = watch(app, file, data, frame, Object.keys(entry.answers ?? {}));
+    seen = watch(app, file, data, frame, entry);
   } catch {
     // The template failed on this data. Let the app render it as it always
     // did: the same page, or the same error in the app's own error handler.
@@ -484,7 +485,7 @@ function templateSource(file) {
  * Render the EJS page to see what it reads (reads.cjs). Undefined for
  * another engine (Handlebars): then the fields in views.json decide.
  */
-function watch(app, file, data, frame, answered) {
+function watch(app, file, data, frame, { answers = {}, methods }) {
   const absolute = path.join(ROOT, file);
   const ejs = ejsOf(app.engines[path.extname(absolute)]);
   if (!ejs) {
@@ -494,7 +495,8 @@ function watch(app, file, data, frame, answered) {
   const folders = [app.get("views")].flat();
   const files = {
     load: templateSource,
-    answered,
+    answered: Object.keys(answers),
+    methods,
     ...(frame
       ? { frame: { path: path.join(ROOT, frame.path), takes: frame.takes } }
       : {}),

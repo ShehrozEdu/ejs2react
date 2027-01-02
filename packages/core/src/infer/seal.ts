@@ -112,21 +112,10 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
       [...new Set([...more, ...at.filter((a) => a[how]).map((a) => a.i)])].sort(
         (a, b) => a - b,
       );
-    const near: Record<number, number[]> = {};
-    for (const text of calls.near ?? []) {
-      const [i, added] = text.split(":").map(Number);
-      if (i !== undefined && added !== undefined) (near[i] ??= []).push(added);
-    }
-    const texts: Record<number, string[]> = {};
-    for (const text of calls.texts ?? []) {
-      const colon = text.indexOf(":");
-      (texts[Number(text.slice(0, colon))] ??= []).push(text.slice(colon + 1));
-    }
     out.set(path, {
-      ...(calls.texts ? { texts } : {}),
+      ...saidIn(calls),
       sealedAt: positions("sealed", []),
       shownAt: positions("raw", calls.data),
-      ...(calls.near ? { near } : {}),
     });
   }
   return {
@@ -140,6 +129,34 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
           : type;
     }),
     functions: out,
+  };
+}
+
+/** No placeholders: what goes in must be in the old page, all of it. */
+export function unsealed(calls: Calls): SealedCalls {
+  const at = [...calls.refs.map((ref) => parseRef(ref).at), ...calls.data];
+  return {
+    ...saidIn(calls),
+    sealedAt: [],
+    shownAt: [...new Set(at)].sort((a, b) => a - b),
+  };
+}
+
+/** What the template itself says in a call, by position. */
+function saidIn(calls: Calls): Pick<SealedCalls, "texts" | "near"> {
+  const near: Record<number, number[]> = {};
+  for (const text of calls.near ?? []) {
+    const [i, added] = text.split(":").map(Number);
+    if (i !== undefined && added !== undefined) (near[i] ??= []).push(added);
+  }
+  const texts: Record<number, string[]> = {};
+  for (const text of calls.texts ?? []) {
+    const colon = text.indexOf(":");
+    (texts[Number(text.slice(0, colon))] ??= []).push(text.slice(colon + 1));
+  }
+  return {
+    ...(calls.texts ? { texts } : {}),
+    ...(calls.near ? { near } : {}),
   };
 }
 

@@ -200,19 +200,25 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
 
   const viewProps: Record<
     string,
-    { props: Shape; answers?: Record<string, Answered>; frame?: Frame }
+    {
+      props: Shape;
+      answers?: Record<string, Answered>;
+      methods?: string[];
+      frame?: Frame;
+    }
   > = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
     if (!output) continue;
-    const { props, answers } = answersFor(
+    const { props, answers, methods } = answersFor(
       page.template,
       output.props,
       scan.helpers,
     );
     viewProps[page.template] = {
       props: withoutHelpers(props),
-      ...(Object.keys(answers).length > 0 ? { answers } : {}),
+      ...(Object.keys(answers).length + methods.length > 0 ? { answers } : {}),
+      ...(methods.length > 0 ? { methods } : {}),
       ...(page.status === "converted" && page.frame
         ? { frame: page.frame }
         : {}),

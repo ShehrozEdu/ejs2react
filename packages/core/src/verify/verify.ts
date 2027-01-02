@@ -13,6 +13,7 @@ import {
 } from "./normalize";
 import { movedByBrowser } from "./nesting";
 import { isHandlebars } from "../parsers/hbs/parse";
+import { ANOTHER, RANDOM, withRandom } from "./random";
 import { renderEjs, type TemplateFiles } from "./render-ejs";
 import { renderHandlebars } from "./render-hbs";
 import {
@@ -33,7 +34,12 @@ export type SendPage = (page: {
   props: Shape | undefined;
   /** express-ejs-layouts: the layout around it. */
   frame?: Frame;
-}) => { data: Record<string, unknown>; unknown: string[] };
+}) => {
+  data: Record<string, unknown>;
+  unknown: string[];
+  /** The server serves the old page for this data, and why. */
+  old?: string;
+};
 
 // The app's own function: nothing is known about what it takes or gives
 export type HelperFunction = (...args: unknown[]) => unknown;
@@ -85,6 +91,8 @@ export type DatasetResult =
     }
   /** The new component threw (the old one rendered fine). */
   | { name: string; status: "react-failed"; issue: Issue; ejsHtml: string }
+  /** The server serves the EJS page for this data: nothing to compare. */
+  | { name: string; status: "old-page"; issue: Issue }
   /** The old template itself threw with this data: nothing to compare. */
   | { name: string; status: "skipped"; issue: Issue };
 
@@ -139,6 +147,15 @@ export function verify(input: VerifyInput): VerifyReport {
           props: input.props,
           ...(frame ? { frame } : {}),
         });
+        if (sent.old !== undefined)
+          return {
+            name: d.name,
+            status: "old-page",
+            issue: {
+              code: "SERVED_AS_EJS",
+              message: `The server serves the EJS page for this data: ${sent.old}`,
+            },
+          };
         if (sent.unknown.length > 0)
           return failed(
             `The page (or a helper it calls) reads ${sent.unknown.join(", ")}, which ejs2react didn't find in the template. Without it the page would be wrong.`,
@@ -197,7 +214,7 @@ export function verify(input: VerifyInput): VerifyReport {
       ? { ...common, status: "equal" }
       : { ...common, status: "different", diffs };
   };
-  const results = input.datasets.map(one);
+  const results = input.datasets.map((d) => withRandom(RANDOM, () => one(d)));
   if (!hbs)
     for (const d of input.datasets) {
       const real = withHelpers(d, input.helpers ?? {});
@@ -206,16 +223,24 @@ export function verify(input: VerifyInput): VerifyReport {
       // time (a random id): then it proves nothing, either way
       const again = () =>
         renderEjs(input.ejs.entry, input.ejs.files, copyData(real.data), frame);
-      const a = again();
-      const b = again();
-      if (a.ok && b.ok && a.value === b.value) results.push(one(real));
+      const a = withRandom(RANDOM, again);
+      const b = withRandom(ANOTHER, again);
+      if (a.ok && b.ok && a.value === b.value)
+        results.push(withRandom(RANDOM, () => one(real)));
     }
-  const compared = results.filter((r) => r.status !== "skipped");
+  const old = results.filter((r) => r.status === "old-page");
+  const compared = results.filter(
+    (r) => r.status !== "skipped" && r.status !== "old-page",
+  );
+  // the empty ones alone prove little: no list had an item
+  const filled = compared.filter((r) => !/^empty( lists)?(,|$)/.test(r.name));
   return {
-    // A skipped dataset (the original template failed on it) proves nothing,
-    // and the empty ones alone prove little: no list had an item.
+    // A skipped dataset (the original template failed on it) proves nothing.
+    // The old page is never wrong, but one that's nearly always the old page
+    // isn't a React page.
     verified:
-      compared.some((r) => !/^empty( lists)?(,|$)/.test(r.name)) &&
+      filled.length > 0 &&
+      old.length * 3 <= filled.length &&
       compared.every((r) => r.status === "equal"),
     results,
   };
