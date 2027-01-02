@@ -116,7 +116,20 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Not proven after all:** 14 pages had another structure in a browser than in React. They were fixed, or went back to EJS: Airlink is 82 of 87 now, it was 84.
 - **The other known apps:** unchanged (Skyport 42, StreamFlow 12, UniFi 11, shop 8, DynamoDB 7, TradeByte 12 of 13, DVinyl 6 of 33).
 - **Old and new compared by clicking through:** NutriKenya 48 of 48 in Chrome and WebKit; the forum 34 of 35 in Chrome (two widths) and WebKit. The one: Back to a form that was sent doesn't fill it in again.
-- **Not verified in a browser:** the other ten unseen apps, and the eight known ones since these changes. Firefox ran only NutriKenya (the order of two products differed: random ids).
+- **The eight known apps in Chrome again, on this code:** nothing got worse.
+
+| App            | Steps the same | The rest                                                                                                                 |
+| -------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Skyport        | 95 of 100      | an empty logo (2), the app's own request counter (2), a panel name the two test runs change (1)                          |
+| Airlink        | 79 of 86       | live CPU numbers, who counts as online, the order of two users my runs add, `/credits` (old page waits for the internet) |
+| TradeByte      | 52 of 56       | folder names in the app's own error page (2), an invisible `<title>` (2)                                                 |
+| UniFi Voucher  | 37 of 38       | 4 px on `/voucher/v2`, a page without a doctype                                                                          |
+| DynamoDB Admin | 29 of 30       | deleting a table times out in the old app only                                                                           |
+| DVinyl         | 26 of 28       | a random id, a colour caught in the middle of a fade                                                                     |
+| StreamFlow     | 24 of 25       | the width of a random user id (some runs also catch a moving ticker 1 px apart)                                          |
+| Shop           | 16 of 18       | a button's colour caught in the middle of a fade                                                                         |
+
+- **Not verified in a browser:** the other ten unseen apps. Firefox ran only NutriKenya (the order of two products differed: random ids). The apps' outside services were stand-ins, and outside internet was blocked.
 - **Stays EJS in the event app (20 of 33):** `<a>` typed for `</a>` (five more pages convert with that one character), a `<table>` that's never closed, `moment(…).format(…)`.
 - **TS concepts learned:** a `RegExpStringIterator` destructured with defaults (`for (const [, a = "", b = ""] of text.matchAll(…))`), `Omit<Rule, keyof Spacing>`, `ReturnType<typeof layoutOf>`, `Parameters<typeof wrap>[0]`, a spread that widens a `Set` (`new Set([...PLAIN_BLOCKS, "form"])`).
 - **Open questions:** none.
