@@ -78,8 +78,9 @@ function problemOf(
   t: Extract<Inferred, { kind: "function" }>,
 ): string | undefined {
   const { result } = t;
-  if (result && !travels(result))
-    return "which only exists on the server and gives a date or another function, which JSON can't hold";
+  const stuck = result && functionIn(result);
+  if (stuck !== undefined)
+    return `which only exists on the server and gives another function${stuck && ` (${stuck}())`}, which can't be sent`;
   if (t.takesData && !isTranslator(path) && (!t.calls || t.calls.spread))
     return "which only exists on the server, with a list of arguments (...xs) from the page's data: in React the browser would get that data itself, and the EJS page may not show it";
   return undefined;
@@ -88,27 +89,32 @@ function problemOf(
 const isTranslator = (path: string): boolean =>
   TRANSLATORS.has(path.split(".").at(-1) ?? path);
 
-/** Whether JSON can hold it: text, or a list or an object of that (ADR-064). */
-function travels(t: Inferred): boolean {
+/**
+ * A function the page calls on what it gets (`plugin.price(item)`), or
+ * undefined: there's none, so all of it can be sent (ADR-064, ADR-078).
+ */
+function functionIn(t: Inferred, name = ""): string | undefined {
   switch (t.kind) {
     case "unknown":
     case "string":
     case "number":
     case "boolean":
     case "printable":
-      return true;
     case "date":
-    case "function":
-      return false;
     case "self": // a tree: the object around it says
-      return true;
+      return undefined;
+    case "function": // only asked whether it's there: that can be sent
+      return t.asked === true ? undefined : name;
     case "array":
-      return travels(t.of);
-    case "object":
-      return (
-        (t.index === undefined || travels(t.index)) &&
-        Object.values(t.fields).every((f) => travels(f.type))
+      return functionIn(t.of, name);
+    case "object": {
+      const inner = Object.entries(t.fields).map(([key, f]) =>
+        functionIn(f.type, key),
       );
+      return [...inner, t.index && functionIn(t.index, name)].find(
+        (found) => found !== undefined,
+      );
+    }
     default:
       return assertNever(t);
   }
@@ -133,13 +139,25 @@ export function answersFor(
     props,
     new Set(functions.map((f) => f.path).filter((path) => !isTranslator(path))),
   );
-  const answers = functions.map(({ path, result }): [string, Answered] => {
+  // what they give may have placeholders in it too
+  const results = new Map(
+    serverFunctions(template, sealed.props, helpers).map((f) => [
+      f.path,
+      f.result,
+    ]),
+  );
+  const answers = functions.map((f): [string, Answered] => {
+    const { path } = f;
+    const result = results.get(path) ?? f.result;
     const calls = isTranslator(path) ? undefined : sealed.functions.get(path);
     return [
       path,
       {
         ...result,
         ...(calls?.sealedAt.length ? { sealedAt: calls.sealedAt } : {}),
+        ...(calls?.sealedAt.length && calls.texts
+          ? { texts: calls.texts }
+          : {}),
         ...(calls?.shownAt.length ? { shownAt: calls.shownAt } : {}),
         ...(calls?.shownAt.length && calls.near ? { near: calls.near } : {}),
       },

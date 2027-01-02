@@ -407,6 +407,9 @@ const SECRET_NAME = /secret|passw|token|private|credential|api_?key|salt/i;
 const SECRET_VALUE =
   /\b[sr]k_(live|test)_\w{10,}|\bsk-[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_\w{30,}|-----BEGIN [A-Z ]*PRIVATE KEY/;
 
+/** `typeof source.search === "function"` */
+const ASKS_FOR_FUNCTION = /typeof [\w$.?]+\.([\w$]+)\s*[!=]==?\s*["']function/g;
+
 /**
  * What a function uses that the browser doesn't have, following the constants
  * and functions of its own file. Only `const`s and functions are followed:
@@ -439,6 +442,9 @@ function dependencies(
   const visit = (n: AnyNode): void => {
     // everything in the React app can be read by anyone who opens it
     if (SECRET_VALUE.test(text(n))) server.add("a secret key");
+    // data with functions in it: those don't go to the browser (ADR-078)
+    for (const [, name] of text(n).matchAll(ASKS_FOR_FUNCTION))
+      server.add(`${name}()`);
     for (const name of freeNames(n)) {
       if (BROWSER_GLOBALS.has(name)) continue;
       const d = declared.get(name);

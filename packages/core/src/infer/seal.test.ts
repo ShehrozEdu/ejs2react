@@ -32,8 +32,24 @@ describe("values only handed to a function on the server (ADR-070)", () => {
     );
     expect(r).toEqual({
       sealed: ["min", "kb"],
-      fmt: { sealedAt: [0], shownAt: [] },
+      fmt: { sealedAt: [0], shownAt: [], texts: { 1: ["2", "1"] } },
     });
+  });
+
+  it("a text the template says itself, next to it: both will do (ADR-078)", () => {
+    const r = seal(infer("<%= fmt(v.a || '/none.png') %><%= fmt('x') %>"));
+    expect(r.sealed).toEqual(["a"]);
+    expect(r.fmt).toEqual({
+      sealedAt: [0],
+      shownAt: [],
+      texts: { 0: ['"/none.png"', '"x"'] },
+    });
+  });
+
+  it("a field of an answer, only handed on: a placeholder too (ADR-078)", () => {
+    const page = infer("<% const b = ask().a %><%= fmt(b) %>");
+    expect(seal(page, ["fmt", "ask"]).sealed).toEqual(["a"]);
+    expect(seal(page, ["fmt"]).sealed).toEqual([]); // ask runs in the browser
   });
 
   it("asked whether it's there: that's all the page knows", () => {
@@ -52,7 +68,7 @@ describe("values only handed to a function on the server (ADR-070)", () => {
     ["read by its name", "<%= fmt(v.a) %><%= v[key] %>"],
     ["part of another value", "<%= fmt(v.a) %><%= fmt(v.a + 1) %>"],
     ["all of it printed", "<%= fmt(v.a) %><%- JSON.stringify(v) %>"],
-    ["the template's own value", "<%= fmt(v.a) %><%= fmt('x') %>"],
+    ["a list the template makes", "<%= fmt(v.a) %><%= fmt(['x']) %>"],
     ["another call's answer", "<% const b = ask().a %><%= fmt(b) %>"],
     ["a list of arguments", "<%= fmt(v.a) %><%= fmt(...v.b) %>"],
   ])("%s: the value itself is needed", (_, source) => {

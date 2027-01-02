@@ -85,7 +85,7 @@ describe("what a helper reads from its argument (TeamHub's missing 'late')", () 
 describe("an object given to code ejs2react can't read", () => {
   it("is opaque: which fields it needs isn't known", () => {
     const s = shape("<%= user.name %><%= describe(user) %>");
-    expect(opaqueFields(s)).toEqual([{ path: "user", by: "describe" }]);
+    expect(opaqueFields(s)).toEqual([{ path: "user", by: ["describe"] }]);
     // in a list, and through a helper that can be read
     expect(
       opaqueFields(
@@ -93,7 +93,7 @@ describe("an object given to code ejs2react can't read", () => {
           f: { source: "(u) => _.size(u)" },
         }),
       ),
-    ).toEqual([{ path: "users[]", by: "_.size" }]);
+    ).toEqual([{ path: "users[]", by: ["_.size"] }]);
   });
 
   it("not for text and numbers, nor when the helper can be read", () => {

@@ -19,6 +19,8 @@ export type SealedCalls = {
   sealedAt: number[];
   /** Data the browser gets as it is, so the old page must have shown it. */
   shownAt: number[];
+  /** What the template itself says there, as JSON: { 0: ['"/none.png"'] }. */
+  texts?: Record<number, string[]>;
   /** `pageUrl(page - 1)` → { 0: [-1] }: fine when it showed `page`. */
   near?: Record<number, number[]>;
 };
@@ -42,8 +44,8 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
     switch (t.kind) {
       case "function":
         if (t.calls) functions.set(path, t.calls);
-        // what it gives is sent as it is
-        if (t.result) visit(t.result, `${path}()`, true);
+        // one that runs in the browser gives the value itself
+        if (t.result) visit(t.result, `${path}()`, !answered.has(path));
         return;
       case "array":
         visit(t.of, `${path}[]`, all);
@@ -120,7 +122,13 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
       const [i, added] = text.split(":").map(Number);
       if (i !== undefined && added !== undefined) (near[i] ??= []).push(added);
     }
+    const texts: Record<number, string[]> = {};
+    for (const text of calls.texts ?? []) {
+      const colon = text.indexOf(":");
+      (texts[Number(text.slice(0, colon))] ??= []).push(text.slice(colon + 1));
+    }
     out.set(path, {
+      ...(calls.texts ? { texts } : {}),
       sealedAt: positions(true, []),
       shownAt: positions(false, calls.data),
       ...(calls.near ? { near } : {}),
@@ -146,9 +154,11 @@ function parseRef(text: string): { path: string; at: number; text: string } {
 
 const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;
 
-/** One value, that JSON holds as one. */
+/** One value, that JSON holds as one. "unknown": an object gets a number. */
 function isScalar(t: Inferred): boolean {
-  return ["string", "number", "boolean", "printable"].includes(t.kind);
+  return ["unknown", "string", "number", "boolean", "printable"].includes(
+    t.kind,
+  );
 }
 
 /** The same shape, each type in it changed by `f` (the outer ones last). */

@@ -67,6 +67,25 @@ export default function B(props: { n: number; key2: string; x: unknown }) {
     expect(r.casts).toBe(1);
   });
 
+  it("a parameter, an object spread, a call with fewer arguments", async () => {
+    const r = await relax(
+      "more.tsx",
+      `const say = (key: string, vars: object) => key + String(vars);
+export default function M(p: { days: any[]; vars: unknown }) {
+  const all = { a: 1, ...p.vars };
+  const of: Record<string, unknown> = {};
+  const list = (of as any)["x"] || p.days;
+  const first = [(v) => v.name, v => v.name][0];
+  return <p title={say("hi")} data-x={String(all.a) + String(first) + list.length} />;
+}
+`,
+    );
+    expect(r.issues).toEqual([]);
+    expect(r.code).toContain("(v: any) => v.name");
+    expect(r.code).toContain("...(p.vars as any)");
+    expect(r.code).toContain('(say as any)("hi")');
+  });
+
   it("an error it can't repair: the file stays as it was", async () => {
     const code = `export default function C(p: { u?: { n: string } }) {
   return <p>{p.u.n}{missing}</p>;

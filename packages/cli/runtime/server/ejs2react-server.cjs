@@ -33,6 +33,7 @@ const {
   AnswerError,
   PrintedError,
   toWire,
+  checkRefs,
 } = require("./reads.cjs");
 
 /** The server's project root (this file lives in <root>/ejs2react/). */
@@ -387,7 +388,7 @@ function pageBody(app, res, view, own, frame) {
     if (!(key in data) && key in globalThis) data[key] = globalThis[key];
   let seen;
   try {
-    seen = watch(app, file, data, frame);
+    seen = watch(app, file, data, frame, Object.keys(entry.answers ?? {}));
   } catch {
     // The template failed on this data. Let the app render it as it always
     // did: the same page, or the same error in the app's own error handler.
@@ -398,21 +399,24 @@ function pageBody(app, res, view, own, frame) {
   try {
     const seals = new Seals();
     const picked = pickFields(data, entry.props, seen?.reads);
+    if (entry.answers) sealFields(picked, entry.props, seals);
+    const answers =
+      entry.answers && takeAnswers(data, entry.answers, seen, seals);
     const body = {
       view: file,
-      data: toWire(
-        entry.answers ? sealFields(picked, entry.props, seals) : picked,
-      ),
+      data: toWire(picked),
     };
     if (seen) HTML.set(body, seen.html);
-    if (entry.answers)
-      body.answers = toWire(takeAnswers(data, entry.answers, seen, seals));
+    if (answers) {
+      body.answers = toWire(answers);
+      checkRefs(body.data, body.answers);
+    }
     return body;
   } catch (e) {
     if (!(e instanceof AnswerError)) {
       // data that can't be sent (its own toJSON fails, say): the EJS page
       if (e instanceof PrintedError) warnPrinted(file, e.message);
-      else warnUntyped(file);
+      else warnUntyped(file, e.path?.join("."));
       return { untyped: true, html: seen?.html };
     }
     // The page as it was rendered just now: a function that uses something
@@ -478,7 +482,7 @@ function templateSource(file) {
  * Render the EJS page to see what it reads (reads.cjs). Undefined for
  * another engine (Handlebars): then the fields in views.json decide.
  */
-function watch(app, file, data, frame) {
+function watch(app, file, data, frame, answered) {
   const absolute = path.join(ROOT, file);
   const ejs = ejsOf(app.engines[path.extname(absolute)]);
   if (!ejs) {
@@ -488,6 +492,7 @@ function watch(app, file, data, frame) {
   const folders = [app.get("views")].flat();
   const files = {
     load: templateSource,
+    answered,
     ...(frame
       ? { frame: { path: path.join(ROOT, frame.path), takes: frame.takes } }
       : {}),
@@ -530,11 +535,12 @@ function warnUnwatched(file) {
   );
 }
 
-function warnUntyped(file) {
+/** `field`: "settings.theme" */
+function warnUntyped(file, field) {
   if (warned.has(file)) return;
   warned.add(file);
   console.warn(
-    `ejs2react: ${file} is served as EJS: its data has an object whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
+    `ejs2react: ${file} is served as EJS: its data has an object${field ? ` (${field})` : ""} whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
   );
 }
 

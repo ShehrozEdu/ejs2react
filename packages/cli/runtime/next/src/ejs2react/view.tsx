@@ -7,7 +7,7 @@
 import { useEffect, type ComponentType } from "react";
 import { HELPERS } from "../helpers";
 import { VIEWS } from "../views";
-import { withAnswers, type Answers } from "./answers";
+import { withAnswers, openRefs, sameRef, type Answers } from "./answers";
 import { runPageScripts, TYPE } from "./scripts-run";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
@@ -72,7 +72,7 @@ export function View({
     );
   const Component = entry.component;
   // like Express: app.locals (here: its helpers) < the route's data
-  const props = { ...HELPERS, ...reviveFields(data, entry.props) };
+  const props = { ...HELPERS, ...reviveFields(openData(data), entry.props) };
   return <Component {...withAnswers(props, answers)} />;
 }
 
@@ -85,7 +85,7 @@ function reviveFields(
   const out: Record<string, unknown> = { ...data };
   for (const [key, field] of Object.entries(shape))
     if (key in out) out[key] = revive(out[key], field.type, trees);
-  return out;
+  return sameRef(data, out);
 }
 
 function revive(
@@ -99,7 +99,10 @@ function revive(
       return typeof value === "string" ? new Date(value) : value;
     case "array":
       return Array.isArray(value)
-        ? value.map((v: unknown) => revive(v, type.of, trees))
+        ? sameRef(
+            value,
+            value.map((v: unknown) => revive(v, type.of, trees)),
+          )
         : value;
     case "self": {
       const tree = trees[type.id]; // the object around it with this id
@@ -119,6 +122,12 @@ function revive(
     default:
       return value;
   }
+}
+
+/** The numbers on objects that go to server-only functions (answers.ts). */
+function openData(data: Record<string, unknown>): Record<string, unknown> {
+  const open = openRefs(data);
+  return isRecord(open) ? open : data;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

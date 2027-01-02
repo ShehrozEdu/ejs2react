@@ -21,7 +21,14 @@ import {
   useLocation,
   useNavigate,
 } from "react-router";
-import { parsePage, readAnswers, withAnswers, type Answers } from "./answers";
+import {
+  parsePage,
+  readAnswers,
+  withAnswers,
+  openRefs,
+  sameRef,
+  type Answers,
+} from "./answers";
 import { holdClicks } from "./hold";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
@@ -391,7 +398,10 @@ function CurrentPage({ views, helpers }: AppProps) {
   // and defaultChecked again. It's the key of the navigation that loaded
   // this data, not the current one: while the next page loads, the old one
   // stays as it is, and then the new data gets new inputs.
-  const props = { ...helpers, ...reviveFields(page.data, entry.props) };
+  const props = {
+    ...helpers,
+    ...reviveFields(openData(page.data), entry.props),
+  };
   return <Component key={shown.key} {...withAnswers(props, page.answers)} />;
 }
 
@@ -485,7 +495,7 @@ function reviveFields(
   for (const [key, field] of Object.entries(shape)) {
     if (key in out) out[key] = revive(out[key], field.type, trees);
   }
-  return out;
+  return sameRef(data, out);
 }
 
 function revive(
@@ -499,7 +509,10 @@ function revive(
       return typeof value === "string" ? new Date(value) : value;
     case "array":
       return Array.isArray(value)
-        ? value.map((v: unknown) => revive(v, type.of, trees))
+        ? sameRef(
+            value,
+            value.map((v: unknown) => revive(v, type.of, trees)),
+          )
         : value;
     case "self": {
       const tree = trees[type.id]; // the object around it with this id
@@ -527,6 +540,12 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The numbers on objects that go to server-only functions (answers.ts). */
+function openData(data: Record<string, unknown>): Record<string, unknown> {
+  const open = openRefs(data);
+  return isRecord(open) ? open : data;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

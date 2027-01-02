@@ -18,6 +18,7 @@ import {
   type Shape,
 } from "@ejs2react/core";
 import { answersFor, type Answered } from "./answers";
+import { keyOf, openRefs, sameRef } from "./refs";
 import type { AppHelper } from "./helpers";
 import { runtimeDir } from "./runtime";
 
@@ -32,6 +33,7 @@ type ReadsModule = {
       resolve: (name: string, from: string) => string;
       layout?: (name: string) => string;
       frame?: Frame;
+      answered?: readonly string[];
     },
     data: object,
   ) => Seen;
@@ -53,6 +55,7 @@ type ReadsModule = {
   ) => Record<string, unknown>;
   Seals: new () => unknown;
   toWire: (value: unknown) => unknown;
+  checkRefs: (data: unknown, answers: unknown) => void;
   callsOf: (
     data: object,
     path: string,
@@ -64,12 +67,20 @@ type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields, sealFields, Seals, takeAnswers, callsOf, toWire } =
-  require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
+const {
+  readBy,
+  pickFields,
+  sealFields,
+  Seals,
+  takeAnswers,
+  callsOf,
+  toWire,
+  checkRefs,
+} = require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
 
 /** Sent as JSON, and read like parsePage does in the browser (answers.ts). */
 const overWire = (value: unknown): unknown =>
-  JSON.parse(JSON.stringify(toWire(value)), (_key, v: unknown) => {
+  JSON.parse(JSON.stringify(value), (_key, v: unknown) => {
     if (typeof v !== "object" || v === null || !("ejs2react:value" in v))
       return v;
     const marked = String(v["ejs2react:value"]);
@@ -118,14 +129,17 @@ function send(
               layoutPath(entry, name, (p) => files[p] !== undefined) ?? name,
           }),
       ...(frame ? { frame } : {}),
+      answered: Object.keys(answered),
     },
     data,
   );
   const { reads, calls } = seen;
   const seals = new Seals();
-  const picked = overWire(
-    sealFields(pickFields(data, shape, reads), shape, seals),
-  ) as Record<string, unknown>;
+  const fields = sealFields(pickFields(data, shape, reads), shape, seals);
+  // first: it may find that two objects are one (ADR-078)
+  const taken = takeAnswers(data, answered, seen, seals);
+  const wire = toWire(fields);
+  const picked = openRefs(overWire(wire)) as Record<string, unknown>;
   const sent = reviveFields(picked, shape);
   // helpers are in the browser already
   for (const [key, value] of Object.entries(data))
@@ -135,7 +149,9 @@ function send(
     )
       sent[key] = value;
   // the other functions aren't: only their answers
-  const answers = overWire(takeAnswers(data, answered, seen, seals)) as Answers;
+  const answerWire = toWire(taken);
+  checkRefs(wire, answerWire);
+  const answers = overWire(answerWire) as Answers;
   for (const path of Object.keys(answered)) {
     const table = answers[path];
     put(sent, path.split("."), table && lookup(path, table));
@@ -152,9 +168,9 @@ function send(
 /** What the browser has instead of the function (answers.ts in its runtime). */
 function lookup(path: string, table: Record<string, unknown[]>) {
   return (...args: unknown[]): unknown => {
-    const key = JSON.stringify(args);
+    const key = keyOf(args);
     // a new list each time, like in the browser
-    if (Object.hasOwn(table, key)) return structuredClone(table[key]?.[0]);
+    if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0]);
     throw new Error(
       `React calls ${path}(${key.slice(1, -1)}), and the EJS page didn't`,
     );
@@ -177,7 +193,8 @@ function put(
     if (value === undefined) return;
     object[key] = {};
   }
-  const copy = { ...(object[key] as Record<string, unknown>) }; // an object: see above
+  const old = object[key] as Record<string, unknown>; // an object: see above
+  const copy = sameRef(old, { ...old });
   object[key] = copy;
   put(copy, rest, value);
 }
@@ -251,7 +268,7 @@ function reviveFields(
   const out = { ...data };
   for (const [key, field] of Object.entries(shape))
     if (key in out) out[key] = revive(out[key], field.type, trees);
-  return out;
+  return sameRef(data, out);
 }
 
 function revive(
@@ -263,14 +280,17 @@ function revive(
     return typeof value === "string" ? new Date(value) : value;
   if (typeof value !== "object" || value === null) return value;
   if (type.kind === "array" && Array.isArray(value))
-    return value.map((v: unknown) => revive(v, type.of, trees));
+    return sameRef(
+      value,
+      value.map((v: unknown) => revive(v, type.of, trees)),
+    );
   if (type.kind === "self") {
     const tree = trees[type.id];
     return tree ? revive(value, tree, trees) : value;
   }
   if (type.kind !== "object" || Array.isArray(value)) return value;
   const inner = type.id === undefined ? trees : { ...trees, [type.id]: type };
-  const out = reviveFields({ ...value }, type.fields, inner);
+  const out = reviveFields(sameRef(value, { ...value }), type.fields, inner);
   if (type.index)
     for (const key of Object.keys(out))
       if (!Object.hasOwn(type.fields, key))

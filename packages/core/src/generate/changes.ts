@@ -93,11 +93,17 @@ export const OWN_COPY_SOURCE = `/**
  * same props, so it works on its own copy (added by ejs2react).
  */
 function ownCopy<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((v: unknown) => ownCopy(v)) as T;
-  if (value && Object.getPrototypeOf(value) === Object.prototype)
-    return Object.fromEntries(
-      Object.entries(value).map(([key, v]) => [key, ownCopy(v)]),
-    ) as T;
-  return value;
+  if (typeof value !== "object" || value === null) return value;
+  const list = Array.isArray(value);
+  if (!list && Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const copy: object = list
+    ? value.map((v: unknown) => ownCopy(v))
+    : Object.fromEntries(
+        Object.entries(value).map(([key, v]) => [key, ownCopy(v)]),
+      );
+  // its number, for functions that only exist on the server
+  for (const id of Object.getOwnPropertySymbols(value))
+    Object.defineProperty(copy, id, { value: Reflect.get(value, id) });
+  return copy as T;
 }
 `;

@@ -105,7 +105,7 @@ export function typecheckFiles(
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.ReactJSX,
-    lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
+    lib: ["lib.es2023.d.ts", "lib.dom.d.ts"],
     types: [],
     // Absolute paths, so "react" resolves to the CLI's copy of the types.
     paths: {

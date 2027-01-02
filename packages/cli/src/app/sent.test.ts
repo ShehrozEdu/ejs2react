@@ -120,9 +120,28 @@ describe("server-only functions (ADR-062)", () => {
     expect(report?.verified, JSON.stringify(report)).toBe(true);
   });
 
-  it("an object as an argument: not proven (the browser has only some of it)", async () => {
-    const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
-    expect(report?.verified).toBe(false);
-    expect(JSON.stringify(report)).toContain("it's given an object");
+  it("an object as an argument: its number, not its fields (ADR-078)", async () => {
+    for (const page of [
+      "<p><%= user.name %> <%= icon(user) %></p>",
+      `<% const a = icon(typeof user !== "undefined" ? user : null, "home"); %><p><%= a.name %> <%= dot(locals.user, 1).x %></p>`,
+      // a date in an answer, and an answer that is one
+      "<% r.log().forEach(x => { %><%= x.at.getFullYear() %><% }) %><%= r.now().getMonth() %>",
+      // an item of an answer goes into the next function
+      `<% r.all(settings).forEach(p => { %><p><%= p.name %><%= has(p) ? "y" : "n" %><% if (typeof p.scan === "function") { %>S<% } %></p><% }) %>`,
+      // new objects each time: the browser has one of them
+      `<% if (r.all().length) { %><% r.all().forEach(p => { %><%= has(p) ? p.name : "" %><% }) %><% } %>`,
+      // a field of an answer goes on, and a default the page says itself
+      "<% r.all().forEach(p => { %><img src='<%= icon(p.logo || `/none.png`) %>'><% }) %><%= icon('/b.png') %>".replaceAll(
+        "`",
+        '"',
+      ),
+      // the language of a date
+      "<%= new Date(at).toLocaleDateString(lang(code)) %><%= n.toLocaleString(code2) %>",
+      // a page that changes its data works on a copy: still that object
+      `<% list.sort((a, b) => a.n - b.n).forEach(x => { %><b><%= x.n %><%= icon(x) %></b><% }) %>`,
+    ]) {
+      const report = await answered(page);
+      expect(report?.verified, page + JSON.stringify(report)).toBe(true);
+    }
   });
 });

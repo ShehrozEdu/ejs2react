@@ -34,6 +34,8 @@ export type Calls = {
   data: readonly number[];
   /** `pageUrl(page - 1)` → "0:-1": data, with a number added (at 0, -1). */
   near?: readonly string[];
+  /** `icon(x || "/a.png")`, `icon("/b.png")` → '0:"/a.png"', '0:"/b.png"'. */
+  texts?: readonly string[];
   /** `fmt(...xs)`: which position gets what isn't known. */
   spread?: boolean;
 };
@@ -52,6 +54,8 @@ type InferredKind =
       json?: Inferred;
       values?: Values;
       text?: true;
+      /** `date.toLocaleString(x)`: a language, or it throws. */
+      locale?: true;
     }
   /** `most`: higher makes no sense (`"☆".repeat(5 - rating)`). */
   | { kind: "number"; values?: Values; most?: number }
@@ -84,6 +88,8 @@ type InferredKind =
       result?: Inferred;
       takesData?: boolean;
       calls?: Calls;
+      /** Never called, only `typeof plugin.scan === "function"`. */
+      asked?: true;
     }
   | { kind: "array"; of: Inferred; whole?: boolean }
   /**
@@ -137,7 +143,7 @@ export function mergeInferred(
   fields: (a: Shape, b: Shape) => Shape = mergeShapes,
 ): Inferred {
   const merged = withGiven(withValues(mergeKinds(a, b, fields), a, b), a, b);
-  const by = opaqueBy(a) ?? opaqueBy(b);
+  const by = [opaqueBy(a), opaqueBy(b)].reduce(bothNames);
   const out = by === undefined ? merged : asOpaque(merged, by);
   return isWhole(a) || isWhole(b) ? asWhole(out) : out;
 }
@@ -180,6 +186,7 @@ export function mergeCalls(
     constant: all(a.constant, b.constant),
     data: all(a.data, b.data),
     ...(a.near || b.near ? { near: all(a.near ?? [], b.near ?? []) } : {}),
+    ...(a.texts || b.texts ? { texts: all(a.texts ?? [], b.texts ?? []) } : {}),
     ...(a.spread || b.spread ? { spread: true } : {}),
   };
 }
@@ -197,12 +204,21 @@ const valuesOf = (t: Inferred): Values => ("values" in t && t.values) || [];
 const opaqueBy = (t: Inferred): string | undefined =>
   t.kind === "object" || t.kind === "printable" ? t.opaque : undefined;
 
+/** "describe", "icon.of" → "describe, icon.of": each of them gets the value. */
+export function bothNames(
+  a: string | undefined,
+  b: string | undefined,
+): string | undefined {
+  if (a === undefined || b === undefined) return a ?? b;
+  return [...new Set([...a.split(", "), ...b.split(", ")])].join(", ");
+}
+
 /** Mark a value as given to a function that can't be read. */
 export function asOpaque(t: Inferred, by: string): Inferred {
   switch (t.kind) {
     case "object":
     case "printable":
-      return { ...t, opaque: t.opaque ?? by };
+      return { ...t, opaque: bothNames(t.opaque, by) ?? by };
     case "array":
       return { ...t, of: asOpaque(t.of, by) };
     default:
@@ -213,19 +229,20 @@ export function asOpaque(t: Inferred, by: string): Inferred {
 /**
  * Objects whose fields aren't all known, because a function that can't be
  * read gets them whole: `describe(user)`. Sending only the known fields
- * could make the page wrong without an error.
+ * could make the page wrong without an error. `by`: each function's name.
  */
 export function opaqueFields(
   shape: Shape,
   prefix = "",
-): { path: string; by: string }[] {
-  const out: { path: string; by: string }[] = [];
+): { path: string; by: string[] }[] {
+  const out: { path: string; by: string[] }[] = [];
   const visit = (t: Inferred, path: string): void => {
     // printed whole (JSON.stringify): all of it is sent, so nothing is missing
     if (isWhole(t)) return;
     if (t.kind === "array") visit(t.of, `${path}[]`);
+    if (t.kind === "function" && t.result) visit(t.result, `${path}()`);
     if (t.kind !== "object") return;
-    if (t.opaque !== undefined) out.push({ path, by: t.opaque });
+    if (t.opaque !== undefined) out.push({ path, by: t.opaque.split(", ") });
     if (t.index) visit(t.index, `${path}[key]`);
     out.push(...opaqueFields(t.fields, `${path}.`));
   };
@@ -282,6 +299,7 @@ function mergeKinds(
     if (a.takesData || b.takesData) out.takesData = true;
     const calls = mergeCalls(a.calls, b.calls);
     if (calls) out.calls = calls;
+    if (a.asked && b.asked) out.asked = true;
     return out;
   }
   if (a.kind === "printable" && b.kind === "printable")
@@ -323,7 +341,19 @@ function mergeKinds(
   if (a.kind === "number" && b.kind === "number")
     return a.most === undefined ? { ...a, ...b } : a;
   if (a.kind === b.kind) return a;
+  // `if (user)` in the menu, `user.name` in the page: asking whether it's
+  // there says nothing about what it is
+  if (a.kind === "boolean") return asTested(b);
+  if (b.kind === "boolean") return asTested(a);
   return UNKNOWN; // real conflict (array vs string…): don't guess
+}
+
+/** Also tested, in another template: its text won't do ("false" is there). */
+function asTested(t: Inferred): Inferred {
+  if (t.kind !== "string" && t.kind !== "printable") return t;
+  const out = { ...t };
+  delete out.text;
+  return out.kind === "printable" ? { ...out, used: true } : out;
 }
 
 /** Does the text of the value do as well as the value? */
@@ -391,7 +421,13 @@ export function combineShapes(a: Shape, b: Shape): Shape {
       ? withNullable(
           {
             type: mergeInferred(x.type, y.type, combineShapes),
-            optional: x.optional && y.optional,
+            // one that only tests it doesn't say it's always there
+            optional:
+              x.type.kind === "boolean" && y.type.kind !== "boolean"
+                ? y.optional
+                : y.type.kind === "boolean" && x.type.kind !== "boolean"
+                  ? x.optional
+                  : x.optional && y.optional,
           },
           x,
           y,

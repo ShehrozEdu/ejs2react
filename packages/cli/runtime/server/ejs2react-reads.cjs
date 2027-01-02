@@ -58,7 +58,8 @@ class Calls {
 
   add(key, answer) {
     if (key === undefined) this.problem ??= "it's given an object";
-    else if (isPlainList(answer)) this.addObject(key, answer);
+    else if (isPlainList(answer) || answer instanceof Date)
+      this.addObject(key, answer);
     else if (!isText(answer)) this.problem ??= "it answers with an object";
     else if (this.answers.has(key) && !Object.is(this.answers.get(key), answer))
       this.problem ??= "it answers differently each time";
@@ -103,11 +104,55 @@ function isText(value) {
   );
 }
 
+/**
+ * A function that reads a database gives new objects each time. Called twice
+ * with the same arguments, the browser has one of them: the first.
+ */
+function first(ref) {
+  while (ref.same) ref = ref.same;
+  return ref;
+}
+
+/** Two copies of what is one object in the browser; true: that was news. */
+function unite(a, b) {
+  const [x, y] = [COPIES.get(a), COPIES.get(b)].map((r) => r && first(r));
+  if (!y || x === y) return false;
+  if (!x) COPIES.set(a, y);
+  else if (x.n < y.n) y.same = x;
+  else x.same = y;
+  return x !== undefined;
+}
+
+/**
+ * What was read from each object. `refs`: the objects the page gave to a
+ * server-only function, each with a number (ADR-078).
+ */
+class ReadLog extends WeakMap {
+  refs = new Map();
+  numbers = [];
+
+  refOf(raw) {
+    let ref = this.refs.get(raw);
+    if (!ref) {
+      ref = { n: this.numbers.push(raw) - 1, same: undefined };
+      this.refs.set(raw, ref);
+    }
+    return ref.n;
+  }
+
+  /** The number the browser has for object `n`. */
+  sent(n) {
+    return first(this.refs.get(this.numbers[n])).n;
+  }
+}
+
 /** Wraps data so that reads are remembered: raw object → what was read. */
 class Tracker {
-  constructor() {
+  /** `answered`: [object, name] of each function that stays on the server. */
+  constructor(answered = []) {
+    this.answered = answered;
     this.calls = new WeakMap(); // raw object → name → { fn, proxy, calls }
-    this.reads = new WeakMap();
+    this.reads = new ReadLog();
     this.proxies = new WeakMap(); // raw → proxy: the same object stays one object
     this.own = new WeakSet(); // our proxies
     this.raws = new WeakMap(); // proxy → raw
@@ -140,12 +185,21 @@ class Tracker {
     const before = known.get(name);
     if (before?.fn === fn) return before.proxy;
     const calls = before?.calls ?? new Calls();
+    const stays = this.answered.some(([on, key]) => on === raw && key === name);
     const proxy = new Proxy(bound, {
       apply: (target, self, args) => {
         // before the call: it may change its arguments
-        const key = this.keyOf(args);
-        const answer = Reflect.apply(target, self, args);
-        calls.add(key, answer);
+        const key = stays ? this.keyOf(args) : undefined;
+        // The browser never runs this one, so what it reads isn't what the
+        // page reads: it gets the objects themselves.
+        const answer = stays
+          ? Reflect.apply(
+              target,
+              this.raws.get(self) ?? self,
+              args.map((a) => this.unwrap(a)),
+            )
+          : Reflect.apply(target, self, args);
+        if (stays) calls.add(key, answer);
         // what the page reads of a list is all that may be sent
         return isPlainList(answer) ? this.wrap(answer) : answer;
       },
@@ -154,10 +208,25 @@ class Tracker {
     return proxy;
   }
 
+  /** Without our proxies, also in a list the template made. */
+  unwrap(value) {
+    if (value === null || typeof value !== "object") return value;
+    const raw = this.raws.get(value);
+    if (raw) return raw;
+    if (!isPlainList(value)) return value;
+    const entries = Object.entries(value);
+    const inner = entries.map(([, v]) => this.unwrap(v));
+    if (inner.every((v, i) => v === entries[i][1])) return value;
+    return Array.isArray(value)
+      ? inner
+      : Object.fromEntries(entries.map(([k], i) => [k, inner[i]]));
+  }
+
   /**
    * Arguments as the browser would write them (JSON.stringify), or undefined
-   * when it can't: an object from the data, of which it only has the fields
-   * the page reads.
+   * when it can't: a function, or a class of the app's. An object from the
+   * data is a number here: the browser only has the fields the page reads,
+   * and the same number on them.
    */
   keyOf(args) {
     try {
@@ -174,11 +243,11 @@ class Tracker {
     // a date, a database id: the page has it as text
     if (typeof value.toJSON === "function") {
       const json = value.toJSON();
-      if (json !== null && typeof json === "object") throw new UntypedError();
-      return json;
+      if (json === null || typeof json !== "object") return json;
     }
+    const raw = this.raws.get(value);
+    if (raw) return { [REF]: this.reads.refOf(raw) };
     // written in the template: { count: 2 }
-    if (this.own.has(value)) throw new UntypedError();
     if (Array.isArray(value)) return value.map((v) => this.argument(v));
     if (!isPlain(value)) throw new UntypedError();
     return Object.fromEntries(
@@ -266,10 +335,13 @@ class Tracker {
  * - `files.resolve(name, from)`: the path `include(name)` in `from` means
  * - `files.layout(name)`: the path `layout(name)` means (ejs-mate only)
  * - `files.frame`: the layout express-ejs-layouts puts the page in
+ * - `files.answered`: functions that stay on the server ("t", "i18n.t")
  * Throws what the template throws.
  */
 function readBy(ejs, entry, files, data, options = {}) {
-  const tracker = new Tracker();
+  const tracker = new Tracker(
+    (files.answered ?? []).map((path) => holderOf(data, path)),
+  );
   // EJS hands every value it prints to this function
   const escape = options.escape ?? options.escapeFunction ?? ejs.escapeXML;
   const printed = escape && {
@@ -397,7 +469,10 @@ function layoutLocals(html, takes = []) {
 class PrintedError extends Error {}
 
 /** An object where ejs2react doesn't know which fields the page reads. */
-class UntypedError extends Error {}
+class UntypedError extends Error {
+  /** Where: ["settings", "theme"]. */
+  path = [];
+}
 
 /** A function whose answers can't be sent: the page has to stay EJS. */
 class AnswerError extends UntypedError {}
@@ -412,32 +487,70 @@ class AnswerError extends UntypedError {}
  * in a list, so that undefined ([]) isn't taken for null.
  */
 function takeAnswers(data, wanted, { calls, reads, html }, seals) {
-  const out = {};
+  const texts = {}; // path → key → [answer]
+  const lists = {}; // path → key → copies of what it gave
   for (const [path, type] of Object.entries(wanted)) {
     const known = callsOf(data, path, calls);
     if (!known) continue; // not used this time
     const { answers, objects, problem } = known;
     if (problem) throw new AnswerError(`${path}(): ${problem}`);
-    const table = {};
-    const keyFor = (key) => sealKey(key, path, type, seals, html);
-    for (const [key, answer] of answers) {
-      let sent = answer;
-      // EJS prints true as "true", React prints nothing. Fine when the page
-      // only tests it; "unknown": it may do either.
-      if (typeof answer === "boolean" && type.kind !== "boolean") {
-        if (type.kind !== "printable" || type.used)
-          throw new AnswerError(
-            `${path}(): it answers true or false, and the page prints that`,
-          );
-        sent = String(answer);
-      }
-      table[keyFor(key)] = sent === undefined ? [] : [sent];
+    texts[path] = [...answers].flatMap(([key, answer]) =>
+      sealKeys(key, path, type, seals, html).map((k) => [
+        k,
+        takeText(path, type, answer, seals),
+      ]),
+    );
+    lists[path] = [...objects].flatMap(([key, { given }]) => {
+      const copies = takeObject(path, type, given, reads, seals);
+      return sealKeys(key, path, type, seals, html).map((k) => [k, copies]);
+    });
+  }
+  // Two objects may turn out to be one for the browser, and then so may the
+  // arguments they're in: again, until nothing new comes up
+  const key = (k) =>
+    k.replace(
+      /"ejs2react:ref":(\d+)/g,
+      (_, n) => `"ejs2react:ref":${reads.sent(Number(n))}`,
+    );
+  const joined = {};
+  for (let before = -1, now = 0; before !== now;) {
+    before = now;
+    for (const [path, found] of Object.entries(lists)) {
+      const byKey = new Map();
+      for (const [k, copies] of found)
+        byKey.set(key(k), [...(byKey.get(key(k)) ?? []), ...copies]);
+      joined[path] = [...byKey].map(([k, copies]) => [k, copies.reduce(both)]);
     }
-    for (const [key, { given }] of objects)
-      table[keyFor(key)] = [takeObject(path, type, given, reads)];
-    out[path] = table;
+    now = [...reads.refs.values()].filter((r) => r.same).length;
+  }
+  const out = {};
+  for (const path of Object.keys(texts)) {
+    const table = (out[path] = {});
+    for (const [k, answer] of texts[path]) {
+      const at = key(k);
+      if (Object.hasOwn(table, at) && !Object.is(table[at][0], answer[0]))
+        throw new AnswerError(`${path}(): it answers differently each time`);
+      table[at] = answer;
+    }
+    for (const [k, answer] of joined[path]) table[k] = [answer];
   }
   return out;
+}
+
+/** An answer that's one value, in a list; [] is undefined. */
+function takeText(path, type, answer, seals) {
+  if (answer === undefined) return [];
+  if (type.sealed) return [seals.of(answer)];
+  // EJS prints true as "true", React prints nothing. Fine when the page
+  // only tests it; "unknown": it may do either.
+  if (typeof answer === "boolean" && type.kind !== "boolean") {
+    if (type.kind !== "printable" || type.used)
+      throw new AnswerError(
+        `${path}(): it answers true or false, and the page prints that`,
+      );
+    return [String(answer)];
+  }
+  return [answer];
 }
 
 /**
@@ -474,7 +587,10 @@ function sealFields(picked, fields, seals, trees = {}) {
 function sealValue(value, type, seals, trees) {
   if (type.sealed) {
     // the page took it for a text or a number, and it isn't
-    if (value !== null && typeof value === "object") throw new UntypedError();
+    if (value !== null && typeof value === "object") {
+      if (COPIES.has(value)) return value; // it has a number instead
+      throw new UntypedError();
+    }
     return seals.of(value);
   }
   if (value === null || typeof value !== "object" || type.whole) return value;
@@ -484,7 +600,10 @@ function sealValue(value, type, seals, trees) {
       : value;
   if (type.kind === "array")
     return Array.isArray(value)
-      ? value.map((v) => sealValue(v, type.of, seals, trees))
+      ? sameRef(
+          value,
+          value.map((v) => sealValue(v, type.of, seals, trees)),
+        )
       : value;
   // (nothing in a lookup table is ever sealed)
   if (type.kind !== "object" || type.index) return value;
@@ -493,12 +612,12 @@ function sealValue(value, type, seals, trees) {
 }
 
 /**
- * A call's arguments as the browser has them. Data that isn't sealed must be
+ * A call's arguments as the browser has them (or may have them). Data that isn't sealed must be
  * something the old page showed this visitor: `gravatar(user.email)` prints
  * a hash, and the address may not leave the server for it.
  */
-function sealKey(key, path, type, seals, html) {
-  if (!type.sealedAt && !type.shownAt) return key;
+function sealKeys(key, path, type, seals, html) {
+  if (!type.sealedAt && !type.shownAt) return [key];
   const args = JSON.parse(key);
   for (const i of type.shownAt ?? [])
     if (
@@ -506,9 +625,18 @@ function sealKey(key, path, type, seals, html) {
       !isNextToShown(args[i], type.near?.[i], html)
     )
       throw new AnswerError(`${path}(): it's given data the page doesn't show`);
+  let keys = [args];
   for (const i of type.sealedAt ?? [])
-    if (i < args.length) args[i] = seals.of(args[i]);
-  return JSON.stringify(args);
+    if (i < args.length && !isRef(args[i])) {
+      // the template says it too (`x || "/none.png"`): then the browser
+      // asks with the text itself
+      const own = type.texts?.[i]?.includes(JSON.stringify(args[i]));
+      const sealed = seals.of(args[i]);
+      keys = keys.flatMap((k) =>
+        own ? [k, k.with(i, sealed)] : [k.with(i, sealed)],
+      );
+    }
+  return keys.map((k) => JSON.stringify(k));
 }
 
 const ESCAPED = {
@@ -522,6 +650,7 @@ const ESCAPED = {
 /** Is all of it in the HTML, as a word of its own? */
 function isShown(value, html) {
   if (value === null || value === undefined || value === "") return true;
+  if (isRef(value)) return true; // its number says nothing
   if (typeof value === "object")
     return Object.values(value).every((v) => isShown(v, html));
   const text = String(value);
@@ -545,27 +674,37 @@ function hasWord(html, word) {
   return false;
 }
 
-/** What a function in the data ("i18n.t") was asked, or undefined: nothing. */
-function callsOf(data, path, calls) {
+/** "i18n.t" → [the i18n object, "t"] */
+function holderOf(data, path) {
   const keys = path.split(".");
   const name = keys.pop();
-  const holder = keys.reduce((at, key) => at?.[key], data);
+  return [keys.reduce((at, key) => at?.[key], data), name];
+}
+
+/** What a function in the data ("i18n.t") was asked, or undefined: nothing. */
+function callsOf(data, path, calls) {
+  const [holder, name] = holderOf(data, path);
   return holder !== null && typeof holder === "object"
     ? calls?.get(holder)?.get(name)?.calls
     : undefined;
 }
 
-/** A list a function gave: like the page's data, only the fields it read. */
-function takeObject(path, type, given, reads) {
-  if (type.kind !== "array" && type.kind !== "object")
+/**
+ * A list a function gave, each time: like the page's data, only the fields
+ * it read.
+ */
+function takeObject(path, type, given, reads, seals) {
+  if (!["array", "object", "date"].includes(type.kind))
     throw new AnswerError(`${path}(): it answers with an object`);
   try {
     // the same list, given twice: the page may have read more of one of them
-    return [...given].map((v) => toWire(pick(v, type, reads))).reduce(both);
+    return [...given]
+      .map((v) => pick(v, type, reads, { [DATES]: true }))
+      .map((v) => sealValue(v, type, seals, {}));
   } catch (e) {
     if (!(e instanceof UntypedError)) throw e;
     throw new AnswerError(
-      `${path}(): it answers with an object whose fields ejs2react couldn't work out`,
+      `${path}(): it answers with an object whose fields ejs2react couldn't work out${e.path.length > 0 ? ` (${e.path.join(".")})` : ""}`,
     );
   }
 }
@@ -574,22 +713,52 @@ function takeObject(path, type, given, reads) {
 function both(a, b) {
   if (a === null || a === undefined) return b;
   if (typeof a !== "object" || typeof b !== "object" || b === null) return a;
+  if (a instanceof Date) return a;
+  unite(a, b);
   if (Array.isArray(a))
-    return a.length === 0 ? b : a.map((v, i) => (i in b ? both(v, b[i]) : v));
-  const out = { ...a };
+    return a.length === 0
+      ? sameRef(a, b)
+      : sameRef(
+          a,
+          a.map((v, i) => (i in b ? both(v, b[i]) : v)),
+        );
+  const out = sameRef(a, { ...a });
   for (const [k, v] of Object.entries(b))
     out[k] = Object.hasOwn(a, k) ? both(a[k], v) : v;
   return out;
 }
 
 /** Asked about, or passed over, but never read: that it's there, no more. */
-function placeholder(value) {
+function placeholder(value, reads) {
   if (value === undefined) return undefined;
-  if (Array.isArray(value)) return [];
+  if (Array.isArray(value)) return mark([], value, reads);
   return value !== null && typeof value === "object" && !isAtom(value)
-    ? {}
+    ? mark({}, value, reads)
     : null;
 }
+
+/**
+ * Copies of objects the page gave to a server-only function → their number
+ * (ADR-078). `toWire` writes it next to the fields, so that the browser can
+ * ask for "the answer for object 3". It says nothing about what's in it.
+ */
+const COPIES = new WeakMap();
+
+function mark(copy, raw, reads) {
+  const ref = reads?.refs?.get(raw);
+  if (ref !== undefined) COPIES.set(copy, ref);
+  return copy;
+}
+
+/** A copy of a copy is still that object. */
+function sameRef(from, to) {
+  if (COPIES.has(from)) COPIES.set(to, COPIES.get(from));
+  return to;
+}
+
+const REF = "ejs2react:ref";
+const isRef = (value) =>
+  value !== null && typeof value === "object" && Object.hasOwn(value, REF);
 
 /**
  * Copy only the fields the page reads: those in its inferred type, and, when
@@ -602,7 +771,7 @@ function pickFields(value, fields, reads, trees = {}) {
   if (value === null || typeof value !== "object") return out;
   for (const key of Object.keys(fields))
     put(out, value, key, fields[key].type, reads, trees);
-  return out;
+  return mark(out, value, reads);
 }
 
 function put(out, value, key, type, reads, trees) {
@@ -610,9 +779,19 @@ function put(out, value, key, type, reads, trees) {
   if (v === undefined) return;
   const read = reads?.get(value);
   if (!reads || read?.got.has(key))
-    out[key] = pickOne(v, type, key, reads, trees, read);
+    out[key] = at(key, () => pickOne(v, type, key, reads, trees, read));
   else if (read?.asked.has(key) && type.kind !== "function")
-    out[key] = placeholder(v);
+    out[key] = placeholder(v, reads);
+}
+
+/** Do it, and if it's refused, say in which field. */
+function at(key, make) {
+  try {
+    return make();
+  } catch (e) {
+    if (e instanceof UntypedError) e.path.unshift(key);
+    throw e;
+  }
 }
 
 /** One field, or one item of a list: its value or its text. */
@@ -676,9 +855,9 @@ function pick(value, type, reads, trees) {
           put(out, value, key, field, reads, trees);
           if (!Object.hasOwn(out, key) && reads?.get(value)?.listed)
             // JSON has no undefined, and drops the key: the count would be off
-            out[key] = placeholder(value[key]) ?? null;
+            out[key] = placeholder(value[key], reads) ?? null;
         }
-        return out;
+        return mark(out, value, reads);
       }
       return pickFields(value, type.fields, reads, trees);
     case "array":
@@ -694,8 +873,23 @@ function pick(value, type, reads, trees) {
       return !type.used && type.opaque === undefined && printsDifferently(value)
         ? String(value)
         : plain(value, reads);
+    case "date":
+      // the browser knows which fields of the page's data are dates, not
+      // those of an answer
+      return trees?.[DATES] && value instanceof Date && !isNoDate(value)
+        ? { [DATE]: value.toISOString() }
+        : plain(value, reads);
     case "function":
-      return undefined; // helpers can't travel as JSON (see the report)
+      // Helpers can't travel as JSON (see the report). One the page only asks
+      // about (`typeof plugin.scan === "function"`): that it's there.
+      return typeof value === "function" && type.asked
+        ? { [FUNCTION]: true }
+        : undefined;
+    case "unknown":
+      // only given to a server-only function: its number will do
+      if (reads?.refs?.has(value))
+        return mark(Array.isArray(value) ? [] : {}, value, reads);
+      return plain(value, reads);
     default:
       return plain(value, reads);
   }
@@ -714,11 +908,15 @@ function printsDifferently(value) {
 function items(list, reads, each) {
   if (!reads) return list.map(each);
   const read = reads.get(list);
-  if (!read) return [];
-  return list.map((v, i) => {
-    const item = read.got.has(String(i)) ? each(v, i) : placeholder(v);
-    return item === undefined ? null : item;
-  });
+  if (!read) return mark([], list, reads);
+  return mark(
+    list.map((v, i) => {
+      const item = read.got.has(String(i)) ? each(v, i) : placeholder(v, reads);
+      return item === undefined ? null : item;
+    }),
+    list,
+    reads,
+  );
 }
 
 /** new Date("nonsense"): the page prints "Invalid Date". */
@@ -732,8 +930,14 @@ function isNoDate(value) {
  * { "ejs2react:value": "…" }, and the browser makes them again (answers.ts).
  */
 function toWire(value) {
+  const marked = new WeakSet();
   const json = JSON.stringify(value, function (key, v) {
     const raw = this[key]; // before its own toJSON
+    if (COPIES.has(raw) && !marked.has(this)) {
+      const withRef = { [REF]: first(COPIES.get(raw)).n, value: raw };
+      marked.add(withRef);
+      return withRef;
+    }
     if (typeof raw === "bigint") return { [WIRE]: `${raw}n` };
     if (typeof raw === "number" && !Number.isFinite(raw))
       return { [WIRE]: String(raw) };
@@ -742,6 +946,33 @@ function toWire(value) {
   return json === undefined ? undefined : JSON.parse(json);
 }
 const WIRE = "ejs2react:value";
+const FUNCTION = "ejs2react:function";
+const DATE = "ejs2react:date";
+/** In `trees`: this is an answer. */
+const DATES = Symbol("dates");
+
+/**
+ * Every object the answers are looked up with must have been sent, or the
+ * browser wouldn't find its answer: then this request gets the EJS page.
+ * Both as `toWire` gives them.
+ */
+function checkRefs(data, answers) {
+  const sent = new Set();
+  const visit = (value) => {
+    if (value === null || typeof value !== "object") return;
+    if (isRef(value)) sent.add(value[REF]);
+    for (const v of Object.values(value)) visit(v);
+  };
+  visit(data);
+  visit(answers);
+  for (const [path, table] of Object.entries(answers))
+    for (const key of Object.keys(table))
+      for (const [, ref] of key.matchAll(/"ejs2react:ref":(\d+)/g))
+        if (!sent.has(Number(ref)))
+          throw new AnswerError(
+            `${path}(): it's given an object the page doesn't send`,
+          );
+}
 
 /** A value with no object in it, as JSON sends it (a Date, an ObjectId: text). */
 function plain(value, reads) {
@@ -767,6 +998,7 @@ module.exports = {
   takeAnswers,
   callsOf,
   toWire,
+  checkRefs,
   UntypedError,
   AnswerError,
 };

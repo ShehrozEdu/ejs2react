@@ -18,6 +18,10 @@ const NO_SUCH_KEY = 7053;
 const EXTRA_KEY = 2353;
 /** `let names = []`: a list of what? TypeScript wants to be told. */
 const ANY_LIST = 7034;
+/** `list.map((v) => …)`, and `list` is any. */
+const ANY_PARAMETER = 7006;
+/** "Expected 2 arguments, but got 1." */
+const WRONG_COUNT = 2554;
 /** "… is possibly null / undefined": a `!` says it isn't. */
 const MAY_BE_MISSING = new Set([2531, 2532, 2533, 18047, 18048, 18049]);
 /** One fix can bring up the next one, further in the same expression. */
@@ -116,6 +120,22 @@ function editsFor(source: string, issues: readonly Issue[]): Edit[] {
               after: ": any[]",
             },
           ];
+    // (v) => …: of what type?
+    if (code === ANY_PARAMETER && at) {
+      const p = ts.isParameter(at) ? at : at.parent;
+      return ts.isParameter(p) ? [typedParameter(p, file)] : [];
+    }
+    // helper(x), and its code names two parameters: the call is fine
+    if (code === WRONG_COUNT && at) {
+      const call = callAround(at);
+      if (call) {
+        const [start, end] = [
+          call.expression.getStart(file),
+          call.expression.getEnd(),
+        ];
+        return [{ start, end, before: "(", after: " as any)" }];
+      }
+    }
     // said again where it's used: the line above sees to it
     if (code === 7005) return [];
     const target =
@@ -134,6 +154,23 @@ function editsFor(source: string, issues: readonly Issue[]): Edit[] {
         : [{ start, end, before: "(", after: ")!" }];
     return [{ start, end, before: "(", after: " as any)" }];
   });
+}
+
+/** `(v) =>` and `v =>` → `(v: any) =>`. */
+function typedParameter(p: ts.ParameterDeclaration, file: ts.SourceFile): Edit {
+  const [start, end] = [p.getStart(file), p.getEnd()];
+  const bare =
+    ts.isArrowFunction(p.parent) && p.parent.getStart(file) === start;
+  return bare
+    ? { start, end, before: "(", after: ": any)" }
+    : { start, end, before: "", after: ": any" };
+}
+
+/** The call an error about its arguments is in. */
+function callAround(n: ts.Node): ts.CallExpression | undefined {
+  for (let at = n; !ts.isSourceFile(at); at = at.parent)
+    if (ts.isCallExpression(at)) return at;
+  return undefined;
 }
 
 /** The node the error is on: the largest one with exactly this place. */
@@ -157,6 +194,8 @@ function valueOf(n: ts.Node): ts.Expression | undefined {
   const { parent } = n;
   // {x} between two tags
   if (ts.isJsxExpression(n)) return n.expression;
+  // { ...x }: the error is on all of it
+  if (ts.isSpreadAssignment(n)) return n.expression;
   // <Card {...props} />: the error is on `Card`
   if (ts.isJsxOpeningLikeElement(parent) && parent.tagName === n)
     return parent.attributes.properties.find(ts.isJsxSpreadAttribute)

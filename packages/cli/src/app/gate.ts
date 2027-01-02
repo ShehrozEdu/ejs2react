@@ -43,11 +43,12 @@ function keepReason(
   scan: AppScan,
   typeErrors: readonly string[],
 ): Kept | undefined {
-  const stuck = serverFunctions(
+  const functions = serverFunctions(
     page.template,
     page.result.props,
     scan.helpers,
-  ).filter((f) => f.problem !== undefined);
+  );
+  const stuck = functions.filter((f) => f.problem !== undefined);
   const [first] = stuck;
   if (first)
     return {
@@ -61,7 +62,12 @@ function keepReason(
           : ""
       }`,
     };
-  const [opaque] = opaqueFields(page.result.props);
+  // one that stays on the server gets the whole object there (ADR-078)
+  const answered = new Set(functions.map((f) => f.path));
+  const [opaque] = opaqueFields(page.result.props).flatMap(({ path, by }) => {
+    const unread = by.find((name) => !answered.has(name));
+    return unread === undefined ? [] : [{ path, by: unread }];
+  });
   if (opaque)
     return {
       why: "opaque",

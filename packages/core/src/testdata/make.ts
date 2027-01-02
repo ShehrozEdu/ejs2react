@@ -238,6 +238,8 @@ function makeValue(
           // most JSON kept as text is a list
           t.json.kind === "unknown" ? [] : makeValue(t.json, mode, key, around),
         );
+      if (t.locale)
+        return mode === "full" ? pick(LOCALES, around.nth) : LOCALES[1];
       return makeText(mode, key, around.nth);
     case "printable":
     case "unknown":
@@ -265,6 +267,7 @@ function makeValue(
       if (
         t.result?.kind === "boolean" ||
         t.result?.kind === "number" ||
+        (t.result?.kind === "string" && t.result.locale) ||
         (around.word !== undefined && t.result && "values" in t.result)
       ) {
         const result = makeValue(t.result, mode, key, around);
