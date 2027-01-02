@@ -117,9 +117,9 @@ function send(
     entry,
     {
       load: (path) => {
-        const source = files[path];
-        if (source === undefined) throw new Error(`${path}: not found`);
-        return source;
+        // Missing: two names in the test data that no template has together.
+        // EJS throws for it, so it's never sent (as in core's render-ejs.ts).
+        return files[path] ?? "";
       },
       resolve: (name, from) => resolveIncludePath(from, name),
       ...(layoutName(files[entry] ?? "") === undefined

@@ -1,6 +1,7 @@
 // The fixed texts an app gives its views: `res.render('layout', { body:
 // 'home' })`. With `include(body)` in layout.ejs, they're the pages it can be.
 
+import type { WrittenTexts } from "@ejs2react/core";
 import { stringValue, walkJs, type AnyNode } from "./js";
 
 /** View → name → the texts it's given. null: something else too, once. */
@@ -45,6 +46,97 @@ export function findGivenTexts(programs: readonly AnyNode[]): GivenTexts {
       ];
     }),
   );
+}
+
+/**
+ * What the app's code writes for each field, wherever it does: `partial:
+ * 'cover.ejs'`. For `include(plugin.folder + '/' + plugin.partial)`: the
+ * names it can be (ADR-079).
+ */
+export function findFieldTexts(
+  programs: readonly AnyNode[],
+): ReadonlyMap<string, WrittenTexts> {
+  // const FOLDER = 'core/partials'
+  const constants = new Map<string, Set<string>>();
+  for (const program of programs)
+    walkJs(program, (n) => {
+      if (n.type !== "VariableDeclarator" || n.id.type !== "Identifier")
+        return undefined;
+      const text = stringValue(n.init);
+      if (text !== undefined) addTo(constants, n.id.name, text);
+      return undefined;
+    });
+  const texts = new Map<string, Set<string>>();
+  const open = new Set<string>(); // something else too, somewhere
+  const write = (name: string, value: AnyNode): void => {
+    if (value.type === "ConditionalExpression") {
+      write(name, value.consequent);
+      write(name, value.alternate);
+      return;
+    }
+    if (value.type === "LogicalExpression") {
+      write(name, value.left);
+      write(name, value.right);
+      return;
+    }
+    const text = stringValue(value);
+    if (text !== undefined) {
+      addTo(texts, name, text);
+      return;
+    }
+    if (value.type === "Literal") return; // null, false
+    if (value.type === "Identifier") {
+      if (value.name === "undefined" || value.name === name) return;
+      const known = constants.get(value.name);
+      if (known) for (const t of known) addTo(texts, name, t);
+      else open.add(name);
+      return;
+    }
+    // { partial: plugin.partial }: a copy
+    if (
+      value.type === "MemberExpression" &&
+      value.property.type === "Identifier" &&
+      !value.computed &&
+      value.property.name === name
+    )
+      return;
+    open.add(name);
+  };
+  for (const program of programs)
+    walkJs(program, (n, parents) => {
+      if (n.type === "Property") {
+        // const { partial = 'x' } = plugin: it's read there, not written
+        if (parents.at(-1)?.type === "ObjectPattern" || n.computed)
+          return undefined;
+        const name =
+          n.key.type === "Identifier" ? n.key.name : stringValue(n.key);
+        if (name !== undefined) write(name, n.value);
+      }
+      if (
+        n.type === "AssignmentExpression" &&
+        n.left.type === "MemberExpression" &&
+        !n.left.computed &&
+        n.left.property.type === "Identifier"
+      )
+        write(n.left.property.name, n.right);
+      return undefined;
+    });
+  return new Map(
+    [...texts].map(([name, all]) => [
+      name,
+      { texts: [...all], only: !open.has(name) },
+    ]),
+  );
+}
+
+function addTo(
+  map: Map<string, Set<string>>,
+  name: string,
+  text: string,
+): void {
+  const all = map.get(name);
+  if (all) all.add(text);
+  else map.set(name, new Set([text]));
 }
 
 /** null: it can't be read here (a variable, or `{ ...data }`). */

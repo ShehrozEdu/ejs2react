@@ -115,7 +115,9 @@ export type ProjectFiles = {
 };
 
 /** What a name in a file, or an export of it, stands for. */
-type Found =
+export type Found =
+  /** A text, a list, a sum…: constants.ts reads those. */
+  | { kind: "value"; node: AnyNode; file: ParsedFile }
   | { kind: "function"; fn: FunctionNode; file: ParsedFile }
   | { kind: "package"; specifier: string }
   | { kind: "file"; path: string }
@@ -201,7 +203,10 @@ function describeHelper(
 }
 
 /** `Object.assign(app.locals, a, b)` → [a, b] */
-function assignedToLocals(n: AnyNode, appName: string): AnyNode[] | undefined {
+export function assignedToLocals(
+  n: AnyNode,
+  appName: string,
+): AnyNode[] | undefined {
   if (
     n.type !== "CallExpression" ||
     n.callee.type !== "MemberExpression" ||
@@ -218,7 +223,7 @@ function assignedToLocals(n: AnyNode, appName: string): AnyNode[] | undefined {
 }
 
 /** Follows names through a file's declarations, requires and exports. */
-class Lookup {
+export class Lookup {
   constructor(private readonly project: ProjectFiles) {}
 
   /** What an expression in `file` is, as far as helpers go. */
@@ -240,7 +245,7 @@ class Lookup {
         key,
       );
     }
-    return undefined;
+    return { kind: "value", node: n, file };
   }
 
   /** The named values in an expression that is an object (or a module). */
@@ -467,7 +472,7 @@ function dependencies(
 }
 
 /** `app.locals.name` or `app.locals["name"]` → "name". */
-function localsKey(n: AnyNode, appName: string): string | undefined {
+export function localsKey(n: AnyNode, appName: string): string | undefined {
   if (n.type !== "MemberExpression") return undefined;
   if (n.object.type === "Super" || !isLocals(n.object, appName))
     return undefined;

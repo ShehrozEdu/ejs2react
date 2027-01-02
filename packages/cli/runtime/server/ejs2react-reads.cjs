@@ -468,6 +468,9 @@ function layoutLocals(html, takes = []) {
 /** A value whose text React would print differently: see `asPrinted`. */
 class PrintedError extends Error {}
 
+/** It names a partial the page doesn't know: only EJS can show that one. */
+class ChoiceError extends Error {}
+
 /** An object where ejs2react doesn't know which fields the page reads. */
 class UntypedError extends Error {
   /** Where: ["settings", "theme"]. */
@@ -494,17 +497,22 @@ function takeAnswers(data, wanted, { calls, reads, html }, seals) {
     if (!known) continue; // not used this time
     const { answers, objects, problem } = known;
     if (problem) throw new AnswerError(`${path}(): ${problem}`);
-    texts[path] = [...answers].flatMap(([key, answer]) =>
-      sealKeys(key, path, type, seals, html).map((k) => [
-        k,
-        takeText(path, type, answer, seals),
-      ]),
-    );
-    lists[path] = [...objects].flatMap(([key, { given }]) => {
-      const copies = takeObject(path, type, given, reads, seals);
-      return sealKeys(key, path, type, seals, html).map((k) => [k, copies]);
-    });
+    texts[path] = [...answers].map(([key, answer]) => [
+      key,
+      takeText(path, type, answer, seals),
+    ]);
+    lists[path] = [...objects].map(([key, { given }]) => [
+      key,
+      takeObject(path, type, given, reads, seals),
+    ]);
   }
+  // Only now is it known which values have a placeholder: an answer of one
+  // function may be what another is asked with
+  for (const all of [texts, lists])
+    for (const [path, found] of Object.entries(all))
+      all[path] = found.flatMap(([key, answer]) =>
+        sealKeys(key, path, wanted[path], seals, html).map((k) => [k, answer]),
+      );
   // Two objects may turn out to be one for the browser, and then so may the
   // arguments they're in: again, until nothing new comes up
   const key = (k) =>
@@ -541,6 +549,7 @@ function takeAnswers(data, wanted, { calls, reads, html }, seals) {
 function takeText(path, type, answer, seals) {
   if (answer === undefined) return [];
   if (type.sealed) return [seals.of(answer)];
+  if (type.raw) seals.raw.add(wireJson(answer));
   // EJS prints true as "true", React prints nothing. Fine when the page
   // only tests it; "unknown": it may do either.
   if (typeof answer === "boolean" && type.kind !== "boolean") {
@@ -561,11 +570,13 @@ function takeText(path, type, answer, seals) {
 class Seals {
   constructor() {
     this.known = new Map();
+    /** Values the browser has as they are, as JSON. */
+    this.raw = new Set();
   }
 
   /** What's empty stays: the page may test whether it's there. */
   of(value) {
-    const json = value ? JSON.stringify(toWire(value)) : "null";
+    const json = value ? wireJson(value) : "null";
     if (json === "null") return value;
     let seal = this.known.get(json);
     if (seal === undefined) {
@@ -575,6 +586,8 @@ class Seals {
     return seal;
   }
 }
+
+const wireJson = (value) => JSON.stringify(toWire(value));
 
 /** Put them in the data `pickFields` gave, where the types say `sealed`. */
 function sealFields(picked, fields, seals, trees = {}) {
@@ -593,6 +606,7 @@ function sealValue(value, type, seals, trees) {
     }
     return seals.of(value);
   }
+  if (type.raw) seals.raw.add(wireJson(value));
   if (value === null || typeof value !== "object" || type.whole) return value;
   if (type.kind === "self")
     return trees[type.id]
@@ -605,8 +619,13 @@ function sealValue(value, type, seals, trees) {
           value.map((v) => sealValue(v, type.of, seals, trees)),
         )
       : value;
-  // (nothing in a lookup table is ever sealed)
-  if (type.kind !== "object" || type.index) return value;
+  if (type.kind !== "object") return value;
+  // nothing in a lookup table is ever sealed
+  if (type.index) {
+    if (type.index.raw)
+      for (const v of Object.values(value)) seals.raw.add(wireJson(v));
+    return value;
+  }
   if (type.id) trees = { ...trees, [type.id]: type };
   return sealFields(value, type.fields, seals, trees);
 }
@@ -619,23 +638,31 @@ function sealValue(value, type, seals, trees) {
 function sealKeys(key, path, type, seals, html) {
   if (!type.sealedAt && !type.shownAt) return [key];
   const args = JSON.parse(key);
-  for (const i of type.shownAt ?? [])
+  const sealedAt = new Set(type.sealedAt);
+  let keys = [args];
+  for (const i of new Set([...sealedAt, ...(type.shownAt ?? [])])) {
+    if (i >= args.length || isRef(args[i])) continue;
+    const json = JSON.stringify(args[i]);
+    // The browser asks with the placeholder when the page's data has one for
+    // this value, and with the value when it has that (or both)
+    const only = !type.shownAt?.includes(i);
+    const hidden = sealedAt.has(i) && (only || seals.known.has(json));
+    // …as it does when the template says it itself (`x || "/none.png"`)
+    const own = type.texts?.[i]?.includes(json);
+    const open = own || (!only && (!hidden || seals.raw.has(json)));
     if (
+      open &&
+      !own &&
       !isShown(args[i], html) &&
       !isNextToShown(args[i], type.near?.[i], html)
     )
       throw new AnswerError(`${path}(): it's given data the page doesn't show`);
-  let keys = [args];
-  for (const i of type.sealedAt ?? [])
-    if (i < args.length && !isRef(args[i])) {
-      // the template says it too (`x || "/none.png"`): then the browser
-      // asks with the text itself
-      const own = type.texts?.[i]?.includes(JSON.stringify(args[i]));
-      const sealed = seals.of(args[i]);
-      keys = keys.flatMap((k) =>
-        own ? [k, k.with(i, sealed)] : [k.with(i, sealed)],
-      );
-    }
+    if (!hidden) continue;
+    const sealed = seals.of(args[i]);
+    keys = keys.flatMap((k) =>
+      open ? [k, k.with(i, sealed)] : [k.with(i, sealed)],
+    );
+  }
   return keys.map((k) => JSON.stringify(k));
 }
 
@@ -885,6 +912,16 @@ function pick(value, type, reads, trees) {
       return typeof value === "function" && type.asked
         ? { [FUNCTION]: true }
         : undefined;
+    case "string":
+      if (
+        type.partial &&
+        typeof value === "string" &&
+        !type.oneOf.includes(value) &&
+        // `if (field.type === 'custom')`: the page does something else then
+        !type.values?.includes(value)
+      )
+        throw new ChoiceError(value);
+      return plain(value, reads);
     case "unknown":
       // only given to a server-only function: its number will do
       if (reads?.refs?.has(value))
@@ -990,6 +1027,7 @@ function plain(value, reads) {
 }
 
 module.exports = {
+  ChoiceError,
   PrintedError,
   readBy,
   pickFields,

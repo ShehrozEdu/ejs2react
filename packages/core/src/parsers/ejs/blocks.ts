@@ -149,9 +149,20 @@ class BlockWalker {
   private stops: string[] = [];
   /** Nothing in the round comes after the statements we're reading. */
   private last = true;
+  /**
+   * The template's own functions that write HTML: `const row = (x) => { %>…`.
+   * Each call becomes what the function writes, with its parameters set.
+   */
+  private readonly writers = new Map<string, HtmlWriter>();
+  /** Those we're inside of: one that calls itself can't be written out. */
+  private readonly writing = new Set<string>();
 
   statements(list: readonly Statement[]): Result<Flow[], Issue> {
     const out: Flow[] = [];
+    // a function can be called above where it's declared
+    for (const s of list)
+      if (s.type === "FunctionDeclaration" && this.hasMarker(s))
+        this.writers.set(s.id.name, s);
     for (const [i, s] of list.entries()) {
       const early = this.leavesEarly(s, list.slice(i + 1));
       if (early) {
@@ -230,13 +241,29 @@ class BlockWalker {
     if (s.type === "EmptyStatement") return ok([]);
 
     // Plain JS with no HTML inside: keep it as one code node.
-    if (!this.hasMarker(s)) {
+    if (!this.writesHtml(s)) {
       const jumps = this.jump ? jumpOut(s, this.jump) : undefined;
       if (jumps) return this.cannotLeave(s, jumps);
       return ok([{ kind: "code", code: this.slice(s), loc: this.loc(s) }]);
     }
 
     switch (s.type) {
+      case "FunctionDeclaration":
+        return ok([]); // `statements` has it
+      case "VariableDeclaration": {
+        const [d, another] = s.declarations;
+        if (
+          s.kind !== "const" ||
+          another ||
+          d?.id.type !== "Identifier" ||
+          (d.init?.type !== "ArrowFunctionExpression" &&
+            d.init?.type !== "FunctionExpression") ||
+          this.writers.has(d.id.name)
+        )
+          break;
+        this.writers.set(d.id.name, d.init);
+        return ok([]);
+      }
       case "IfStatement": {
         const then = this.statements([s.consequent]);
         if (!then.ok) return then;
@@ -317,7 +344,9 @@ class BlockWalker {
         break;
       }
       case "ExpressionStatement": {
-        const each = forEachCall(s.expression);
+        const written = this.written(s, s.expression);
+        if (written) return written;
+        const each = forEachCall(s.expression, this.writers);
         if (each) {
           const [item, index] = each.fn.params;
           if (!item) break;
@@ -326,7 +355,7 @@ class BlockWalker {
             this.slice(each.list),
             this.slice(item),
             index?.type === "Identifier" ? index.name : undefined,
-            each.fn.body as Statement,
+            bodyOf(each.fn),
           );
         }
         break;
@@ -339,6 +368,44 @@ class BlockWalker {
       message: `This \`${describe(s)}\` contains HTML, which can't be converted yet. Supported: if/else, switch (each case ending in break), for…of, for…in, forEach/map, and counted for loops.`,
       loc: this.loc(s),
     });
+  }
+
+  /**
+   * `row(user, 'big')` → a loop over one thing, `{ user, size: 'big' }`: its
+   * body is what `row` writes, and its item sets the parameters. Undefined
+   * when it isn't a call of such a function, or one we can't write out.
+   */
+  private written(
+    s: Statement,
+    e: Expression,
+  ): Result<Flow[], Issue> | undefined {
+    if (e.type !== "CallExpression" || e.callee.type !== "Identifier")
+      return undefined;
+    const { name } = e.callee;
+    const fn = this.writers.get(name);
+    if (!fn || this.writing.has(name)) return undefined;
+    const given: string[] = [];
+    const taken: string[] = [];
+    for (const [i, p] of fn.params.entries()) {
+      const id = p.type === "AssignmentPattern" ? p.left : p;
+      const arg = e.arguments[i];
+      if (id.type !== "Identifier" || arg?.type === "SpreadElement")
+        return undefined;
+      taken.push(this.slice(p));
+      if (!arg) continue;
+      const value = this.slice(arg);
+      given.push(value === id.name ? value : `${id.name}: ${value}`);
+    }
+    this.writing.add(name);
+    const out = this.loop(
+      s,
+      taken.length > 0 ? `[{ ${given.join(", ")} }]` : "[null]",
+      taken.length > 0 ? `{ ${taken.join(", ")} }` : UNNAMED_ITEM,
+      undefined,
+      bodyOf(fn),
+    );
+    this.writing.delete(name);
+    return out;
   }
 
   private cannotLeave(s: Statement, jump: string): Result<never, Issue> {
@@ -414,6 +481,8 @@ class BlockWalker {
     const start = goesOn ?? decl?.[0]?.init;
     const both = down ? undefined : bothEnds(s.test);
     const test = both?.[0] ?? s.test;
+    const step =
+      id?.type === "Identifier" ? stepOf(s.update, id.name, down) : undefined;
     if (
       id?.type !== "Identifier" ||
       !start ||
@@ -427,11 +496,15 @@ class BlockWalker {
           both[1].operator !== test.operator ||
           !isPlainValue(both[1].right) ||
           !isPlainValue(test.right))) ||
-      !stepsByOne(s.update, id.name, down) ||
+      step === undefined ||
       changes(s.body, id.name)
     )
       return undefined;
     const end = test.right;
+    if (step !== 1)
+      return both || !isPlainValue(start) || !isPlainValue(end)
+        ? undefined
+        : { list: this.countBy(step, start, end, test, down), item: id.name };
 
     // over an array's indexes
     if (
@@ -487,6 +560,23 @@ class BlockWalker {
   /** An expression to add or subtract: `(p - 1)`, `total`. */
   private term(e: Expression): string {
     return e.type === "BinaryExpression" ? `(${this.slice(e)})` : this.slice(e);
+  }
+
+  /** `y = a; y >= b; y -= 10`: a, a - 10, … down to b. */
+  private countBy(
+    step: number,
+    start: Expression,
+    end: Expression,
+    test: { operator: string },
+    down: boolean,
+  ): string {
+    const a = this.term(start);
+    const b = this.term(end);
+    const steps = `(${down ? `${a} - ${b}` : `${b} - ${a}`}) / ${step}`;
+    const length = test.operator.endsWith("=")
+      ? `${steps} + 1`
+      : `Math.ceil(${steps})`;
+    return `Array.from({ length: ${length} }, (_, n) => ${a} ${down ? "-" : "+"} n * ${step})`;
   }
 
   /** `i = a; i >= b; i--`: a, a - 1, … b. */
@@ -569,6 +659,14 @@ class BlockWalker {
     return ok(tail ?? []);
   }
 
+  /** It has HTML in it, or calls a function that writes some. */
+  private writesHtml(n: AnyNode): boolean {
+    return (
+      this.hasMarker(n) ||
+      (this.writers.size > 0 && mentionsAny(n, this.writers))
+    );
+  }
+
   private hasMarker(n: AnyNode): boolean {
     return this.markers.some((m) => m >= n.start && m < n.end);
   }
@@ -583,6 +681,46 @@ class BlockWalker {
 }
 
 type Jump = "continue" | "return";
+
+type HtmlWriter = Extract<
+  AnyNode,
+  {
+    type:
+      "FunctionDeclaration" | "FunctionExpression" | "ArrowFunctionExpression";
+  }
+>;
+
+/** A function's statements; `x => row(x)` has one. */
+function bodyOf(fn: HtmlWriter): Statement {
+  const { body } = fn;
+  return body.type === "BlockStatement"
+    ? body
+    : {
+        type: "ExpressionStatement",
+        expression: body,
+        start: body.start,
+        end: body.end,
+      };
+}
+
+/** Does this code use one of these names? */
+function mentionsAny(
+  node: unknown,
+  names: ReadonlyMap<string, unknown>,
+): boolean {
+  if (Array.isArray(node)) return node.some((n) => mentionsAny(n, names));
+  if (typeof node !== "object" || node === null) return false;
+  if ("type" in node) {
+    const n = node as AnyNode; // an acorn node: it has a `type`
+    if (n.type === "Identifier") return names.has(n.name);
+    // `item.row` and `{ row: 1 }` are other names
+    if (n.type === "MemberExpression" && !n.computed)
+      return mentionsAny(n.object, names);
+    if (n.type === "Property" && !n.computed)
+      return mentionsAny(n.value, names);
+  }
+  return Object.values(node).some((v) => mentionsAny(v, names));
+}
 
 /** A block's statements; a lone statement as a list of one. */
 function inside(s: Statement | null | undefined): Statement[] {
@@ -641,19 +779,17 @@ function markerIndex(e: Expression): number | undefined {
   return undefined;
 }
 
-type LoopFn = Extract<
-  AnyNode,
-  { type: "FunctionExpression" | "ArrowFunctionExpression" }
->;
-
 /** `users.forEach(function (u, i) { … })` or `.map(u => { … })` */
 function forEachCall(
   e: Expression,
-): { list: Expression; fn: LoopFn } | undefined {
+  writers: ReadonlyMap<string, HtmlWriter>,
+): { list: Expression; fn: HtmlWriter } | undefined {
   if (e.type !== "CallExpression") return undefined;
   const call: CallExpression = e;
   const callee = call.callee;
-  const fn = call.arguments[0];
+  const arg = call.arguments[0];
+  // users.forEach(row)
+  const fn = arg?.type === "Identifier" ? writers.get(arg.name) : arg;
   if (
     callee.type !== "MemberExpression" ||
     callee.computed ||
@@ -661,8 +797,8 @@ function forEachCall(
     !["forEach", "map"].includes(callee.property.name) ||
     callee.object.type === "Super" ||
     (fn?.type !== "FunctionExpression" &&
-      fn?.type !== "ArrowFunctionExpression") ||
-    fn.body.type !== "BlockStatement"
+      fn?.type !== "FunctionDeclaration" &&
+      fn?.type !== "ArrowFunctionExpression")
   ) {
     return undefined;
   }
@@ -706,24 +842,29 @@ function entriesOf(e: Expression): Expression | undefined {
 /** Ranges up to this many numbers are written out: `[1, 2, 3, 4, 5]`. */
 const MAX_LISTED = 20;
 
-/** `i++`, `++i` or `i += 1` */
-function stepsByOne(
+/** `i++`, `++i`, `i += 1` → 1; `i += 10` → 10 (whole numbers only) */
+function stepOf(
   u: Expression | null | undefined,
   name: string,
   down: boolean,
-): boolean {
-  return (
-    (u?.type === "UpdateExpression" &&
-      u.operator === (down ? "--" : "++") &&
-      u.argument.type === "Identifier" &&
-      u.argument.name === name) ||
-    (u?.type === "AssignmentExpression" &&
-      u.operator === (down ? "-=" : "+=") &&
-      u.left.type === "Identifier" &&
-      u.left.name === name &&
-      u.right.type === "Literal" &&
-      u.right.value === 1)
-  );
+): number | undefined {
+  if (
+    u?.type === "UpdateExpression" &&
+    u.operator === (down ? "--" : "++") &&
+    u.argument.type === "Identifier" &&
+    u.argument.name === name
+  )
+    return 1;
+  return u?.type === "AssignmentExpression" &&
+    u.operator === (down ? "-=" : "+=") &&
+    u.left.type === "Identifier" &&
+    u.left.name === name &&
+    u.right.type === "Literal" &&
+    typeof u.right.value === "number" &&
+    Number.isInteger(u.right.value) &&
+    u.right.value > 0
+    ? u.right.value
+    : undefined;
 }
 
 type Comparison = Extract<Expression, { type: "BinaryExpression" }>;

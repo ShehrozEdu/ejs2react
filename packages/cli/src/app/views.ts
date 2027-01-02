@@ -22,6 +22,7 @@ import {
   type VerifyReport,
 } from "@ejs2react/core";
 import { frameOf, layoutNames, layoutOf } from "./layouts";
+import { templateModule, viewsRootOf } from "./register";
 import { resolveView, type AppScan } from "./scan";
 import { realHelpers, sendPageOf } from "./sent";
 
@@ -74,13 +75,20 @@ export function findTemplates(
   paths: Iterable<string>,
   scan: Pick<AppScan, "viewsDirs" | "templateExtensions">,
 ): string[] {
-  const out: string[] = [];
-  for (const p of paths) {
-    const ext = posix.extname(p).slice(1);
-    if (!scan.templateExtensions.includes(ext)) continue;
-    if (viewsRootOf(p, scan.viewsDirs) !== undefined) out.push(p);
-  }
-  return out.sort();
+  return [...paths]
+    .filter(
+      (p) =>
+        isTemplate(p, scan) && viewsRootOf(p, scan.viewsDirs) !== undefined,
+    )
+    .sort();
+}
+
+/** By its extension: partials may be outside the views folders too. */
+export function isTemplate(
+  path: string,
+  scan: Pick<AppScan, "templateExtensions">,
+): boolean {
+  return scan.templateExtensions.includes(posix.extname(path).slice(1));
 }
 
 /**
@@ -160,13 +168,6 @@ export function layoutFor(
   if (!isHandlebars(template)) return undefined;
   const ext = posix.extname(template).slice(1);
   return layoutCandidates(root, ext).find((p) => templates.has(p));
-}
-
-export function viewsRootOf(
-  path: string,
-  viewsDirs: readonly string[],
-): string | undefined {
-  return viewsDirs.find((d) => d === "" || path.startsWith(`${d}/`));
 }
 
 /**
@@ -287,6 +288,14 @@ export async function convertViews(
           (p) => dir === "" || p.startsWith(`${dir}/`),
         ),
       given: given(template),
+      written: (field) => scan.written.get(field),
+      constants: Object.fromEntries(
+        // one that a render call gives too may be something else
+        [...scan.constants].filter(
+          ([name]) => ![...scan.given.values()].some((g) => g.has(name)),
+        ),
+      ),
+      moduleOf: (path) => templateModule(path, scan.viewsDirs),
       ...(options.styles ? { styles: options.styles } : {}),
       shell: "fragment",
       helpers,

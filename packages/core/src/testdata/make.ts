@@ -73,7 +73,16 @@ export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
  */
 export function makeDatasets(
   shape: Shape,
-  { quotes = true, spaces = true }: { quotes?: boolean; spaces?: boolean } = {},
+  {
+    quotes = true,
+    spaces = true,
+    constants = {},
+  }: {
+    quotes?: boolean;
+    spaces?: boolean;
+    /** What the app itself always gives: it's used as it is. */
+    constants?: Readonly<Record<string, unknown>>;
+  } = {},
 ): Dataset[] {
   const seen = new Set<string>();
   const words = Math.max(
@@ -94,6 +103,8 @@ export function makeDatasets(
     const data = without.length
       ? (simpler(made, without) as typeof made) // the same shape
       : made;
+    for (const [name, value] of Object.entries(constants))
+      if (Object.hasOwn(shape, name)) data[name] = copyOf(value);
     const text = JSON.stringify(data, (_, v: unknown) =>
       v === undefined ? "(undefined)" : typeof v === "function" ? "(f)" : v,
     );
@@ -101,6 +112,16 @@ export function makeDatasets(
     seen.add(text);
     return [{ name, data }];
   });
+}
+
+/** A page may sort what it gets: each dataset has its own. */
+function copyOf(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyOf);
+  if (value instanceof Set) return new Set(value);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => [key, copyOf(v)]),
+  );
 }
 
 /** The longest list of words one value is compared with. */
@@ -267,7 +288,10 @@ function makeValue(
       if (
         t.result?.kind === "boolean" ||
         t.result?.kind === "number" ||
-        (t.result?.kind === "string" && t.result.locale) ||
+        // (one that gives other texts too names it: t("meta.locale"))
+        (t.result?.kind === "string" &&
+          t.result.locale &&
+          (t.calls?.texts?.length ?? 0) < 2) ||
         (around.word !== undefined && t.result && "values" in t.result)
       ) {
         const result = makeValue(t.result, mode, key, around);

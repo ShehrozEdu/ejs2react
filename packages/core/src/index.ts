@@ -79,6 +79,8 @@ export type {
   ConvertedFile,
   ConvertInput,
   ConvertResult,
+  FieldTexts,
+  WrittenTexts,
   GivenTexts,
   LoadTemplate,
 } from "./convert";

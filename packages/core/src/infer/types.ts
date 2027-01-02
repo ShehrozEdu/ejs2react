@@ -21,6 +21,8 @@ export type Given = {
   given?: readonly string[];
   open?: boolean;
   sealed?: boolean;
+  /** …or that it gets the value, where others go as placeholders. */
+  raw?: boolean;
 };
 
 /**
@@ -49,6 +51,8 @@ type InferredKind =
   | {
       kind: "string";
       oneOf?: readonly string[];
+      /** …and there's no partial for any other. */
+      partial?: true;
       /** With another value that names a part: how long this one stays. */
       every?: number;
       json?: Inferred;
@@ -213,6 +217,15 @@ export function bothNames(
   return [...new Set([...a.split(", "), ...b.split(", ")])].join(", ");
 }
 
+/** The names two includes have for one value: first's, then what's new. */
+export function bothChoices(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (!a || !b) return a ?? b;
+  return [...a, ...b.filter((name) => !a.includes(name))];
+}
+
 /** Mark a value as given to a function that can't be read. */
 export function asOpaque(t: Inferred, by: string): Inferred {
   switch (t.kind) {
@@ -336,6 +349,8 @@ function mergeKinds(
   if (a.kind === "string" && b.kind === "string") {
     const out = { ...b, ...a };
     if (a.json && b.json) out.json = mergeInferred(a.json, b.json, merge);
+    const oneOf = bothChoices(a.oneOf, b.oneOf);
+    if (oneOf) out.oneOf = oneOf;
     return bothText(a, b, out);
   }
   if (a.kind === "number" && b.kind === "number")

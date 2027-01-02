@@ -39,7 +39,7 @@ import {
 } from "../app/report";
 import { loadRuntime } from "../app/runtime";
 import { scanApp, type AppScan } from "../app/scan";
-import { convertViews, findTemplates, type PageResult } from "../app/views";
+import { convertViews, isTemplate, type PageResult } from "../app/views";
 import {
   failingDatasets,
   HANDOFF_FILE,
@@ -198,7 +198,7 @@ export async function runConvert(
 
   // 3. Convert (and verify) every template
   const templates = new Map(
-    findTemplates(texts.keys(), scan).map((p) => [p, texts.get(p) ?? ""]),
+    [...texts].filter(([path]) => isTemplate(path, scan)),
   );
   const converted = await convertViews(templates, scan, {
     verify: config.verify,

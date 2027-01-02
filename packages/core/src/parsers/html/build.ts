@@ -110,6 +110,7 @@ const CLOSES_P = new Set([
 ]);
 
 /** Their closing tag does nothing either when none of them is open. */
+const DOCUMENT_ENDS: ReadonlySet<string> = new Set(["body", "html"]);
 const IGNORED_ENDS: ReadonlySet<string> = new Set([
   "a",
   "b",
@@ -216,6 +217,38 @@ export function buildTree(
   locate: Locator,
   repair?: Repair,
 ): Result<Node[], Issue> {
+  const named = namedTag(tokens);
+  if (named) {
+    // one tree per name, and an if where they differ
+    const [first, second] = named.names.map((name, i) =>
+      buildTree(
+        flows,
+        tokens.map((t, at) =>
+          named.at.has(at)
+            ? {
+                kind: "text",
+                value: `${named.at.get(at) ?? ""}${name}`,
+                loc: t.loc,
+              }
+            : named.at.has(at + 1) && t.kind === "text"
+              ? { ...t, value: t.value.replace(/<\/?$/, "") }
+              : t,
+        ),
+        locate,
+        i === 0 ? repair : repair && (() => undefined), // said once
+      ),
+    );
+    if (!first || !second || !first.ok) return first ?? ok([]);
+    if (!second.ok) return second;
+    return ok(
+      mergeShapes(
+        `${named.code} === ${JSON.stringify(named.names[0])}`,
+        first.value,
+        second.value,
+        true,
+      ),
+    );
+  }
   if (!repair) return buildSequence(flows, tokens, locate, false, true);
   const read = (answers: Answers): Attempt => {
     const repairs: Issue[] = [];
@@ -247,6 +280,42 @@ export function buildTree(
     said.add(text);
   }
   return result.tree;
+}
+
+/**
+ * `const tag = url ? 'a' : 'div'` and `<<%= tag %> …>…</<%= tag %>>`: the
+ * variable, its two names and the tokens that print it in a tag, each with
+ * the `<` or `</` before it.
+ */
+function namedTag(
+  tokens: readonly EjsToken[],
+):
+  | { code: string; names: [string, string]; at: Map<number, string> }
+  | undefined {
+  for (const [i, t] of tokens.entries()) {
+    const before = tokens[i - 1];
+    if (t.kind !== "output" || before?.kind !== "text") continue;
+    if (!before.value.endsWith("<")) continue;
+    const code = t.code.trim();
+    const [a, b, ...rest] = ternaryTexts(written(t, tokens)) ?? [];
+    if (a === undefined || b === undefined || rest.length > 0) return undefined;
+    if (!/^[A-Za-z_$][\w$]*$/.test(code)) return undefined;
+    if (![a, b].every((name) => /^[a-z][a-z0-9]*$/.test(name)))
+      return undefined;
+    const at = new Map<number, string>();
+    for (const [j, other] of tokens.entries()) {
+      const left = tokens[j - 1];
+      const [open] = (left?.kind === "text" && /<\/?$/.exec(left.value)) || [];
+      if (
+        other.kind === "output" &&
+        other.code.trim() === code &&
+        open !== undefined
+      )
+        at.set(j, open);
+    }
+    return { code, names: [a, b], at };
+  }
+  return undefined;
 }
 
 /** An `if` read as if we knew which way it goes (see shapes.ts). */
@@ -423,6 +492,8 @@ class SequenceBuilder {
 
   /** Open when </body> came: closed at the end, and reported already. */
   private readonly ended = new Set<Node>();
+  /** `body` and `html`, once their end tags came. */
+  private readonly closed = new Set<string>();
 
   constructor(
     private readonly tokens: readonly EjsToken[],
@@ -1086,6 +1157,17 @@ class SequenceBuilder {
         )
       )
         return;
+      // the footer partial wrote it already
+      if (
+        this.closed.has(tag) &&
+        this.repaired(
+          tag,
+          `</${tag}> comes a second time: the page (or a partial in it) closed <${tag}> before. Browsers ignore it, and so does the React page.`,
+          loc,
+          DOCUMENT_ENDS,
+        )
+      )
+        return;
       this.fail(
         "UNBALANCED_HTML",
         `</${tag}> has no matching <${tag}> in the same block. JSX needs each element to open and close in the same if/loop block (or the same file).`,
@@ -1157,6 +1239,7 @@ class SequenceBuilder {
       return;
     }
     this.stack.length = i;
+    if (DOCUMENT_ENDS.has(tag)) this.closed.add(tag);
   }
 
   /** `<a href="/">Home<a></li>`: the slash is missing. */
@@ -1297,9 +1380,9 @@ function written(t: OutputToken, tokens: readonly EjsToken[]): OutputToken {
   );
   const [only] = code;
   if (only === undefined || code.length > 1) return t;
-  const value = /^\s*(?:let|const|var)\s+[\w$]+\s*=\s*([^;]+?);?\s*$/.exec(
-    only,
-  );
+  const value = new RegExp(
+    `(?:^|[;{}\\n])\\s*(?:let|const|var)\\s+${name.replaceAll("$", "\\$")}\\s*=\\s*([^;]+?)\\s*(?:;|$)`,
+  ).exec(only);
   return value?.[1] === undefined ? t : { ...t, code: value[1] };
 }
 
@@ -1332,6 +1415,11 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
   for (const [branch, when] of branches) {
     const parts = textParts(branch, code);
     if (!parts) return undefined;
+    const quoted = t.escaped ? escapedQuotes(parts) : undefined;
+    if (quoted) {
+      out.push({ ...quoted, when, loc: t.loc });
+      continue;
+    }
     // <%= escapes its output: a quote in it would reach the page as &#34;
     if (
       t.escaped &&
@@ -1343,6 +1431,37 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
     for (const a of attrs) out.push({ ...a, when, loc: t.loc });
   }
   return out;
+}
+
+/**
+ * `<%= x ? 'data-a="' + x + '"' : '' %>`: escaped, so the tag has
+ * `data-a=&#34;csv&#34;`. That's a value without quotes around it, and with
+ * two quotes in it.
+ */
+function escapedQuotes(
+  parts: readonly AttrPart[],
+): Omit<Attr, "loc"> | undefined {
+  const [before, value, after] = parts.filter(
+    (p) => p.kind === "expr" || p.value !== "",
+  );
+  if (
+    before?.kind !== "text" ||
+    value?.kind !== "expr" ||
+    after?.kind !== "text"
+  )
+    return undefined;
+  const [, name, quote] =
+    /^\s*([a-z][\w:-]*)=(["'])$/i.exec(before.value) ?? [];
+  if (name === undefined || quote === undefined || after.value.trim() !== quote)
+    return undefined;
+  return {
+    name,
+    value: [
+      { kind: "text", value: quote },
+      { ...value, unquoted: true },
+      { kind: "text", value: quote },
+    ],
+  };
 }
 
 /** `c ? " selected" : ""` → the two texts it can print. */
@@ -1363,8 +1482,23 @@ function ternaryTexts(t: OutputToken): string[] | undefined {
 const STATIC_ATTR =
   /^\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/;
 
-/** A string, or a template literal: its text and its values. */
+/** A string, a template literal or texts put together: text and values. */
 function textParts(n: AnyNode, code: string): AttrPart[] | undefined {
+  // 'href="' + url + '"'
+  if (n.type === "BinaryExpression" && n.operator === "+") {
+    const left = textParts(n.left, code);
+    if (!left) return undefined; // it could be a sum
+    return [
+      ...left,
+      ...(textParts(n.right, code) ?? [
+        {
+          kind: "expr" as const,
+          code: code.slice(n.right.start, n.right.end),
+          escaped: false,
+        },
+      ]),
+    ];
+  }
   if (n.type === "Literal" && typeof n.value === "string")
     return [{ kind: "text", value: n.value }];
   if (n.type !== "TemplateLiteral") return undefined;

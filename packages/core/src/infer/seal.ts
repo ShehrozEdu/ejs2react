@@ -15,9 +15,13 @@ import {
 
 /** A function's arguments, by position. */
 export type SealedCalls = {
-  /** Always a placeholder. */
+  /** A placeholder. */
   sealedAt: number[];
-  /** Data the browser gets as it is, so the old page must have shown it. */
+  /**
+   * Data the browser gets as it is, so the old page must have shown it. In
+   * both lists: some calls give a placeholder there, others (`raw` in the
+   * props) the data.
+   */
   shownAt: number[];
   /** What the template itself says there, as JSON: { 0: ['"/none.png"'] }. */
   texts?: Record<number, string[]>;
@@ -70,8 +74,8 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
   };
   for (const [key, f] of Object.entries(props)) visit(f.type, key, false);
 
-  // A position is sealed only if every call gives it a sealed value, and a
-  // value only if every position it goes to is sealed.
+  // A value is sealed if it only goes to positions that can take placeholders:
+  // those where the browser always knows where its value comes from.
   const seen = new Set(values.flatMap((v) => v.given));
   const possible = new Set<string>();
   for (const [path, calls] of functions) {
@@ -83,6 +87,7 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
       if (
         !calls.constant.includes(at) &&
         !calls.data.includes(at) &&
+        !calls.near?.some((near) => near.startsWith(`${at}:`)) &&
         // (one that isn't in the props: made by the template)
         refs.every((other) => other.at !== at || seen.has(other.text))
       )
@@ -90,33 +95,23 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
   }
   const fits = (v: (typeof values)[number]): boolean =>
     !v.open && v.given.every((ref) => possible.has(ref));
-  // one that doesn't fit takes the others at its position with it
-  const all = [...functions.values()].flatMap((c) => c.refs.map(parseRef));
-  const samePlace = (text: string): string[] => {
-    const { path, at } = parseRef(text);
-    return all.flatMap((r) => (r.path === path && r.at === at ? [r.text] : []));
-  };
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const v of values)
-      if (!fits(v))
-        for (const ref of v.given.flatMap(samePlace))
-          if (possible.delete(ref)) changed = true;
-  }
+  const sealed = new Set(values.filter(fits).flatMap((v) => v.given));
+  const raw = new Set(values.filter((v) => !fits(v)).flatMap((v) => v.given));
 
   const out = new Map<string, SealedCalls>();
   for (const [path, calls] of functions) {
     const at = calls.refs.map((ref) => ({
       i: parseRef(ref).at,
-      sealed: possible.has(ref),
+      sealed: sealed.has(ref),
+      raw: !sealed.has(ref) || raw.has(ref),
     }));
-    const positions = (sealed: boolean, more: readonly number[]): number[] =>
-      [
-        ...new Set([
-          ...more,
-          ...at.filter((a) => a.sealed === sealed).map((a) => a.i),
-        ]),
-      ].sort((a, b) => a - b);
+    const positions = (
+      how: "sealed" | "raw",
+      more: readonly number[],
+    ): number[] =>
+      [...new Set([...more, ...at.filter((a) => a[how]).map((a) => a.i)])].sort(
+        (a, b) => a - b,
+      );
     const near: Record<number, number[]> = {};
     for (const text of calls.near ?? []) {
       const [i, added] = text.split(":").map(Number);
@@ -129,17 +124,20 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
     }
     out.set(path, {
       ...(calls.texts ? { texts } : {}),
-      sealedAt: positions(true, []),
-      shownAt: positions(false, calls.data),
+      sealedAt: positions("sealed", []),
+      shownAt: positions("raw", calls.data),
       ...(calls.near ? { near } : {}),
     });
   }
   return {
     props: mapShape(props, (t) => {
       const type = withoutEvidence(t);
-      return t.given?.every((ref) => possible.has(ref))
+      if (!t.given) return type;
+      return t.given.every((ref) => sealed.has(ref) && !raw.has(ref))
         ? { ...type, sealed: true }
-        : type;
+        : t.given.some((ref) => possible.has(ref))
+          ? { ...type, raw: true }
+          : type;
     }),
     functions: out,
   };

@@ -24,6 +24,28 @@ export function pageModule(
   return viewsDirs.length > 1 ? `${slugify(root || "root")}/${module}` : module;
 }
 
+/**
+ * Where any template's component goes: a page's place, or `shared/…` for a
+ * partial outside the views folders (`plugins/books/partials/form.ejs`).
+ */
+export function templateModule(
+  template: string,
+  viewsDirs: readonly string[],
+): string {
+  const root = viewsRootOf(template, viewsDirs);
+  return root === undefined
+    ? joinPath("shared", dirname(template), componentName(template))
+    : pageModule(template, root, viewsDirs);
+}
+
+/** The views folder a template is in. */
+export function viewsRootOf(
+  path: string,
+  viewsDirs: readonly string[],
+): string | undefined {
+  return viewsDirs.find((d) => d === "" || path.startsWith(`${d}/`));
+}
+
 /** "My App" → "my-app" (package names, page folders). */
 export function slugify(name: string): string {
   return (

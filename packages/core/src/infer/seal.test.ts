@@ -78,9 +78,17 @@ describe("values only handed to a function on the server (ADR-070)", () => {
     expect(r.fmt?.shownAt).toContain(0);
   });
 
-  it("one value that's shown gives away the position, for all of them", () => {
+  it("one value that's shown leaves the others their placeholder", () => {
     const r = seal(infer("<%= fmt(v.a) %><%= fmt(v.b) %><%= v.b %>"));
-    expect(r).toEqual({ sealed: [], fmt: { sealedAt: [], shownAt: [0] } });
+    expect(r).toEqual({
+      sealed: ["a"],
+      fmt: { sealedAt: [0], shownAt: [0] },
+    });
+  });
+
+  it("…unless the template works one out: where it came from can't be seen", () => {
+    const r = seal(infer("<%= fmt(v.a) %><%= fmt(v.b + 1) %>"));
+    expect(r.sealed).toEqual([]);
   });
 
   it("a function that runs in the browser needs the value", () => {
@@ -108,7 +116,7 @@ describe("values only handed to a function on the server (ADR-070)", () => {
         }),
       ).sealed;
     expect(page("<%= fmt(x.a) %>")).toEqual(["a", "b"]);
-    expect(page("<%= fmt(x.a) %><%= x.b %>")).toEqual([]);
+    expect(page("<%= fmt(x.a) %><%= x.b %>")).toEqual(["a"]);
   });
 
   it("a page and its partial, about the same data", () => {

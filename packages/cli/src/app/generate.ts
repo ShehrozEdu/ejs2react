@@ -704,10 +704,8 @@ export function pageOutput(
   | undefined {
   switch (page.status) {
     case "converted": {
-      const prefix =
-        scan.viewsDirs.length > 1 ? `${slugify(page.root || "root")}/` : "";
       const files = page.result.files.map((f) => ({
-        module: `${prefix}${f.module}`,
+        module: f.module,
         code: f.component.code,
       }));
       return {

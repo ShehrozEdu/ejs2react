@@ -26,7 +26,10 @@ import { err, ok, type Result } from "./result";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
 import {
   expandDynamicIncludes,
+  type Choices,
+  type FieldTexts,
   type GivenTexts,
+  type WrittenTexts,
   type ListTemplates,
 } from "./parsers/dynamic-include";
 import {
@@ -72,7 +75,7 @@ import { majorOf, REACT_19, type ReactRuntime } from "./verify/render-react";
 /** Reads a template by "/"-separated path; `undefined` if it doesn't exist. */
 export type LoadTemplate = (path: string) => string | undefined;
 
-export type { GivenTexts };
+export type { FieldTexts, GivenTexts, WrittenTexts };
 
 export type ConvertInput = {
   /** Path of the page template, e.g. "views/index.ejs". */
@@ -87,6 +90,12 @@ export type ConvertInput = {
   styles?: readonly string[];
   /** What the app's own code gives a name, for `include(body)` (ADR-076). */
   given?: GivenTexts;
+  /** …and what it writes for a field: `partial: 'cover.ejs'` (ADR-079). */
+  written?: FieldTexts;
+  /** Fixed values every page gets, for the test data: `{ SITE: "Shop" }`. */
+  constants?: Readonly<Record<string, unknown>>;
+  /** Where a template's component goes. Default: its place under `root`. */
+  moduleOf?: (template: string) => string;
   /** Data to verify with. Default: generated from the inferred props. */
   datasets?: readonly Dataset[];
   /** Set to false to skip rendering and diffing. */
@@ -174,13 +183,7 @@ export async function convertTemplate(
   //    header that opens <body>, a footer that closes it) can't stand alone
   //    as components, so they're spliced into their parents (ADR-021).
   const layouts = findLayoutPartials(entry, input.load);
-  const alone = parseGraph(
-    entry,
-    input.load,
-    new Set(layouts.keys()),
-    input.list,
-    input.given,
-  );
+  const alone = parseGraph(entry, input.load, new Set(layouts.keys()), input);
   // One `</div>` too many in a page closes its layout's: read them together
   const unsure = alone.ok
     ? alone.value.repairs.length > 0
@@ -223,8 +226,7 @@ export async function convertTemplate(
       new Set(
         handlebars ? [] : findLayoutPartials(layoutPath, input.load).keys(),
       ),
-      input.list,
-      input.given,
+      input,
     );
     if (!wrapped.ok) return wrapped;
     const page = parsed.get(entry);
@@ -345,6 +347,7 @@ export async function convertTemplate(
 
   // 3. Generate one component per template.
   const moduleOf = (template: string): string => {
+    if (input.moduleOf) return input.moduleOf(template);
     const rel = relativePath(root, template).replace(/\.[^./]+$/, "");
     const dir = dirname(rel);
     return joinPath(dir, componentName(rel));
@@ -429,6 +432,7 @@ export async function convertTemplate(
     makeDatasets(props, {
       quotes: raw.length === 0,
       spaces: unquoted.length === 0,
+      ...(input.constants ? { constants: input.constants } : {}),
     });
   const report =
     input.verify === false
@@ -616,8 +620,7 @@ function pageInLayout(
     entry,
     load,
     new Set(findLayoutPartials(entry, load).keys()),
-    input.list,
-    input.given,
+    input,
   );
   if (!graph.ok) return undefined;
   // The proof renders the two files as they are. Lines in the joined text
@@ -634,8 +637,7 @@ function parseGraph(
   entry: string,
   load: LoadTemplate,
   layouts: ReadonlySet<string>,
-  list: ListTemplates | undefined,
-  given: GivenTexts | undefined,
+  choices: Choices,
 ): Result<Graph, Issue> {
   const parsed = new Map<string, Parsed>();
   const sources: Record<string, string> = {};
@@ -668,7 +670,7 @@ function parseGraph(
         : {}),
     });
     const nodes = own.ok
-      ? expandDynamicIncludes(own.value, path, list, given)
+      ? expandDynamicIncludes(own.value, path, choices)
       : own;
     if (!nodes.ok)
       return err({ ...nodes.error, file: nodes.error.file ?? path });

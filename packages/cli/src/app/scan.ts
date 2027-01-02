@@ -6,9 +6,10 @@
 // Anything computed at runtime is reported, never guessed.
 
 import { posix } from "node:path";
-import { err, ok, type Result } from "@ejs2react/core";
-import { findHelpers, type AppHelper } from "./helpers";
-import { findGivenTexts, type GivenTexts } from "./given";
+import { err, ok, type Result, type WrittenTexts } from "@ejs2react/core";
+import { findConstants } from "./constants";
+import { findHelpers, type AppHelper, type ProjectFiles } from "./helpers";
+import { findFieldTexts, findGivenTexts, type GivenTexts } from "./given";
 import { findLayouts, type AppLayouts } from "./layouts";
 import {
   folderPath,
@@ -79,8 +80,12 @@ export type AppScan = {
   routes: ScannedRoute[];
   /** The fixed texts its res.render calls give each view. */
   given: GivenTexts;
+  /** What its code writes for a field: `partial: 'cover.ejs'`. */
+  written: ReadonlyMap<string, WrittenTexts>;
   /** Functions in `app.locals` (formatDate…): moved to the browser when they can be. */
   helpers: AppHelper[];
+  /** Fixed values on app.locals: `app.locals.siteName = "Shop"`. */
+  constants: ReadonlyMap<string, unknown>;
   /** Set when the app uses express-ejs-layouts. */
   layouts?: AppLayouts;
   issues: ScanIssue[];
@@ -552,6 +557,10 @@ export function scanApp(
     .filter(([p]) => !isTest(p))
     .map(([, m]) => m.parsed.program);
   const layouts = findLayouts(programs, settings);
+  const projectFiles: ProjectFiles = {
+    resolve: resolveSpec,
+    get: (path) => models.get(path)?.parsed,
+  };
   return ok({
     entry: main.file,
     startFile,
@@ -566,10 +575,9 @@ export function scanApp(
     port,
     routes,
     given: findGivenTexts(programs),
-    helpers: findHelpers(mainModel.parsed, main.name, {
-      resolve: resolveSpec,
-      get: (path) => models.get(path)?.parsed,
-    }),
+    written: findFieldTexts(programs),
+    helpers: findHelpers(mainModel.parsed, main.name, projectFiles),
+    constants: findConstants(mainModel.parsed, main.name, projectFiles),
     ...(layouts ? { layouts } : {}),
     issues,
   });

@@ -8,6 +8,9 @@
 // With only a name (`include(body)` in a layout): the pages the app's own
 // code gives it there, when they're all written out (ADR-076).
 //
+// With a ternary in it (`'fields/' + (x ? 'price' : field.type)`): an if, and
+// each side as above.
+//
 // With two names (`'content/' + locale + '/' + page`): an if in an if.
 
 import { parseExpressionAt, type Expression } from "acorn";
@@ -23,20 +26,34 @@ export type ListTemplates = (dir: string) => readonly string[];
 /** The fixed texts the app gives a name, when it never gives anything else. */
 export type GivenTexts = (name: string) => readonly string[] | undefined;
 
+/** What the app's code writes for a field, anywhere: `partial: 'cover.ejs'`. */
+export type FieldTexts = (field: string) => WrittenTexts | undefined;
+export type WrittenTexts = {
+  texts: readonly string[];
+  /** It's never given anything else (a variable, a call). */
+  only: boolean;
+};
+
+/** What's known of the app around the template. */
+export type Choices = {
+  list?: ListTemplates | undefined;
+  given?: GivenTexts | undefined;
+  written?: FieldTexts | undefined;
+};
+
 /** Replace every computed include by an if chain; an error when it can't be. */
 export function expandDynamicIncludes(
   nodes: readonly Node[],
   file: string,
-  list: ListTemplates | undefined,
-  given: GivenTexts | undefined,
+  choices: Choices,
 ): Result<Node[], Issue> {
   const out: Node[] = [];
   const inside = (children: readonly Node[]) =>
-    expandDynamicIncludes(children, file, list, given);
+    expandDynamicIncludes(children, file, choices);
   for (const n of nodes) {
     switch (n.kind) {
       case "expr": {
-        const r = expand(n, file, list, given);
+        const r = expand(n, file, choices);
         if (!r.ok) return r;
         out.push(r.value);
         break;
@@ -80,9 +97,9 @@ export function expandDynamicIncludes(
 function expand(
   n: NodeOf<"expr">,
   file: string,
-  list: ListTemplates | undefined,
-  given: GivenTexts | undefined,
+  choices: Choices,
 ): Result<Node, Issue> {
+  const { list, given, written } = choices;
   const call = includeCall(n.code);
   if (!call) return ok(n);
   const refuse = (why: string): Result<Node, Issue> =>
@@ -92,7 +109,36 @@ function expand(
       loc: n.loc,
       file,
     });
+  const split = ternaryIn(call.path.ast);
+  if (split) {
+    const { start, end, test, consequent, alternate } = split;
+    const side = (e: Expression) => {
+      const { code } = call.path;
+      const only = `${code.slice(0, start)}${code.slice(e.start, e.end)}${code.slice(end)}`;
+      return expand({ ...n, code: only }, file, choices);
+    };
+    const then = side(consequent);
+    if (!then.ok) return then;
+    const otherwise = side(alternate);
+    if (!otherwise.ok) return otherwise;
+    return ok({
+      kind: "if",
+      test: call.path.code.slice(test.start, test.end),
+      then: [then.value],
+      else: [otherwise.value],
+      loc: n.loc,
+    });
+  }
   const name = nameParts(call.path);
+  if (name?.values.length === 0) {
+    const include: Node = {
+      kind: "include",
+      path: name.texts.join(""),
+      loc: n.loc,
+    };
+    if (call.args !== undefined) include.args = call.args;
+    return ok(include);
+  }
   if (!name)
     return refuse(
       "ejs2react only understands a folder plus a plain value there, like include('widgets/' + widget.type)",
@@ -100,15 +146,21 @@ function expand(
   const before = name.texts[0] ?? "";
   const folder = joinPath(dirname(file), before.replace(/[^/]*$/, ""));
   const any = name.texts.every((t) => t === ""); // include(body)
-  const last = name.texts.at(-1) ?? "";
+  // what each value can be: 'plugins/books/partials', 'cover.ejs'…
+  const values = name.values.map((value) => {
+    const known = any ? undefined : written?.(value.replace(/^.*\./, ""));
+    const texts = [...(known?.texts ?? [])].sort((a, b) => b.length - a.length);
+    // all of them, or at least where to look: nothing else is a guess
+    const enough =
+      (known?.only && texts.length > 0) ||
+      texts.some((t) => /\/|\.ejs$/.test(t));
+    return `(${[...texts.map(escaped), ...(enough ? [] : ["[^/]+?"])].join("|")})`;
+  });
+  const last = (name.texts.at(-1) ?? "").replace(/\.ejs$/, "");
   const pattern = new RegExp(
-    `^${[
-      before.replace(/^.*\//, ""),
-      ...name.texts.slice(1, -1),
-      last.endsWith(".ejs") ? last : `${last}.ejs`,
-    ]
-      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("([^/]+)")}$`,
+    `^${[before.replace(/^.*\//, ""), ...name.texts.slice(1, -1), last]
+      .flatMap((t, i) => [escaped(t), values[i] ?? ""])
+      .join("")}(?:\\.ejs)?$`,
   );
   const body = any ? given?.(name.values[0] ?? "") : undefined;
   if (any && !body?.length)
@@ -127,19 +179,21 @@ function expand(
       });
   if (found.length === 0)
     return refuse(`no template matches it (looked in ${folder || "."}/)`);
-  const options = name.values.map((_, i) =>
-    [...new Set(found.map((names) => names[i] ?? ""))].sort(),
-  );
-  const paths = new Set(found.map((names) => names.join("/")));
+  // `plugin.folder` and `plugin.cover`: the test data names one template with
+  // the two of them. Otherwise each name meets each other one.
+  const parents = new Set(name.values.map((v) => v.replace(/[^.]*$/, "")));
+  const together = parents.size === 1;
+  const options = name.values.map((_, i) => {
+    const all = found.map((names) => names[i] ?? "");
+    return together ? all : [...new Set(all)].sort();
+  });
   const pathOf = (names: readonly string[]) =>
     name.texts.map((t, i) => t + (names[i] ?? "")).join("");
 
-  // a name no template has renders nothing (EJS throws)
-  let missing: string | undefined;
+  // For a name no template has, EJS throws, so that page never gets here.
   const choose = (chosen: readonly string[], every: number): Node[] => {
     const value = name.values[chosen.length];
     if (value === undefined) {
-      if (!paths.has(chosen.join("/"))) missing ??= pathOf(chosen);
       const include: Node = {
         kind: "include",
         path: pathOf(chosen),
@@ -148,24 +202,33 @@ function expand(
       if (call.args !== undefined) include.args = call.args;
       return [include];
     }
-    const names = options[chosen.length] ?? [];
+    const names = [
+      ...new Set(
+        found
+          .filter((f) => chosen.every((c, i) => f[i] === c))
+          .map((f) => f[chosen.length] ?? ""),
+      ),
+    ].sort();
+    const all = options[chosen.length] ?? [];
     let tail: NodeOf<"if"> | undefined;
     for (const option of [...names].reverse())
       tail = {
         kind: "if",
         test: `${value} === ${JSON.stringify(option)}`,
-        then: choose([...chosen, option], every * names.length),
+        then: choose([...chosen, option], together ? 1 : every * all.length),
         ...(tail ? { else: [tail] } : {}),
         loc: n.loc,
       };
     if (!tail) return [];
-    const choice = { value, options: names, ...(every > 1 ? { every } : {}) };
+    const choice = { value, options: all, ...(every > 1 ? { every } : {}) };
     return [{ ...tail, choice }];
   };
   const [chosen] = choose([], 1);
-  if (missing !== undefined) return refuse(`there is no ${missing}`);
   return ok(chosen ?? n);
 }
+
+const escaped = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** `include(<not a string literal>, args)` → its parts. */
 function includeCall(
@@ -182,12 +245,26 @@ function includeCall(
   if (e.type !== "CallExpression" || c.slice(e.end).trim() !== "")
     return undefined;
   const [path, args] = e.arguments;
-  if (!path || path.type === "SpreadElement" || path.type === "Literal")
-    return undefined;
+  if (!path || path.type === "SpreadElement") return undefined;
   return {
     path: { ast: path, code: c },
     ...(args ? { args: c.slice(args.start, args.end) } : {}),
   };
+}
+
+/** The first ternary in `'a/' + (x ? 'b' : c)`. */
+function ternaryIn(
+  e: Expression,
+): Extract<Expression, { type: "ConditionalExpression" }> | undefined {
+  if (e.type === "ConditionalExpression") return e;
+  if (e.type === "BinaryExpression" && e.operator === "+")
+    return (
+      (e.left.type === "PrivateIdentifier" ? undefined : ternaryIn(e.left)) ??
+      ternaryIn(e.right)
+    );
+  if (e.type === "TemplateLiteral")
+    return e.expressions.map(ternaryIn).find((t) => t !== undefined);
+  return undefined;
 }
 
 /** `texts`: what's around the values, so always one more. */
@@ -224,7 +301,7 @@ function nameParts(path: {
     return true;
   };
   if (!visit(path.ast)) return undefined;
-  if (values.length === 0) return undefined;
+  if (values.length === 0) return { texts, values };
   // include(a + '/' + b): it could be any template, so nothing is known
   if (texts[0] === "" && (values.length > 1 || texts[1] !== ""))
     return undefined;

@@ -22,6 +22,7 @@ import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
 import {
   asOpaque,
   asWhole,
+  bothChoices,
   bothNames,
   mergeCalls,
   type Calls,
@@ -68,6 +69,8 @@ class Facts {
   id: string | undefined;
   /** It names a partial: the names there are. */
   oneOf: readonly string[] | undefined;
+  /** …and no others: it isn't only a word for the test data. */
+  partial = false;
   every: number | undefined;
   /** A number: higher makes no sense (`"☆".repeat(5 - rating)`). */
   most: number | undefined;
@@ -646,8 +649,12 @@ export class PropsInference {
         if (n.choice) {
           const named = this.expression(n.choice.value, scope, "none");
           if (named) {
-            named.oneOf = n.choice.options;
-            named.every = n.choice.every;
+            named.oneOf = bothChoices(
+              named.partial ? named.oneOf : undefined,
+              n.choice.options,
+            );
+            named.partial = true;
+            named.every ??= n.choice.every;
           }
         }
         const checked = this.condition(n.test, scope);
@@ -656,7 +663,9 @@ export class PropsInference {
         return;
       }
       case "loop": {
-        const list = this.expression(n.list, scope, "looped");
+        const list =
+          this.ownList(n.list, scope) ??
+          this.expression(n.list, scope, "looped");
         const inner = scope.child();
         this.bindPattern(n.item, list?.items() ?? null, inner);
         if (n.index) inner.declare(n.index, null);
@@ -879,17 +888,32 @@ export class PropsInference {
   /**
    * `[{ text: user.name }, { text: "Edit" }]`: a list the template writes
    * itself. What the page or a partial does with its items' `text` says what
-   * `user.name` is.
+   * `user.name` is. `[]` is one too: `push` fills it.
    */
   private literalList(n: AnyNode, scope: Scope): Facts | undefined {
-    if (n.type !== "ArrayExpression" || n.elements.length === 0)
-      return undefined;
-    const list = new Facts();
-    list.literal = true;
+    if (n.type !== "ArrayExpression") return undefined;
+    const list = this.newList();
     for (const e of n.elements) {
       if (e?.type !== "ObjectExpression") return undefined;
       this.literalItem(list, e, scope);
     }
+    return list;
+  }
+
+  /** A loop over `[{ user, size: 'big' }]`, written in the template. */
+  private ownList(code: string, scope: Scope): Facts | undefined {
+    if (!/^\[\s*\{/.test(code)) return undefined;
+    try {
+      return this.literalList(parseExpressionAt(code, 0, OPTIONS), scope);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private newList(): Facts {
+    const list = new Facts();
+    list.literal = true;
+    list.hints.add("array");
     return list;
   }
 
@@ -905,10 +929,39 @@ export class PropsInference {
         p.key.type === "Identifier" &&
         !isFunctionNode(p.value)
       ) {
-        const field = list.items().field(p.key.name);
-        for (const value of this.values(p.value, scope))
-          this.same.push([field, value]);
+        const { fields } = list.items();
+        const key = p.key.name;
+        const own = fields.get(key);
+        // { key, rows: [] }: a list in the list
+        const inner = own ? undefined : this.literalList(p.value, scope);
+        if (inner) {
+          fields.set(key, inner);
+          continue;
+        }
+        const values = this.values(p.value, scope);
+        this.into(own, values, (f) => fields.set(key, f));
       }
+  }
+
+  /**
+   * A place in a list the template fills gets a value. The first one that
+   * comes straight from the data stands for the place itself: what's read of
+   * `day.rows[0].title` is read of the post that was pushed.
+   */
+  private into(
+    place: Facts | undefined,
+    values: readonly Facts[],
+    put: (f: Facts) => void,
+  ): void {
+    const [first, ...rest] = values;
+    if (!first) return;
+    if (!place && rest.length === 0) {
+      put(first);
+      return;
+    }
+    const at = place ?? new Facts();
+    if (!place) put(at);
+    for (const value of values) this.same.push([at, value]);
   }
 
   /** Plain scriptlet code: declares locals for the rest of this block. */
@@ -1015,7 +1068,7 @@ export class PropsInference {
       !arg
     )
       return undefined;
-    const table = this.use(arg, scope);
+    const table = this.tableOf(arg, scope);
     const list = new Facts();
     if (method === "keys") {
       table?.anyKey();
@@ -1031,6 +1084,29 @@ export class PropsInference {
       });
     }
     return list;
+  }
+
+  /**
+   * The object `Object.entries(x)` walks over. In `{ ...a, ...b }` it's all
+   * that a and b have, so what's done with a value types the values of both.
+   */
+  private tableOf(n: AnyNode, scope: Scope): Facts | undefined {
+    if (
+      n.type !== "ObjectExpression" ||
+      !n.properties.some((p) => p.type === "SpreadElement")
+    )
+      return this.use(n, scope);
+    const table = new Facts();
+    for (const p of n.properties) {
+      if (p.type !== "SpreadElement") {
+        this.use(p, scope);
+        continue;
+      }
+      // { ...(x || {}) }: either one
+      for (const from of this.values(p.argument, scope))
+        this.same.push([table.anyKey(), from.anyKey()]);
+    }
+    return table;
   }
 
   /** Records facts, and returns the facts for `n`'s value. */
@@ -1097,6 +1173,9 @@ export class PropsInference {
           const counts = !facts || facts.hints.has("number");
           if (found && (counts || obj?.hints.has("array"))) return obj?.items();
         }
+        // days[days.length - 1], xs[i + 1]: an item
+        if (obj && key.type === "BinaryExpression" && isPosition(key, obj))
+          return obj.items();
         // texts[error], texts written in the template: error is a key
         if (!obj) keyFacts?.hints.add("argument");
         if (!obj || obj.hints.has("array")) return undefined;
@@ -1166,10 +1245,24 @@ export class PropsInference {
           )
             obj.unguarded = true;
           const [first, ...rest] = n.arguments;
-          if (obj?.literal && method === "push")
+          if (obj?.literal && (method === "push" || method === "unshift")) {
             for (const a of n.arguments)
               if (a.type === "ObjectExpression")
                 this.literalItem(obj, a, scope);
+              else if (a.type === "ArrayExpression") {
+                // rows.push([left, right]): a list in the list
+                const row = (obj.element ??= this.newList());
+                for (const e of a.elements)
+                  if (e && e.type !== "SpreadElement")
+                    this.into(row.element, this.values(e, scope), (f) => {
+                      row.element = f;
+                    });
+              } else if (a.type !== "SpreadElement")
+                this.into(obj.element, this.values(a, scope), (f) => {
+                  obj.element = f;
+                });
+            return undefined;
+          }
           if (
             callee.object.type === "Identifier" &&
             callee.object.name === "Math" &&
@@ -1510,6 +1603,25 @@ function settle(f: Facts | undefined, n: AnyNode): void {
   f?.settled.add(n.type === "ChainExpression" ? n.expression : n);
 }
 
+/** `xs.length - 1`, or a sum with a number in it (a list's place). */
+function isPosition(
+  key: Extract<AnyNode, { type: "BinaryExpression" }>,
+  list: Facts,
+): boolean {
+  if (!["+", "-", "*", "/", "%"].includes(key.operator)) return false;
+  const sides = [key.left, key.right];
+  return (
+    sides.some(
+      (e) =>
+        e.type === "MemberExpression" &&
+        e.property.type === "Identifier" &&
+        e.property.name === "length",
+    ) ||
+    (list.hints.has("array") &&
+      sides.some((e) => e.type === "Literal" && typeof e.value === "number"))
+  );
+}
+
 /** `t`, `i18n.t`: the path of a function in the data, not of a local's. */
 function dataPath(n: AnyNode, scope: Scope): string | undefined {
   if (n.type === "Identifier")
@@ -1641,7 +1753,8 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   into.exact ||= from.exact;
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
-  into.oneOf ??= from.oneOf;
+  into.oneOf = bothChoices(into.oneOf, from.oneOf);
+  into.partial ||= from.partial;
   into.every ??= from.every;
   into.most ??= from.most;
   if (from.json) {
@@ -1731,7 +1844,8 @@ function applyInferred(
       }
       if (t.kind === "string" && !t.text) f.exact = true;
       if (t.kind === "string" && t.oneOf) {
-        f.oneOf ??= t.oneOf;
+        f.oneOf = bothChoices(f.oneOf, t.oneOf);
+        f.partial ||= t.partial === true;
         f.every ??= t.every;
       }
       if (t.kind === "number") f.most ??= t.most;
@@ -2073,6 +2187,7 @@ function resolveKind(f: Facts): Inferred {
     return {
       kind: "string",
       oneOf: f.oneOf,
+      ...(f.partial ? { partial: true as const } : {}),
       ...(f.every === undefined ? {} : { every: f.every }),
     };
   if (f.json) return { kind: "string", json: resolve(f.json) };

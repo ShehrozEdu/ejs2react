@@ -100,6 +100,15 @@ describe("server-only functions (ADR-062)", () => {
     expect(hidden?.verified, JSON.stringify(hidden)).toBe(true);
     const shown = await answered(`<b><%= u.mail %></b><%= icon(u.mail) %>`);
     expect(shown?.verified, JSON.stringify(shown)).toBe(true);
+    // one of them shown, and the other still hidden (ADR-079)
+    const both = await answered(
+      `<b><%= u.mail %></b><%= icon(u.mail) %><% list.forEach(x => { %><%= icon(x.mail) %><% }) %>`,
+    );
+    expect(both?.verified, JSON.stringify(both)).toBe(true);
+    const same = await answered(
+      `<% if (u.logo) { %><i><%= icon(u.logo) %></i><% } %><% if (list.length > 0) { %><i><%= icon(list[0].logo) %></i><b><%= list[0].logo %></b><% } %>`,
+    );
+    expect(same?.verified, JSON.stringify(same)).toBe(true);
     const not = await answered(`<%= icon(u.mail + "!") %>`);
     expect(not?.verified).toBe(false);
     expect(JSON.stringify(not)).toContain("data the page doesn't show");

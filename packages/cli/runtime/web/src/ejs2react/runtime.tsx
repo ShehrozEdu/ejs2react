@@ -35,7 +35,12 @@ import { runPageScripts, scriptsHaveRun } from "./scripts";
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
-  | { kind: "string"; oneOf?: readonly string[]; text?: boolean }
+  | {
+      kind: "string";
+      oneOf?: readonly string[];
+      partial?: boolean;
+      text?: boolean;
+    }
   | { kind: "number" }
   | { kind: "boolean" }
   | { kind: "printable"; opaque?: string; used?: boolean; text?: boolean }

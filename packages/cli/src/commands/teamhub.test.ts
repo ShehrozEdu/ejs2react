@@ -40,6 +40,7 @@ const REACT = [
   "projects/print",
   "projects/show",
   "reports/timesheet",
+  "reports/workload", // a function that writes HTML
   "search",
   "tasks/show", // comments in comments: a partial that includes itself
   "team/index", // Object.entries(byRole)
@@ -50,18 +51,17 @@ const STAYS_EJS = [
   "projects/calendar", // </tr><tr> inside an if
   "projects/form", // <%= x && 'checked' %> writes "false" into the tag
   "reports/budget", // while
-  "reports/workload", // a function that writes HTML
 ];
 
 describe("TeamHub, the whole app", () => {
-  it("12 pages are React, proven; 5 stay EJS, each with a reason", () => {
+  it("13 pages are React, proven; 4 stay EJS, each with a reason", () => {
     const pages = (mark: string) =>
       [
         ...output.matchAll(new RegExp(`^  ${mark} views/(\\S+)\\.ejs`, "gm")),
       ].map((m) => m[1]);
     expect(pages("✔"), output).toEqual(REACT);
     expect(pages("✘"), output).toEqual(STAYS_EJS);
-    expect(output).toContain("12 of 17 pages are React now");
+    expect(output).toContain("13 of 17 pages are React now");
     expect(code).toBe(1);
   });
 
@@ -86,8 +86,12 @@ describe("TeamHub, the whole app", () => {
     const untyped = Object.entries(views).flatMap(([view, { props }]) =>
       untypedFields(props).map((field) => `${view}: ${field}`),
     );
-    // only compared (s === show), so text; the server won't send an object there
-    expect(untyped).toEqual(["views/projects/index.ejs: show"]);
+    // only compared (s === show), so text; the server won't send an object there.
+    // Of the list only its length is read: an item goes as null
+    expect(untyped).toEqual([
+      "views/projects/index.ejs: show",
+      "views/reports/workload.ejs: rows[].open[]",
+    ]);
     expect(JSON.stringify(views)).not.toMatch(/password/);
   });
 

@@ -101,15 +101,19 @@ describe("partials chosen by name", () => {
     );
   });
 
-  it("one is missing: refused, and named", async () => {
+  it("one is missing: the others are shown, and it's never asked for", async () => {
     const fewer = Object.fromEntries(
       Object.entries(files).filter(
         ([path]) => path !== "v/content/en/terms.ejs",
       ),
     );
-    await expect(convert(fewer, "v/a.ejs")).rejects.toThrow(
-      "there is no content/en/terms",
+    const { report, datasets } = await convert(fewer, "v/a.ejs");
+    expect(report?.verified).toBe(true);
+    const shown = datasets.map(
+      ({ data }) => `${String(data.locale)}/${String(data.page)}`,
     );
+    expect(new Set(shown).size).toBe(5);
+    expect(shown).not.toContain("en/terms");
   });
 });
 

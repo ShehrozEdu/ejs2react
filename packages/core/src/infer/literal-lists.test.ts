@@ -56,7 +56,7 @@ crumbs.push({ text: item.id }) %>`;
         }),
       },
     );
-    expect(printShape(shape)).toContain("count: number;");
+    expect(printShape(shape)).toContain("count?: number;");
     expect(printShape(shape)).toContain("id: string | number;");
   });
 

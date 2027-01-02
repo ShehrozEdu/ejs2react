@@ -31,6 +31,7 @@ const {
   takeAnswers,
   UntypedError,
   AnswerError,
+  ChoiceError,
   PrintedError,
   toWire,
   checkRefs,
@@ -416,6 +417,7 @@ function pageBody(app, res, view, own, frame) {
     if (!(e instanceof AnswerError)) {
       // data that can't be sent (its own toJSON fails, say): the EJS page
       if (e instanceof PrintedError) warnPrinted(file, e.message);
+      else if (e instanceof ChoiceError) warnChoice(file, e.message);
       else warnUntyped(file, e.path?.join("."));
       return { untyped: true, html: seen?.html };
     }
@@ -549,6 +551,14 @@ function warnPrinted(file, field) {
   warned.add(file);
   console.warn(
     `ejs2react: ${file} is served as EJS when "${field}" is true, false, a date or a list: the page prints it, and React prints those differently. Write String(…) around it in the page, or give it as text.`,
+  );
+}
+
+function warnChoice(file, name) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS when its data names the partial "${name}": that one wasn't in the app when it was converted. Convert again to have it.`,
   );
 }
 
