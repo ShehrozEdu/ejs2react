@@ -89,6 +89,21 @@ const VIEWS: Record<
     props: { mail: given, isAdmin: bool, icon: fn },
     answers: { icon: { ...printed, shownAt: [0] } },
   },
+  // the same, as ejs2react types it now: hidden from who doesn't see it
+  "views/for-admins.ejs": {
+    source:
+      "<% if (isAdmin) { %><%= mail %><% } %><img src='<%= icon(mail) %>'>",
+    props: {
+      mail: { ...given, type: { ...given.type, sealed: "unshown" } },
+      isAdmin: bool,
+      icon: fn,
+    },
+    answers: { icon: { ...printed, sealedAt: [0], shownAt: [0] } },
+  },
+  "views/kinds.ejs": {
+    source: "<%= data.total %><% [].concat(data).map(x => x.title) %>",
+    props: { data: object({ total: text }) },
+  },
   "views/online.ejs": {
     source:
       "<%= online.size %><%= online.has(name) ? 'on' : 'off' %><%= ages.get(name) %>",
@@ -242,6 +257,13 @@ beforeAll(async () => {
   app.get("/unshown", (req, res) => {
     const isAdmin = req.query.admin === "1";
     res.render("unshown", { mail: "ann@hidden.test", isAdmin, icon });
+  });
+  app.get("/for-admins", (req, res) => {
+    const isAdmin = req.query.admin === "1";
+    res.render("for-admins", { mail: "ann@hidden.test", isAdmin, icon });
+  });
+  app.get("/kinds", (_req, res) => {
+    res.render("kinds", { data: [{ title: "a" }] });
   });
   app.get("/online", (_req, res) => {
     res.render("online", {
@@ -419,6 +441,25 @@ describe("functions that stay on the server: only their answers (ADR-062)", () =
     expect(JSON.parse(admin ?? "")).toMatchObject({
       data: { mail: "ann@hidden.test" },
     });
+  });
+
+  it("…or a placeholder, when the page only prints it: React either way", async () => {
+    const [api, page] = await both("/for-admins");
+    for (const answer of [api, page])
+      expect(answer).not.toContain("hidden.test");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      data: { mail: "ejs2react:hidden:1" },
+      answers: { icon: { '["ejs2react:hidden:1"]': ["/icons/15.png"] } },
+    });
+    const [admin] = await both("/for-admins?admin=1");
+    expect(JSON.parse(admin ?? "")).toMatchObject({
+      data: { mail: "ann@hidden.test" },
+    });
+  });
+
+  it("a list where the page was typed to read an object: the EJS page", async () => {
+    const [api] = await both("/kinds");
+    expect(JSON.parse(api ?? "")).toMatchObject({ legacy: "views/kinds.ejs" });
   });
 
   it("a list: only the fields and the items this page read (ADR-064)", async () => {

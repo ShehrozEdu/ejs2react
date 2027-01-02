@@ -63,7 +63,13 @@ import {
   resolveIncludePath,
   resolvePartialPath,
 } from "./paths";
-import { makeDatasets, type Dataset } from "./testdata/make";
+import {
+  changedDataset,
+  makeDatasets,
+  mixedDataset,
+  type Dataset,
+} from "./testdata/make";
+import { Reach, type Missed } from "./verify/reach";
 import {
   verify,
   type HelperFunction,
@@ -153,6 +159,8 @@ export type ConvertResult = {
   props: Shape;
   datasets: readonly Dataset[];
   report: VerifyReport | undefined;
+  /** Parts of the templates that no proven data got to (ADR-080). */
+  unproven: readonly Missed[];
   /** Every template the page uses: the page, its partials and spliced layout partials. */
   templates: string[];
 };
@@ -427,13 +435,33 @@ export async function convertTemplate(
   const raw = [...parsed.values()].flatMap((f) => rawAttributes(f));
   const unquoted = [...parsed.values()].flatMap((f) => unquotedAttributes(f));
   warnings.push(...raw, ...unquoted);
+  const layout =
+    input.layout === undefined ? undefined : normalizePath(input.layout);
+  const reach =
+    input.datasets || input.verify === false || isHandlebars(entry)
+      ? undefined
+      : new Reach(
+          entry,
+          sources,
+          layout === undefined
+            ? undefined
+            : {
+                path: layout,
+                ...(input.layoutTakes ? { takes: input.layoutTakes } : {}),
+              },
+        );
+  const made = {
+    quotes: raw.length === 0,
+    spaces: unquoted.length === 0,
+    ...(input.constants ? { constants: input.constants } : {}),
+  };
+  const standard = input.datasets ?? makeDatasets(props, made);
   const datasets =
-    input.datasets ??
-    makeDatasets(props, {
-      quotes: raw.length === 0,
-      spaces: unquoted.length === 0,
-      ...(input.constants ? { constants: input.constants } : {}),
-    });
+    reach?.more(standard, (seed, from) =>
+      from
+        ? changedDataset(props, from, seed, made)
+        : mixedDataset(props, seed, made),
+    ) ?? standard;
   const report =
     input.verify === false
       ? undefined
@@ -441,9 +469,9 @@ export async function convertTemplate(
           ejs: {
             entry,
             files: sources,
-            ...(input.layout !== undefined
+            ...(layout !== undefined
               ? {
-                  layout: normalizePath(input.layout),
+                  layout,
                   ...(input.layoutTakes
                     ? { layoutTakes: input.layoutTakes }
                     : {}),
@@ -476,6 +504,7 @@ export async function convertTemplate(
     props,
     datasets,
     report,
+    unproven: report && reach ? reach.missed(report.results) : [],
     templates: Object.keys(sources),
   });
 }

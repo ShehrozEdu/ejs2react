@@ -40,7 +40,8 @@ export function datasetsFromJson(parsed: unknown): Dataset[] | undefined {
  * three, so `<% if (order.paid) %>` never took its else branch.
  */
 const MODES = ["full", "empty", "single", "all false", "empty lists"] as const;
-type Mode = (typeof MODES)[number];
+/** "mixed": each value its own way, see `mixedDataset`. */
+type Mode = (typeof MODES)[number] | "mixed";
 /** The most sets of words: more says little new, and takes long. */
 const MAX_WORDS = 24;
 /** The most partials chosen by name: each of them is shown once. */
@@ -58,6 +59,8 @@ type Around = {
   inside?: boolean;
   /** Which of the words a value is compared with to use. */
   word?: number;
+  /** "mixed": numbers from 0 to 1, by chance (the same ones every run). */
+  chance?: () => number;
 };
 const NOTHING: Around = { trees: new Map(), nth: 0 };
 /** A tree in the test data: the root, its children and theirs. */
@@ -73,16 +76,7 @@ export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
  */
 export function makeDatasets(
   shape: Shape,
-  {
-    quotes = true,
-    spaces = true,
-    constants = {},
-  }: {
-    quotes?: boolean;
-    spaces?: boolean;
-    /** What the app itself always gives: it's used as it is. */
-    constants?: Readonly<Record<string, unknown>>;
-  } = {},
+  options: DataOptions = {},
 ): Dataset[] {
   const seen = new Set<string>();
   const words = Math.max(
@@ -98,13 +92,7 @@ export function makeDatasets(
     })),
   ];
   return sets.flatMap(({ name, mode, around }, i) => {
-    const made = makeShape(shape, mode, around);
-    const without = [...(quotes ? [] : [/['"]/g]), ...(spaces ? [] : [/ /g])];
-    const data = without.length
-      ? (simpler(made, without) as typeof made) // the same shape
-      : made;
-    for (const [name, value] of Object.entries(constants))
-      if (Object.hasOwn(shape, name)) data[name] = copyOf(value);
+    const data = makeData(shape, mode, around, options);
     const text = JSON.stringify(data, (_, v: unknown) =>
       v === undefined ? "(undefined)" : typeof v === "function" ? "(f)" : v,
     );
@@ -112,6 +100,117 @@ export function makeDatasets(
     seen.add(text);
     return [{ name, data }];
   });
+}
+
+export type DataOptions = {
+  quotes?: boolean;
+  spaces?: boolean;
+  /** What the app itself always gives: it's used as it is. */
+  constants?: Readonly<Record<string, unknown>>;
+};
+
+function makeData(
+  shape: Shape,
+  mode: Mode,
+  around: Around,
+  options: DataOptions,
+): Record<string, unknown> {
+  return finish(makeShape(shape, mode, around), shape, options);
+}
+
+/** What goes for all test data of this page. */
+function finish(
+  made: Record<string, unknown>,
+  shape: Shape,
+  { quotes = true, spaces = true, constants = {} }: DataOptions,
+): Record<string, unknown> {
+  const without = [...(quotes ? [] : [/['"]/g]), ...(spaces ? [] : [/ /g])];
+  const data = without.length
+    ? (simpler(made, without) as typeof made) // the same shape
+    : made;
+  for (const [name, value] of Object.entries(constants))
+    if (Object.hasOwn(shape, name)) data[name] = copyOf(value);
+  return data;
+}
+
+/**
+ * Every value its own way: this boolean true and that one false, one list
+ * empty and another not. `<% if (entry.ready && !entry.empty) %>` is never
+ * entered when all booleans are the same. The same seed gives the same data.
+ */
+export function mixedDataset(
+  shape: Shape,
+  seed: number,
+  options: DataOptions = {},
+): Dataset {
+  const chance = chances(seed);
+  return {
+    name: `mixed ${seed}`,
+    data: makeData(shape, "mixed", { ...NOTHING, chance }, options),
+  };
+}
+
+/**
+ * The same data with one thing in it made anew. Data that gets far into a page
+ * gets further this way, where all new data mostly breaks the template.
+ */
+export function changedDataset(
+  shape: Shape,
+  from: Dataset,
+  seed: number,
+  options: DataOptions = {},
+): Dataset {
+  const chance = chances(seed);
+  const around: Around = { ...NOTHING, chance };
+  const change = (value: unknown, t: Inferred, key: string): unknown => {
+    const made = (): unknown => makeValue(t, "mixed", key, around);
+    if (typeof value !== "object" || value === null || chance() < 0.15)
+      return made();
+    if (Array.isArray(value)) {
+      const list = t.kind === "object" ? t.orList : t;
+      const at = Math.floor(chance() * value.length);
+      if (list?.kind !== "array" || value.length === 0) return made();
+      return value.map((v: unknown, i) =>
+        i === at ? change(v, list.of, `${key}${i + 1}`) : v,
+      );
+    }
+    if (t.kind !== "object") return made();
+    return changeIn(value, t.fields) ?? made();
+  };
+  const changeIn = (
+    object: object,
+    fields: Shape,
+  ): Record<string, unknown> | undefined => {
+    const keys = Object.keys(fields);
+    const key = keys[Math.floor(chance() * keys.length)];
+    const field = key === undefined ? undefined : fields[key];
+    if (key === undefined || !field) return undefined;
+    const before: unknown = Reflect.get(object, key);
+    const gone = before !== undefined && chance() < goneBy(field);
+    return {
+      ...object,
+      [key]: gone ? undefined : change(before, field.type, key),
+    };
+  };
+  return {
+    name: `mixed ${seed}`,
+    data: finish(
+      changeIn(from.data, shape) ?? { ...from.data },
+      shape,
+      options,
+    ),
+  };
+}
+
+/** Mulberry32: numbers from 0 to 1 that look random. */
+function chances(seed: number): () => number {
+  let state = seed * 0x9e3779b9;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 /** A page may sort what it gets: each dataset has its own. */
@@ -142,6 +241,7 @@ function mostWords(shape: Shape, partials = false): number {
         return Math.max(
           mostWords(t.fields, partials),
           t.index ? of(t.index) : 0,
+          t.orList ? of(t.orList) : 0,
         );
       case "unknown":
       case "boolean":
@@ -184,6 +284,15 @@ function makeShape(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(shape)) {
+    const { chance } = around;
+    if (chance && field.nullable && chance() < 0.3) {
+      out[key] = null;
+      continue;
+    }
+    if (chance && chance() < goneBy(field)) {
+      out[key] = undefined;
+      continue;
+    }
     // compared with null (`x !== null`): "empty" takes the null branch
     if (field.nullable && mode === "empty") {
       out[key] = null;
@@ -201,6 +310,22 @@ function makeShape(
   }
   return out;
 }
+
+/**
+ * How often "mixed" leaves it out. Also what the template seems to need: a
+ * menu that reads `user.name` may be in an `if (user)` of another file. When
+ * it does need it, EJS fails, and that data isn't used.
+ */
+const goneBy = ({ type, optional }: Shape[string]): number =>
+  optional
+    ? 0.3
+    : // `const videos = <%- JSON.stringify(videos) %>` is broken without it
+      type.kind === "function" || ("whole" in type && type.whole)
+      ? 0
+      : 0.06;
+
+/** Names of fields, for `item[field.name]`: what it's read from has them. */
+const KEYS = ["key1", "key2"] as const;
 
 /** `date.toLocaleString(t("meta.dateLocale"))` fails on any other text. */
 const NAMES_LOCALE = /locale$/i;
@@ -237,12 +362,97 @@ function choices(item: Inferred): number {
   );
 }
 
+/** What "mixed" does in its own way; undefined: as in the other modes. */
+function byChance(
+  t: Inferred,
+  key: string,
+  around: Around,
+  chance: () => number,
+): { value: unknown } | undefined {
+  const one = <T>(list: readonly T[]): T | undefined =>
+    list[Math.floor(chance() * list.length)];
+  switch (t.kind) {
+    case "boolean":
+      // `if (item.label)` is all that's known: there or not, and then a text
+      return {
+        value: t.tested ? one(["", undefined, key, key]) : chance() < 0.5,
+      };
+    case "number":
+      if (t.values && chance() < 0.7) return { value: one(t.values) };
+      return { value: Math.min(one([0, 1, 2, 7, 42]) ?? 1, t.most ?? 42) };
+    case "string":
+      if (t.oneOf) return { value: one(t.oneOf) };
+      if (t.json || t.locale) return undefined;
+      if (t.values && chance() < 0.8) return { value: one(t.values) };
+      break;
+    case "printable":
+      if (t.values && chance() < 0.8) return { value: one(t.values) };
+      break;
+    case "array": {
+      const tree = t.of.kind === "self" ? around.trees.get(t.of.id) : undefined;
+      if (tree && tree.depth >= TREE_DEPTH) return { value: [] };
+      const some = one([0, 1, 1, 2, 3]) ?? 1;
+      const count = some && Math.max(some, Math.min(t.least ?? 0, 20));
+      return {
+        value: Array.from({ length: count }, (_, nth) =>
+          makeValue(t.of, "mixed", `${key}${nth + 1}`, { ...around, nth }),
+        ),
+      };
+    }
+    case "object": {
+      if (t.orList && chance() < 0.5)
+        return { value: makeValue(t.orList, "mixed", key, around) };
+      if (t.orString && chance() < 0.3) return { value: key };
+      const { index, ...rest } = t;
+      if (!index) return undefined;
+      // `Object.keys(counts).forEach(…)`: it has some
+      const inside = { ...around, inside: true };
+      const more = KEYS.flatMap((name, nth) =>
+        chance() < 0.3
+          ? []
+          : [[name, makeValue(index, "mixed", name, { ...inside, nth })]],
+      );
+      return {
+        value: {
+          ...(Object.fromEntries(more) as Record<string, unknown>),
+          ...(makeValue(rest, "mixed", key, around) as object), // an object
+        },
+      };
+    }
+    case "function": {
+      // the same answer each time it's asked, like a real one
+      const { result } = t;
+      if (!result || ["string", "printable", "unknown"].includes(result.kind))
+        return undefined;
+      const seed = chance() * 1e6;
+      return {
+        value: () =>
+          makeValue(result, "mixed", key, { ...around, chance: chances(seed) }),
+      };
+    }
+    case "unknown":
+    case "date":
+    case "self":
+      return undefined;
+    default:
+      return assertNever(t);
+  }
+  if (NAMES_LOCALE.test(key)) return undefined;
+  if (t.key && chance() < 0.7) return { value: one(KEYS) };
+  const text = chance();
+  return { value: text < 0.15 ? "" : text < 0.4 ? TRICKY_STRING : key };
+}
+
 function makeValue(
   t: Inferred,
   mode: Mode,
   key: string,
   around: Around = NOTHING,
 ): unknown {
+  if (around.chance) {
+    const made = byChance(t, key, around, around.chance);
+    if (made) return made.value;
+  }
   // items of one list get different words
   if (around.word !== undefined && "values" in t && t.values)
     return t.values[(around.word + around.nth) % t.values.length];

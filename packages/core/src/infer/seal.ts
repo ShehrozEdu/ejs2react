@@ -7,9 +7,11 @@
 
 import { assertNever } from "../ir/types";
 import {
+  bothOpen,
   withoutEvidence,
   type Calls,
   type Inferred,
+  type Open,
   type Shape,
 } from "./types";
 
@@ -23,6 +25,11 @@ export type SealedCalls = {
    * props) the data.
    */
   shownAt: number[];
+  /**
+   * Where the template also gives a value it worked out (`fmt(x + 1)`), or one
+   * that can't be followed to the data.
+   */
+  dataAt?: number[];
   /** What the template itself says there, as JSON: { 0: ['"/none.png"'] }. */
   texts?: Record<number, string[]>;
   /** `pageUrl(page - 1)` → { 0: [-1] }: fine when it showed `page`. */
@@ -41,25 +48,30 @@ export type Sealed = {
  */
 export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
   const functions = new Map<string, Calls>();
-  const values: { given: readonly string[]; open: boolean }[] = [];
-  const visit = (t: Inferred, path: string, open: boolean): void => {
-    const all = open || t.open === true || isWhole(t);
-    if (t.given) values.push({ given: t.given, open: all || !isScalar(t) });
+  const values: { given: readonly string[]; open: Open | undefined }[] = [];
+  const visit = (t: Inferred, path: string, around: Open | undefined): void => {
+    const all = isWhole(t) ? true : bothOpen(around, t.open);
+    if (t.given)
+      values.push({ given: t.given, open: isScalar(t) ? all : true });
     switch (t.kind) {
       case "function":
         if (t.calls) functions.set(path, t.calls);
         // one that runs in the browser gives the value itself
-        if (t.result) visit(t.result, `${path}()`, !answered.has(path));
+        if (t.result)
+          visit(t.result, `${path}()`, answered.has(path) ? undefined : true);
         return;
       case "array":
-        visit(t.of, `${path}[]`, all);
+        visit(t.of, `${path}[]`, inside(all));
         return;
-      case "object":
+      case "object": {
         // read with a computed key: any field may be the one
+        const any = t.index && inside(t.index.open ?? true);
         for (const [key, f] of Object.entries(t.fields))
-          visit(f.type, `${path}.${key}`, all || t.index !== undefined);
+          visit(f.type, `${path}.${key}`, bothOpen(inside(all), any));
         if (t.index) visit(t.index, `${path}[key]`, true);
+        if (t.orList) visit(t.orList, path, all);
         return;
+      }
       case "unknown":
       case "string":
       case "number":
@@ -72,37 +84,50 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
         assertNever(t);
     }
   };
-  for (const [key, f] of Object.entries(props)) visit(f.type, key, false);
+  for (const [key, f] of Object.entries(props)) visit(f.type, key, undefined);
 
   // A value is sealed if it only goes to positions that can take placeholders:
   // those where the browser always knows where its value comes from.
   const seen = new Set(values.flatMap((v) => v.given));
   const possible = new Set<string>();
+  const dataAt = new Map<string, Set<number>>();
   for (const [path, calls] of functions) {
     const refs = calls.refs.map(parseRef);
     // under another name in a partial: its calls aren't all known here
     const own = refs.every((ref) => ref.path === path);
     if (!own || calls.spread || !answered.has(path)) continue;
+    // (a ref that isn't in the props: made by the template)
+    const loose = new Set([
+      ...calls.data,
+      ...refs.filter((ref) => !seen.has(ref.text)).map((ref) => ref.at),
+    ]);
+    dataAt.set(path, loose);
     for (const { at, text } of refs)
       if (
         !calls.constant.includes(at) &&
-        !calls.data.includes(at) &&
-        !calls.near?.some((near) => near.startsWith(`${at}:`)) &&
-        // (one that isn't in the props: made by the template)
-        refs.every((other) => other.at !== at || seen.has(other.text))
+        !calls.near?.some((near) => near.startsWith(`${at}:`))
       )
         possible.add(text);
   }
-  const fits = (v: (typeof values)[number]): boolean =>
-    !v.open && v.given.every((ref) => possible.has(ref));
-  const sealed = new Set(values.filter(fits).flatMap((v) => v.given));
-  const raw = new Set(values.filter((v) => !fits(v)).flatMap((v) => v.given));
+  const canHide = (v: (typeof values)[number]): boolean =>
+    v.given.every((ref) => possible.has(ref));
+  const fits = (v: (typeof values)[number]): boolean => !v.open && canHide(v);
+  const refsOf = (which: (v: (typeof values)[number]) => boolean) =>
+    new Set(values.filter(which).flatMap((v) => v.given));
+  const sealed = refsOf(fits);
+  const raw = refsOf((v) => !fits(v));
+  // only shown, or not even that: hidden from who doesn't see it
+  const clear = refsOf(
+    (v) => !canHide(v) || (v.open ?? "printed") !== "printed",
+  );
+  const compared = refsOf((v) => v.open === "compared");
+  const unsure = refsOf((v) => v.open !== "compared");
 
   const out = new Map<string, SealedCalls>();
   for (const [path, calls] of functions) {
     const at = calls.refs.map((ref) => ({
       i: parseRef(ref).at,
-      sealed: sealed.has(ref),
+      sealed: sealed.has(ref) || !clear.has(ref),
       raw: !sealed.has(ref) || raw.has(ref),
     }));
     const positions = (
@@ -115,7 +140,10 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
     out.set(path, {
       ...saidIn(calls),
       sealedAt: positions("sealed", []),
-      shownAt: positions("raw", calls.data),
+      shownAt: positions("raw", [...calls.data, ...(dataAt.get(path) ?? [])]),
+      ...(dataAt.get(path)?.size
+        ? { dataAt: [...(dataAt.get(path) ?? [])].sort((a, b) => a - b) }
+        : {}),
     });
   }
   return {
@@ -123,11 +151,15 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
       const type = withoutEvidence(t);
       if (!t.given) return type;
       if (t.key) return { ...type, key: true, raw: true };
-      return t.given.every((ref) => sealed.has(ref) && !raw.has(ref))
-        ? { ...type, sealed: true }
-        : t.given.some((ref) => possible.has(ref))
-          ? { ...type, raw: true }
-          : type;
+      if (t.given.every((ref) => sealed.has(ref) && !raw.has(ref)))
+        return { ...type, sealed: true };
+      if (t.given.every((ref) => !clear.has(ref)))
+        return { ...type, sealed: "unshown" };
+      if (t.given.every((ref) => compared.has(ref) && !unsure.has(ref)))
+        return { ...type, raw: "sent" };
+      return t.given.some((ref) => possible.has(ref))
+        ? { ...type, raw: true }
+        : type;
     }),
     functions: out,
   };
@@ -170,6 +202,10 @@ function parseRef(text: string): { path: string; at: number; text: string } {
 
 const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;
 
+/** A list or an object that's compared says nothing of what's in it. */
+const inside = (open: Open | undefined): Open | undefined =>
+  open === "compared" ? true : open;
+
 /** One value, that JSON holds as one. "unknown": an object gets a number. */
 function isScalar(t: Inferred): boolean {
   return ["unknown", "string", "number", "boolean", "printable"].includes(
@@ -186,6 +222,7 @@ function mapShape(shape: Shape, f: (t: Inferred) => Inferred): Shape {
         ...t,
         fields: mapShape(t.fields, f),
         ...(t.index ? { index: map(t.index) } : {}),
+        ...(t.orList ? { orList: { ...t.orList, of: map(t.orList.of) } } : {}),
       });
     if (t.kind === "function") {
       const out = { ...t };

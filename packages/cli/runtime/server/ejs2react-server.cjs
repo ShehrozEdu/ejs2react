@@ -399,7 +399,7 @@ function pageBody(app, res, view, own, frame) {
   // Its functions' answers are only known from watching the EJS page
   if (entry.answers && !seen) return { untyped: true };
   try {
-    const seals = new Seals();
+    const seals = new Seals(seen);
     const picked = pickFields(data, entry.props, seen?.reads);
     if (entry.answers) sealFields(picked, entry.props, seals);
     const answers =

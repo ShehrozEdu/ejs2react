@@ -131,8 +131,10 @@ export function untypedFields(shape: Shape, prefix = ""): string[] {
   const visit = (t: Inferred, path: string): void => {
     if (t.kind === "unknown") out.push(path);
     else if (t.kind === "array") visit(t.of, `${path}[]`);
-    else if (t.kind === "object")
+    else if (t.kind === "object") {
       out.push(...untypedFields(t.fields, `${path}.`));
+      if (t.orList) visit(t.orList, path);
+    }
   };
   for (const [key, field] of Object.entries(shape))
     visit(field.type, prefix + key);

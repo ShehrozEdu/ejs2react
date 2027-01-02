@@ -200,7 +200,7 @@ describe("server-only functions (ADR-062)", () => {
   it("hidden data with some of the data only: the old page then, and it says so", async () => {
     // the code is on the page for some, and elsewhere it's only handed on
     const page =
-      "<% if (x.shown) { %><b><%= x.code %></b><% } %><% if (x.code !== 'zz') { %><%= icon(x.code) %><% } %>";
+      "<% if (x.shown) { %><b><%= x.code.toUpperCase() %></b><% } %><%= icon(x.code) %>";
     const r = await convertTemplate({
       entry: "a.ejs",
       load: (p) => (p === "a.ejs" ? page : undefined),

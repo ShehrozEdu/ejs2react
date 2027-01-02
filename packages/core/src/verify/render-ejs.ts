@@ -24,6 +24,8 @@ export function renderEjs(
   data: Record<string, unknown>,
   /** The layout express-ejs-layouts puts the page in. */
   around?: Frame,
+  /** Rendered many times: a name to keep the compiled templates under. */
+  keep?: { name: string; included: (path: string) => void },
 ): Result<string, Issue> {
   // Each template, with its include paths rewritten to root-absolute keys.
   const byPath = new Map(
@@ -47,7 +49,8 @@ export function renderEjs(
     data: Record<string, unknown>,
   ): string =>
     ejs.render(template, data, {
-      filename: path,
+      filename: `${keep?.name ?? ""}${path}`,
+      ...(keep ? { cache: true } : {}),
       // EJS gives the includer the path as written (our "/key"), plus its own
       // guess at the full path, which we ignore.
       includer: (included) => {
@@ -60,7 +63,8 @@ export function renderEjs(
         if (template === undefined) {
           throw new Error(`Included file not found: ${key}`);
         }
-        return { filename: key, template };
+        keep?.included(key);
+        return { filename: `${keep?.name ?? ""}${key}`, template };
       },
     });
   // ejs-mate: the page calls layout('name'), and is the layout's `body`

@@ -32,12 +32,14 @@ export type Inferred =
   | { kind: "function"; result?: Inferred; takesData?: boolean }
   | { kind: "array"; of: Inferred; whole?: boolean }
   // A copy of core's Inferred type. orString: may also be a plain string;
+  // orList: or a list;
   // index: the values of any key (a lookup table, counts[c.slug]);
   // whole: the page prints all of it; id: what a "self" inside refers to
   | {
       kind: "object";
       fields: Shape;
       orString?: boolean;
+      orList?: Inferred;
       index?: Inferred;
       whole?: boolean;
       opaque?: string;
@@ -123,6 +125,8 @@ function revive(
       return tree ? revive(value, tree, trees) : value;
     }
     case "object": {
+      if (type.orList && Array.isArray(value))
+        return revive(value, type.orList, trees);
       if (!isRecord(value)) return value;
       const { fields, index } = type;
       const inner = type.id ? { ...trees, [type.id]: type } : trees;

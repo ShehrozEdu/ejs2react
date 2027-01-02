@@ -97,6 +97,7 @@ export function serverFunctions(
     if (t.kind === "array") visit(t.of, `${path}[]`, true);
     if (t.kind !== "object") return;
     if (t.index) visit(t.index, `${path}[key]`, true);
+    if (t.orList) visit(t.orList, path, method);
     for (const [key, field] of Object.entries(t.fields))
       visit(field.type, `${path}.${key}`, method);
   };
@@ -129,9 +130,11 @@ function objectsGiven(t: Inferred): string[] {
       ? (t.given ?? []).map((ref) => ref.slice(0, ref.lastIndexOf(":")))
       : [];
   if (t.kind === "array") to.push(...objectsGiven(t.of));
-  if (t.kind === "object")
+  if (t.kind === "object") {
+    if (t.orList) to.push(...objectsGiven(t.orList));
     for (const { type } of Object.values(t.fields))
       to.push(...objectsGiven(type));
+  }
   return to;
 }
 
@@ -196,6 +199,7 @@ function goesIn(calls: SealedCalls): Partial<SealedCalls> {
     ...(calls.sealedAt.length ? { sealedAt: calls.sealedAt } : {}),
     ...(calls.sealedAt.length && calls.texts ? { texts: calls.texts } : {}),
     ...(calls.shownAt.length ? { shownAt: calls.shownAt } : {}),
+    ...(calls.sealedAt.length && calls.dataAt ? { dataAt: calls.dataAt } : {}),
     ...(calls.shownAt.length && calls.near ? { near: calls.near } : {}),
     ...(calls.shownAt.length && calls.texts ? { texts: calls.texts } : {}),
   };
@@ -224,6 +228,9 @@ function withMethods(
           ...t,
           fields: shape(t.fields, `${path}.`),
           ...(t.index ? { index: map(t.index, `${path}[key]`) } : {}),
+          ...(t.orList
+            ? { orList: { ...t.orList, of: map(t.orList.of, `${path}[]`) } }
+            : {}),
         };
       case "unknown":
       case "string":

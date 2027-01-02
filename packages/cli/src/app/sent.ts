@@ -64,7 +64,7 @@ type ReadsModule = {
     props: Shape,
     seals: unknown,
   ) => Record<string, unknown>;
-  Seals: new () => unknown;
+  Seals: new (page: Seen) => unknown;
   toWire: (value: unknown) => unknown;
   checkRefs: (data: unknown, answers: unknown) => void;
   HiddenError: new () => Error;
@@ -145,7 +145,7 @@ function send(
     data,
   );
   const { reads, calls } = seen;
-  const seals = new Seals();
+  const seals = new Seals(seen);
   const fields = sealFields(pickFields(data, shape, reads), shape, seals);
   // first: it may find that two objects are one (ADR-078)
   let taken: Answers;
@@ -253,6 +253,7 @@ function unknownIn(
   const visit = (value: unknown, type: Inferred, path: string): void => {
     if (typeof value !== "object" || value === null || seen.has(value)) return;
     seen.add(value);
+    type = kindOf(value, type);
     if (type.kind === "array" && Array.isArray(value))
       for (const v of value) visit(v, type.of, `${path}[]`);
     if (type.kind !== "object") return;
@@ -309,6 +310,12 @@ function reviveFields(
   return sameRef(data, out);
 }
 
+/** An object or a list: the type of the one it is. */
+const kindOf = (value: unknown, type: Inferred): Inferred =>
+  type.kind === "object" && type.orList && Array.isArray(value)
+    ? type.orList
+    : type;
+
 function revive(
   value: unknown,
   type: Inferred,
@@ -317,6 +324,7 @@ function revive(
   if (type.kind === "date")
     return typeof value === "string" ? new Date(value) : value;
   if (typeof value !== "object" || value === null) return value;
+  type = kindOf(value, type);
   if (type.kind === "array" && Array.isArray(value))
     return sameRef(
       value,

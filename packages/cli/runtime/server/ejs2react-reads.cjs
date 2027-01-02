@@ -622,8 +622,11 @@ const goesIn = ({ shownAt, texts, near }) => ({
 /** An answer that's one value, in a list; [] is undefined. */
 function takeText(path, type, answer, seals) {
   if (answer === undefined) return [];
-  if (type.sealed) return [seals.of(answer)];
+  if (type.sealed === true || (type.sealed && seals.unshown(answer)))
+    return [seals.of(answer)];
   seals.note(answer, type);
+  // the browser has it, as an answer: it may go into the next function
+  if (answer !== null) seals.sent.add(wireJson(answer));
   // EJS prints true as "true", React prints nothing. Fine when the page
   // only tests it; "unknown": it may do either.
   if (typeof answer === "boolean" && type.kind !== "boolean") {
@@ -642,18 +645,34 @@ function takeText(path, type, answer, seals) {
  * same value has the same one, for this request only.
  */
 class Seals {
-  constructor() {
+  /** `page`: what the old page showed this visitor. */
+  constructor(page) {
+    this.page = page;
     this.known = new Map();
     /** Values the browser has as they are, as JSON. */
     this.raw = new Set();
+    /** …and of those, what the page's own code compares. */
+    this.sent = new Set();
     /** …and those the page's own code needs, as names of fields. */
     this.keys = new Set();
   }
 
   /** The browser gets this one as it is. */
   note(value, type) {
-    if (type.raw) this.raw.add(wireJson(value));
+    if (type.raw || (value !== null && typeof value !== "object"))
+      this.raw.add(wireJson(value));
+    if (type.raw === "sent") this.sent.add(wireJson(value));
     if (type.key) this.keys.add(wireJson(value));
+  }
+
+  /** Is it nowhere in the old page, not even inside a word? */
+  unshown(value) {
+    if (typeof value !== "string" && typeof value !== "number") return false;
+    const text = String(value);
+    const { html } = this.page;
+    return (
+      text !== "" && !html.includes(text) && !html.includes(escapeText(text))
+    );
   }
 
   /** What's empty stays: the page may test whether it's there. */
@@ -680,7 +699,8 @@ function sealFields(picked, fields, seals, trees = {}) {
 }
 
 function sealValue(value, type, seals, trees) {
-  if (type.sealed) {
+  // "unshown": the page prints it, but not for this visitor
+  if (type.sealed === true || (type.sealed && seals.unshown(value))) {
     // the page took it for a text or a number, and it isn't
     if (value !== null && typeof value === "object") {
       if (COPIES.has(value)) return value; // it has a number instead
@@ -690,6 +710,7 @@ function sealValue(value, type, seals, trees) {
   }
   seals.note(value, type);
   if (value === null || typeof value !== "object" || type.whole) return value;
+  type = kindOf(value, type);
   if (type.kind === "self")
     return trees[type.id]
       ? sealValue(value, trees[type.id], seals, trees)
@@ -702,11 +723,9 @@ function sealValue(value, type, seals, trees) {
         )
       : value;
   if (type.kind !== "object") return value;
-  // nothing in a lookup table is ever sealed
-  if (type.index) {
-    for (const v of Object.values(value)) seals.note(v, type.index);
-    return value;
-  }
+  if (type.index)
+    for (const [key, v] of Object.entries(value))
+      if (!Object.hasOwn(type.fields, key)) seals.note(v, type.index);
   if (type.id) trees = { ...trees, [type.id]: type };
   return sealFields(value, type.fields, seals, trees);
 }
@@ -730,8 +749,14 @@ function sealKeys(key, path, type, seals, page) {
     const hidden = sealedAt.has(i) && (only || seals.known.has(json));
     // …as it does when the template says it itself (`x || "/none.png"`)
     // …or reads a field of that name with it (`item[field.name]`)
-    const own = type.texts?.[i]?.includes(json) || seals.keys.has(json);
-    const open = own || (!only && (!hidden || seals.raw.has(json)));
+    // …or compares it: then it's in the page's data in any case
+    const own =
+      type.texts?.[i]?.includes(json) ||
+      seals.keys.has(json) ||
+      seals.sent.has(json);
+    // a number may be worked out (`i + 1`), and be a hidden one by chance
+    const chance = typeof args[i] === "number" && type.dataAt?.includes(i);
+    const open = own || (!only && (!hidden || chance || seals.raw.has(json)));
     if (
       open &&
       !own &&
@@ -756,6 +781,8 @@ const ESCAPED = {
   "'": "&#39;",
 };
 
+const escapeText = (text) => text.replace(/[&<>"']/g, (c) => ESCAPED[c]);
+
 /** Is all of it in the HTML: printed there, or as a word of its own? */
 function isShown(value, page) {
   if (value === null || value === undefined || value === "") return true;
@@ -766,7 +793,7 @@ function isShown(value, page) {
   if (typeof value === "object")
     return Object.values(value).every((v) => isShown(v, page));
   const text = String(value);
-  const escaped = text.replace(/[&<>"']/g, (c) => ESCAPED[c]);
+  const escaped = escapeText(text);
   const { html, printed } = page;
   // name="<%= p.type %>Preset": EJS printed it, so the visitor has it
   if (printed.has(text) && html.includes(escaped)) return true;
@@ -978,8 +1005,13 @@ function reactDiffers(value) {
     : typeof value === "boolean" || value instanceof Date;
 }
 
+/** An object or a list (`orList`): the type of the one it is. */
+const kindOf = (value, type) =>
+  type.orList && Array.isArray(value) ? type.orList : type;
+
 function pick(value, type, reads, trees) {
   if (value === null || value === undefined) return value;
+  type = kindOf(value, type);
   // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
   // It prints what JSON.stringify makes of it here (an app may have changed
   // that, with BigInt.prototype.toJSON).
@@ -995,6 +1027,8 @@ function pick(value, type, reads, trees) {
     case "object":
       if (type.id) trees = { ...trees, [type.id]: type };
       if (typeof value !== "object") return value; // string | object: a string
+      // A list where the page reads fields: {} would be wrong, or a crash
+      if (Array.isArray(value)) throw new UntypedError();
       // a lookup table read with a computed key (counts[c.slug]): the page
       // may read any key
       if (type.index) {

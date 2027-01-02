@@ -19,16 +19,42 @@ export type Inferred = InferredKind & Given;
  */
 export type Given = {
   given?: readonly string[];
-  open?: boolean;
+  open?: Open;
   /**
    * The template itself reads `item[field.name]` with it: the browser needs
    * it for that, whichever function it's given to as well.
    */
   key?: true;
-  sealed?: boolean;
-  /** …or that it gets the value, where others go as placeholders. */
-  raw?: boolean;
+  /** "unshown": only when the old page didn't show it this time. */
+  sealed?: true | "unshown";
+  /**
+   * …or that it gets the value, where others go as placeholders. "sent": the
+   * page's own code compares it, so the browser has it in any case.
+   */
+  raw?: true | "sent";
 };
+
+/**
+ * What else the page does with a value it hands to a function. "printed":
+ * only shows it, so a visitor who doesn't see it can do with a placeholder.
+ * "compared" with a text the template says itself: the browser needs it.
+ */
+export type Open = "printed" | "compared" | true;
+
+/** Both uses. Compared: the browser has it, whatever else is done with it. */
+export function bothOpen(a?: Open, b?: Open): Open | undefined {
+  if (a === undefined || b === undefined) return a ?? b;
+  if (a === "compared" || b === "compared") return "compared";
+  return a === true || b === true ? true : "printed";
+}
+
+/** A partial's text or number that no function gets: what it's used for. */
+export const openByType = (t: Inferred): Open | undefined =>
+  t.kind === "boolean" && t.tested
+    ? undefined
+    : ("values" in t && t.values?.length) || (t.kind === "string" && t.oneOf)
+      ? "compared"
+      : true;
 
 /**
  * What goes into a function, by position. `refs`: a value of the page's data
@@ -45,6 +71,14 @@ export type Calls = {
   texts?: readonly string[];
   /** `fmt(...xs)`: which position gets what isn't known. */
   spread?: boolean;
+};
+
+/** A list, as a part of another type (see `orList`). */
+export type ListType = Given & {
+  kind: "array";
+  of: Inferred;
+  whole?: boolean;
+  least?: number;
 };
 
 type InferredKind =
@@ -124,6 +158,11 @@ type InferredKind =
       opaque?: string;
       orString?: boolean;
       /**
+       * …or a list: `include('widgets/' + type, { data })`, where one widget
+       * reads `data.total` and another `data.map(…)`.
+       */
+      orList?: ListType;
+      /**
        * Read with a computed key (`counts[c.slug]`): the values of any key.
        * Printed as `Record<string, T>` (with the known fields, if any).
        */
@@ -170,17 +209,19 @@ export function mergeInferred(
 function withGiven(t: Inferred, a: Inferred, b: Inferred): Inferred {
   const rest = withoutEvidence(t);
   const given = new Set([...(a.given ?? []), ...(b.given ?? [])]);
-  const elsewhere = [a, b].some(
-    (x) =>
-      x.open === true ||
+  const elsewhere = [a, b]
+    .map((x) =>
       // (what's read of an object says so itself)
-      (given.size > 0 && !x.given && isUsed(x) && x.kind !== "object"),
-  );
+      given.size > 0 && !x.given && isUsed(x) && x.kind !== "object"
+        ? bothOpen(x.open, openByType(x))
+        : x.open,
+    )
+    .reduce(bothOpen);
   return {
     ...rest,
     ...(given.size > 0 ? { given: [...given] } : {}),
-    ...(elsewhere ? { open: true } : {}),
-    ...(given.size > 0 && (a.key || b.key) ? { key: true as const } : {}),
+    ...(elsewhere ? { open: elsewhere } : {}),
+    ...(a.key || b.key ? { key: true as const } : {}),
   };
 }
 
@@ -276,6 +317,7 @@ export function opaqueFields(
     if (t.kind !== "object") return;
     if (t.opaque !== undefined) out.push({ path, by: t.opaque.split(", ") });
     if (t.index) visit(t.index, `${path}[key]`);
+    if (t.orList) visit(t.orList, path);
     out.push(...opaqueFields(t.fields, `${path}.`));
   };
   for (const [key, field] of Object.entries(shape))
@@ -300,7 +342,12 @@ export function printedFields(shape: Shape, prefix = ""): string[] {
   const visit = (t: Inferred, path: string): string[] => {
     if (t.kind === "printable") return [path];
     if (t.kind === "array") return visit(t.of, `${path}[]`);
-    return t.kind === "object" ? printedFields(t.fields, `${path}.`) : [];
+    return t.kind === "object"
+      ? [
+          ...printedFields(t.fields, `${path}.`),
+          ...(t.orList ? visit(t.orList, path) : []),
+        ]
+      : [];
   };
   return Object.entries(shape).flatMap(([key, field]) =>
     visit(field.type, prefix + key),
@@ -341,6 +388,8 @@ function mergeKinds(
     if (a.readsAny || b.readsAny) out.readsAny = true;
     return out;
   }
+  if (isYesOrNo(a, b)) return b;
+  if (isYesOrNo(b, a)) return a;
   if (a.kind === "printable" && b.kind === "printable")
     return bothText(a, b, b.used ? { ...a, used: true } : a);
   if (a.kind === "self") return a;
@@ -358,8 +407,16 @@ function mergeKinds(
         ? mergeInferred(a.index, b.index, merge)
         : (a.index ?? b.index);
     if (index) out.index = index;
+    const list =
+      a.orList && b.orList
+        ? mergeInferred(a.orList, b.orList, merge)
+        : (a.orList ?? b.orList);
+    if (list?.kind === "array") out.orList = list;
     return out;
   }
+  // one widget reads `data.total`, another `data.map(…)`
+  if (a.kind === "object" && b.kind === "array") return orList(a, b, merge);
+  if (b.kind === "object" && a.kind === "array") return orList(b, a, merge);
   // ['a', { name }]: a string or an object
   if (a.kind === "object" && isText(b)) return { ...a, orString: true };
   if (b.kind === "object" && isText(a)) return { ...b, orString: true };
@@ -393,6 +450,25 @@ function mergeKinds(
   if (a.kind === "boolean") return asTested(b);
   if (b.kind === "boolean") return asTested(a);
   return UNKNOWN; // real conflict (array vs string…): don't guess
+}
+
+/** Handed to a function here, and `x === true` there: a boolean. */
+const isYesOrNo = (a: Inferred, b: Inferred): boolean =>
+  a.kind === "printable" &&
+  !!a.given &&
+  !a.values &&
+  !a.text &&
+  a.open !== "printed" &&
+  b.kind === "boolean" &&
+  !b.tested;
+
+function orList(
+  object: Extract<Inferred, { kind: "object" }>,
+  list: ListType,
+  merge: (a: Shape, b: Shape) => Shape,
+): Inferred {
+  const both = object.orList ? mergeInferred(object.orList, list, merge) : list;
+  return both.kind === "array" ? { ...object, orList: both } : object;
 }
 
 /** Also tested, in another template: its text won't do ("false" is there). */
@@ -540,6 +616,9 @@ export function printType(
         shape =
           Object.keys(t.fields).length === 0 ? record : `${shape} & ${record}`;
       }
+      // It's one or the other. Typed as both, each partial can take it as the
+      // one it knows, with no check in the page that the template didn't have.
+      if (t.orList) shape = `${shape} & ${printType(t.orList, indent, named)}`;
       return t.orString ? `string | ${shape}` : shape;
     }
     default: {

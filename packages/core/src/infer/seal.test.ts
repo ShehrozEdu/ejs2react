@@ -62,10 +62,10 @@ describe("values only handed to a function on the server (ADR-070)", () => {
   });
 
   it.each([
-    ["printed", "<%= fmt(v.a) %><%= v.a %>"],
+    ["printed in capitals", "<%= fmt(v.a) %><%= v.a.toUpperCase() %>"],
     ["compared", "<%= fmt(v.a) %><% if (v.a > 1) { %>x<% } %>"],
     ["its length", "<%= fmt(v.a) %><%= v.a.length %>"],
-    ["read by its name", "<%= fmt(v.a) %><%= v[key] %>"],
+    ["read by its name", "<%= fmt(v.a) %><%= v[key].toUpperCase() %>"],
     ["part of another value", "<%= fmt(v.a) %><%= fmt(v.a + 1) %>"],
     ["all of it printed", "<%= fmt(v.a) %><%- JSON.stringify(v) %>"],
     ["a list the template makes", "<%= fmt(v.a) %><%= fmt(['x']) %>"],
