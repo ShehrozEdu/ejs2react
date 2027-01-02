@@ -102,6 +102,26 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2027-01-02: apps the tool had never seen, and holes in the proof
+
+- **Done:** ADR-075 to ADR-077, on the branch `quality-round` (not pushed).
+
+| Never seen before    | First try  | Now        |
+| -------------------- | ---------- | ---------- |
+| Four apps (ADR-075)  | 59 of 75   | 67 of 67   |
+| Eight apps (ADR-076) | 109 of 154 | 106 of 129 |
+
+(Fewer pages now: partials are no longer counted, and the forum's 24 views are inside its one layout.)
+
+- **Not proven after all:** 14 pages had another structure in a browser than in React. They were fixed, or went back to EJS: Airlink is 82 of 87 now, it was 84.
+- **The other known apps:** unchanged (Skyport 42, StreamFlow 12, UniFi 11, shop 8, DynamoDB 7, TradeByte 12 of 13, DVinyl 6 of 33).
+- **Old and new compared by clicking through:** NutriKenya 48 of 48 in Chrome and WebKit; the forum 34 of 35 in Chrome (two widths) and WebKit. The one: Back to a form that was sent doesn't fill it in again.
+- **Not verified in a browser:** the other ten unseen apps, and the eight known ones since these changes. Firefox ran only NutriKenya (the order of two products differed: random ids).
+- **Stays EJS in the event app (20 of 33):** `<a>` typed for `</a>` (five more pages convert with that one character), a `<table>` that's never closed, `moment(…).format(…)`.
+- **TS concepts learned:** a `RegExpStringIterator` destructured with defaults (`for (const [, a = "", b = ""] of text.matchAll(…))`), `Omit<Rule, keyof Spacing>`, `ReturnType<typeof layoutOf>`, `Parameters<typeof wrap>[0]`, a spread that widens a `Set` (`new Set([...PLAIN_BLOCKS, "form"])`).
+- **Open questions:** none.
+- **Next task:** the user's yes for push, merge and 0.1.4. Then `moment(…).format(…)` as one answer from the server.
+
 ### 2027-01-01: quality first, no new apps
 
 - **Done:** ADR-070 to ADR-074. No new apps: the eight we have, converted and compared in Chrome again after each fix.

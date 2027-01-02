@@ -31,6 +31,13 @@
 - **Fixed: `npm run build`** also runs the app's own build, for its stylesheet or compiled server.
 - **Fixed:** a menu or field changed before the page's scripts were ready did nothing.
 - **More pages convert:** page data in functions that stay on the server (the browser gets a placeholder, never the value), an `if` that opens an element and doesn't close it, a page that closes its layout's `<div>`, `data-` attributes named by the data, SVG attributes, and pages held back only by type errors.
+- **Fixed: pages marked as verified with another structure in the browser.** HTML that a browser corrects (`<p><pre>`, a link in a link) was corrected in both before they were compared, but React doesn't correct it. Convert again: such a page is now right, or stays EJS with the reason.
+- **Fixed: a page could be verified with empty data only**, when its template failed on everything else.
+- **Fixed: lost spaces where a stylesheet decides.** `.row-form { display: inline }` and `white-space: pre-wrap` in the app's own CSS count now.
+- **Layouts with `include(body)`** are React, with the pages your `res.render` calls name. So are partials chosen by two names.
+- **More HTML mistakes** are read as browsers read them: `</form>` in the wrong place, elements in a table that don't belong there, `</p>` without a `<p>`. `<a>` typed for `</a>` is pointed out.
+- `break` in a loop, loops that count down, and the usual `for (; i <= last && i <= pages; i++)` pagination.
+- **Fixed:** `javascript:` links did nothing but give an error; `<select value="…">` chose an option that the old page didn't.
 
 ## 0.1.3
 

@@ -680,7 +680,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Spaces (replaces the limits in ADR-020, ADR-066 and ADR-068):** `<a>Home </a><b>x</b>` lost its space in React, and the proof said it was fine, because it dropped spaces at the edges of elements on both sides. The proof now follows a line of text through links and other inline elements, as a browser does: one space between words, in the element it comes first in. The generator keeps every space that could show, also around partials, and next to lists and partials that may show nothing.
 - **An `if` that opens an element and doesn't close it:** the page is read twice, once per answer, and the trees are put together: what's equal once, the rest in `saved ? … : …`. Each such `if` doubles the work, so there's a maximum.
 - **A page that closes its layout's `<div>`:** the page and its layout are read as one document.
-- **Still a limit:** an element that a stylesheet rule makes inline isn't recognised (a class from Tailwind or Bootstrap, and `style`, are). A page without a doctype was in the browser's quirks mode and isn't any more: 4 pixels in UniFi's `/voucher/v2`.
+- **Still a limit:** ~~an element that a stylesheet rule makes inline isn't recognised~~ (it is since ADR-077). A page without a doctype was in the browser's quirks mode and isn't any more: 4 pixels in UniFi's `/voucher/v2`.
 
 ## ADR-073: Errors that are only about types
 
@@ -694,3 +694,28 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision:** `npm run build` at the root runs the app's `build` first when it makes files the app needs, then ours. A build that only compiles or bundles TypeScript is left out when the server runs from source (ADR-069).
 - **Also (ADR-063):** a field changed before the page's scripts have run is told to them afterwards. UniFi's language menu did nothing when used too early.
 - **Limit:** a build that needs a step before it, such as `prisma generate`, still needs it.
+
+## ADR-075: What four unseen apps showed
+
+- **Context:** the eight apps we test with had shaped the tool. Four apps it had never seen got 59 of 75 pages on the first try (an earlier set of four: 18 of 68). Fixed since: 67 of 67 (8 of the 75 "pages" were partials).
+- **Holes in the proof, both closed:** a partial chosen by name was only shown with the first name it can have; now each is shown once. A page whose template fails on all filled test data counted as proven, because the empty data passed.
+- **Decision:** an include with two or more names in its path becomes an if in an if, and a combination no template has is refused by name. Loops may count down.
+- **Decision:** when a layout partial is spliced into a page, the page's arguments reach the partials in it, as EJS does. Only names their code uses are passed on: `content="width=device-width"` isn't a use of `width`.
+
+## ADR-076: HTML mistakes, loops that stop and `include(body)`
+
+- **Context:** eight more unseen apps, chosen from a list before looking at a template: 109 of 154 pages on the first try.
+- **The proof's largest hole so far:** React's HTML was read back by an HTML parser, which repairs it. In the browser React makes the elements itself. `<p><b><pre>` and `<a><a>` passed, and the new page's tree wasn't the old one's. Now React's own elements are also compared with what a browser reads in them (`verify/nesting.ts`, `INVALID_NESTING`). 14 pages we had called proven weren't.
+- **Decision:** where browsers have a simple rule, we follow it: a `</form>` that's too early or has no form, `</>`, a `<button>` or `<span>` that's never closed, a link in a link, a `<div>` straight in a table, a lone `</p>` (an empty paragraph). The rest stays EJS, with the reason.
+- **Loops:** `break` becomes a list that ends there, when only the loop's own variables and the page's decide it. `for (; i <= a && i <= b; i++)` goes on from `i`, when nothing reads `i` afterwards.
+- **`include(body)` in a layout:** it can be the pages that the app's own `res.render('layout', { body: 'home' })` calls name. One call that computes the name and it's refused: a page we don't know would show nothing. (First try: "any template next to it". DVinyl passes a path there.)
+- **`javascript:` links and `value` on a `<select>`:** a ref puts them back, like inline handlers. React replaces the first with an error, and would choose an option for the second, which HTML doesn't.
+- **Values without quotes:** `value=<%= id %>` ends at the first space. React keeps all of it; the proof uses texts without spaces there, and the report says so.
+- **Limits:** a block in a table row inside a loop, a `<table>` or `<div>` that an `else if` opens and doesn't close, `moment(date).format(…)` as a function that stays on the server.
+
+## ADR-077: The app's stylesheets say where a space shows
+
+- **Context:** NutriKenya's "Edit Hide" became "EditHide" in Chrome. `.inline-form { display: inline }` makes the line break before the form a visible space. We knew only class names such as `inline-block`, and so did the proof.
+- **Decision:** read the app's own `.css` files and `<style>`s for two things, `display: inline…` and `white-space: pre…`, and give them to the generator and the proof (`html/css.ts`). A rule counts when its classes are in a template. When an element only may have the class, the space stays: one too many never shows.
+- **Alternatives:** keep every space (`{" "}` between all elements); measure in a browser (`convert` has none).
+- **Limits:** stylesheets from a CDN aren't read, `.scss` neither; the selector's parents aren't checked (`.menu li` counts for each `<li>`).
