@@ -23,10 +23,21 @@ it.each([
   "<p><%= sold %></p>",
   '<a title="<%= sold %>">x</a>',
   "<% [sold].forEach((s) => { %><p><%= s %></p><% }) %>",
+  "<i data-x='<%= sold.substring(1) %>'></i>",
   "<% const s = sold; %><p><%= s %></p>",
 ])("%s doesn't", async (also) => {
   const r = await convert(
     `<% if (sold) { %><b>Sold</b><% } %><input value="<%= sold %>">${also}`,
   );
   expect(r.props["sold"]?.type).not.toMatchObject({ asIs: true });
+});
+
+it("JSON.stringify of something that isn't there prints nothing in a script", async () => {
+  const r = await convert(
+    "<script>var a = '<%- JSON.stringify(user ? user.role : null) %>';</script><% if (user) { %><%= user.name %><% } %>",
+  );
+  expect(r.files[0]?.component.code).toContain(
+    'JSON.stringify(user ? user.role : null) ?? ""',
+  );
+  expect(r.report?.verified).toBe(true);
 });

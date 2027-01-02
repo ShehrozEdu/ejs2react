@@ -31,6 +31,8 @@ app.get("/bool", (req, res) => res.render("bool", { n: 1 }));
 app.get("/who", (req, res) => res.render("who", { user: { name: "a", age: 3 } }));
 app.get("/loose", (req, res) => res.render("loose", { list: [] }));
 app.get("/types", (req, res) => res.render("types", { list: [] }));
+for (const name of ["a", "b"]) app.get(pathOf(name), (req, res) => { res.render("looped", { n: 1 }); });
+function pathOf(name) { return "/" + name; }
 app.listen(3000);`,
   "db.js": "module.exports = { count: () => 1 };",
   "views/good.ejs": "<h1><%= title %></h1>",
@@ -44,12 +46,15 @@ app.listen(3000);`,
   // …or when the page calls a function of the answer
   "views/newest.ejs": "<p><%= newest()(2) %></p>",
   // EJS prints true/false, React prints nothing: not the same page
-  "views/bool.ejs": "<% const some = n > 0; %><p><%= some %></p>",
+  "views/bool.ejs": "<p><%= [n > 0].at(0) %></p>",
   // the package may read any field of user, and the page only names one
   "views/who.ejs": "<p><%= user.name %> <%= describe(user) %></p>",
   // the same page, but the code isn't valid TypeScript
   "views/types.ejs":
     "<% const size = { of: 1, of: list.length }; %><p><%= size.of %></p>",
+  // rendered by routes made in a loop, with a part nothing can reach
+  "views/looped.ejs":
+    "<p><%= n %></p>\n<% if (n > 5 && n < 3) { %><b>never</b><% } %>",
   // only its types are off: they're made looser
   "views/loose.ejs":
     "<% const size = list.length; %><p><%= size === 'none' ? 0 : size %></p>",
@@ -99,7 +104,7 @@ describe("only good pages go into the React app (ADR-049)", () => {
       /who\.ejs\n.*stays an EJS page.*it gives user to describe\(\)/,
     );
     expect(output).toMatch(/types\.ejs\n.*stays an EJS page.*type error/);
-    expect(output).toContain("4 of 9 pages are React now");
+    expect(output).toContain("5 of 10 pages are React now");
   });
 
   it("a server-only function whose answers can be sent: React (ADR-062)", () => {
@@ -129,6 +134,14 @@ describe("only good pages go into the React app (ADR-049)", () => {
     expect(read("apps/web/src/views.ts")).not.toMatch(/"given"|"calls"|#\d/);
   });
 
+  it("a page of a route it can't follow is there, and what no data reached is listed", () => {
+    expect(output).toContain("✔ views/looped.ejs → ");
+    expect(output).toContain("! 1 part of the pages wasn't reached");
+    expect(read("MIGRATION_REPORT.html")).toContain(
+      "<li><code>views/looped.ejs:2</code></li>",
+    );
+  });
+
   it("a page that's right but for its types goes in, and the report says so", () => {
     expect(read("apps/web/src/pages/Loose.tsx")).toContain(
       '(size as any) === "none"',
@@ -147,11 +160,12 @@ describe("only good pages go into the React app (ADR-049)", () => {
             views: object;
           }
         ).views,
-      ),
+      ).sort(),
     ).toEqual([
       "views/badge.ejs",
       "views/count.ejs",
       "views/good.ejs",
+      "views/looped.ejs",
       "views/loose.ejs",
     ]);
     expect(read("ejs2react-drafts/Bool.tsx")).toContain("function Bool");

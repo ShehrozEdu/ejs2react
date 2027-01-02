@@ -50,6 +50,7 @@ export type {
   VerifyInput,
   VerifyReport,
 } from "./verify/verify";
+export type { Missed } from "./verify/reach";
 export { renderEjs } from "./verify/render-ejs";
 export { renderHandlebars } from "./verify/render-hbs";
 export {

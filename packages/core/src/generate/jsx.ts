@@ -2,7 +2,7 @@
 // so this file only has to be *correct*, not pretty.
 
 import { propName } from "./own-props";
-import { parse, parseExpressionAt } from "acorn";
+import { parse, parseExpressionAt, type Expression } from "acorn";
 import { decodeHTML } from "entities";
 import { jsxEntities } from "./jsx-entities";
 import { assertNever, type Node } from "../ir/types";
@@ -13,7 +13,7 @@ import { layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
 import { asExpression, changesAfterUse } from "./order";
-import { printed } from "./printed";
+import { initsOf, printed, type Inits } from "./printed";
 
 export type Helper =
   "styleToObject" | "escapeHtml" | "inlineHandlers" | "imageHandlers";
@@ -116,6 +116,24 @@ const VOID = new Set([
   "wbr",
 ]);
 
+/** `JSON.stringify(x)` is undefined when x is; `.replace(…)` on it fails then. */
+function mayGiveNothing(code: string): boolean {
+  let call: Expression;
+  try {
+    call = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
+  } catch {
+    return false;
+  }
+  return (
+    call.type === "CallExpression" &&
+    call.callee.type === "MemberExpression" &&
+    call.callee.object.type === "Identifier" &&
+    !/^(Object|Array|Template|Binary)Expression$|^(Template)?Literal$/.test(
+      call.arguments[0]?.type ?? "",
+    )
+  );
+}
+
 /** Marks wrappers we add around raw HTML; the verifier unwraps them. */
 export const RAW_WRAPPER_ATTR = "data-ejs2react-raw";
 
@@ -155,6 +173,9 @@ export class JsxPrinter {
   private readonly shows = (n: Node): boolean =>
     n.kind !== "code" || this.inPlace.has(n);
 
+  /** What the template's own variables hold, for what they print. */
+  private inits: Inits = new Map();
+
   private readonly includeEdges: IncludeEdges = (path) =>
     this.resolveInclude(path);
 
@@ -163,6 +184,7 @@ export class JsxPrinter {
     // It may be a partial, and only the page knows what's next to it: every
     // space that could show stays. Those at its very edges are the page's
     // (`withPartialSpaces`).
+    this.inits = initsOf(nodes);
     const inner = withoutEdgeSpaces(nodes);
     const cleaned = clean(inner, ROOT, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
@@ -210,7 +232,9 @@ export class JsxPrinter {
           ? `{${JSON.stringify(decodeHTML(n.value))}}`
           : escapeJsxText(jsxEntities(n.value));
       case "expr":
-        return n.escaped ? `{${printed(n.code)}}` : this.rawWrapper(n);
+        return n.escaped
+          ? `{${printed(n.code, this.inits)}}`
+          : this.rawWrapper(n);
       case "if":
         return `{${this.ternary(n, ctx, edges)}}`;
       case "loop":
@@ -349,6 +373,7 @@ export class JsxPrinter {
           tag: lower,
           ...(inputType !== undefined ? { inputType } : {}),
           inSvg,
+          inits: this.inits,
           warn: (issue) => this.warnings.push(issue),
           needHelper: (h) => this.own(h),
           inlineHandler: (name, code, unless) => {
@@ -457,7 +482,9 @@ export class JsxPrinter {
   private rawTextLiteral(children: readonly Node[]): string {
     return this.textTemplate(children, escapeTemplate, (c) => {
       if (!c.escaped)
-        return /^JSON\.stringify\(/.test(c.code) ? c.code : orEmpty(c.code);
+        return /^JSON\.stringify\(/.test(c.code) && !mayGiveNothing(c.code)
+          ? c.code
+          : orEmpty(c.code);
       return `${this.own("escapeHtml")}(${c.code})`;
     });
   }

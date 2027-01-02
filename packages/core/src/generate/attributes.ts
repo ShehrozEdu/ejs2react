@@ -18,7 +18,7 @@ import {
   isTypedSvgAttribute,
   svgName,
 } from "./known-attributes";
-import { printed } from "./printed";
+import { printed, type Inits } from "./printed";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
 const RENAMED: Readonly<Record<string, string>> = {
@@ -109,6 +109,8 @@ export type AttrContext = {
   /** The element's static `type` attribute, lowercased (for <input>). */
   inputType?: string;
   inSvg: boolean;
+  /** What the template's own variables hold. */
+  inits: Inits;
   warn: (issue: Issue) => void;
   /** …and the name it has in this component. */
   needHelper: (name: "styleToObject") => string;
@@ -271,8 +273,8 @@ export function printAttribute(
     lower === "style" && value !== null
       ? styleValue(value, ctx)
       : NUMERIC_PROPS.has(name)
-        ? numericValue(name, value ?? [])
-        : printValue(value ?? [], name);
+        ? numericValue(name, value ?? [], ctx.inits)
+        : printValue(value ?? [], name, ctx.inits);
   // Only there when the condition holds: React leaves out `undefined` props.
   const printed =
     a.when === undefined
@@ -343,7 +345,14 @@ const NUMERIC_PROPS = new Set([
 export const isNumericAttribute = (name: string): boolean =>
   NUMERIC_PROPS.has(RENAMED[name] ?? name);
 
-function numericValue(name: string, parts: readonly AttrPart[]): string {
+/** `x` or `a.b.c`: nothing that is surely text already. */
+const PATH = /^[\w$]+(\??\.[\w$]+)*$/;
+
+function numericValue(
+  name: string,
+  parts: readonly AttrPart[],
+  inits: Inits,
+): string {
   const [only] = parts;
   if (
     parts.length === 1 &&
@@ -356,10 +365,13 @@ function numericValue(name: string, parts: readonly AttrPart[]): string {
   if (NUMERIC_ARIA.has(name))
     return only?.kind === "expr" && parts.length === 1
       ? `{${only.code}}`
-      : printValue(parts, name);
+      : printValue(parts, name, inits);
   if (parts.length === 1 && only?.kind === "expr")
-    return `{Number(${only.code})}`;
-  return printValue(parts, name);
+    // (as it is: missing prints nothing and "60px" is 60, Number() says NaN)
+    return PATH.test(only.code)
+      ? `{(${only.code} ?? "") as number}`
+      : `{Number(${only.code})}`;
+  return printValue(parts, name, inits);
 }
 
 /**
@@ -367,9 +379,9 @@ function numericValue(name: string, parts: readonly AttrPart[]): string {
  * leaves the attribute out. In aria-* and data-*, React prints true and
  * false like EJS does.
  */
-function wholeValue(code: string, name: string): string {
+function wholeValue(code: string, name: string, inits: Inits): string {
   if (TRUE_OR_FALSE.has(name.toLowerCase())) return code;
-  const text = /^(aria|data)-/.test(name) ? code : printed(code);
+  const text = /^(aria|data)-/.test(name) ? code : printed(code, inits);
   return text === code ? orEmpty(code) : text;
 }
 
@@ -383,7 +395,11 @@ const ONE_WORD = new Set([
 ]);
 
 /** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
-function printValue(parts: readonly AttrPart[], name: string): string {
+function printValue(
+  parts: readonly AttrPart[],
+  name: string,
+  inits: Inits,
+): string {
   const [only] = parts;
   if (parts.length === 0) return '""';
   if (parts.length === 1 && only?.kind === "text") {
@@ -393,7 +409,7 @@ function printValue(parts: readonly AttrPart[], name: string): string {
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
-    return `{${wholeValue(only.code, name)}}`;
+    return `{${wholeValue(only.code, name, inits)}}`;
   return `{${templateLiteral(parts)}}`;
 }
 

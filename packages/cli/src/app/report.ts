@@ -2,7 +2,12 @@
 // converted, what was proven, what was moved untouched, and what needs a human.
 
 import { serverFunctions } from "./answers";
-import { formatDiff, type Issue, type VerifyReport } from "@ejs2react/core";
+import {
+  formatDiff,
+  type Issue,
+  type Missed,
+  type VerifyReport,
+} from "@ejs2react/core";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
 import type { DetectedLibrary } from "./libraries";
 import { COMMANDS, type PackageManager } from "./package-manager";
@@ -131,6 +136,7 @@ ${
 ${p.keep ? `<p class="bad">It stays an EJS page: ${esc(p.keep.detail)}. The server renders it as before, so the app works. What ejs2react made of it is in <code>${esc(draft)}</code>, outside the app.</p>` : ""}
 <p>→ <code>${esc(p.keep ? draft : out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
 <ul>${(r.report ? resultItems(r.report) : []).join("")}</ul>
+${p.keep ? "" : unprovenItems(r.unproven)}
 ${names(true) ? `<p class="warn">Functions the template calls that only exist on the server: ${names(true)}. The page stays EJS until they can be imported in the browser.</p>` : ""}
 ${answered ? `<p>Functions that stay on the server: ${answered}. For each request the server sends the page the answers it needs (<code>answers</code> in <code>views.json</code>), never the function.</p>` : ""}
 ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summary><ul>${r.warnings.map((w) => `<li>${issueLine(w)}</li>`).join("")}</ul></details>` : ""}`;
@@ -212,6 +218,25 @@ ${scan.issues.length ? `<h2>Scanner notes</h2><ul>${scan.issues.map((i) => `<li>
 </html>
 `;
 }
+
+/** The parts of a converted page that no test data showed. */
+function unprovenItems(parts: readonly Missed[]): string {
+  if (parts.length === 0) return "";
+  const places = [...new Set(parts.map(placeOf))];
+  return `<details><summary class="warn">${places.length === 1 ? "1 part" : `${places.length} parts`} of this page no test data reached: look at ${places.length === 1 ? "it" : "them"} once in the new app</summary><ul>${places.map((x) => `<li><code>${esc(x)}</code></li>`).join("")}</ul></details>`;
+}
+
+const placeOf = (m: Missed): string =>
+  m.line === undefined ? m.file : `${m.file}:${m.line}`;
+
+/** Every place no test data reached, in the pages that are React now. */
+export const unprovenPlaces = (pages: readonly PageResult[]): string[] => [
+  ...new Set(
+    pages.flatMap((p) =>
+      p.status === "converted" && !p.keep ? p.result.unproven.map(placeOf) : [],
+    ),
+  ),
+];
 
 /** One <li> per dataset: same DOM, the differences, or why it was skipped. */
 function resultItems(report: VerifyReport): string[] {

@@ -36,6 +36,7 @@ import {
   type PageVerdict,
   renderReadme,
   renderReport,
+  unprovenPlaces,
 } from "../app/report";
 import { loadRuntime } from "../app/runtime";
 import { scanApp, type AppScan } from "../app/scan";
@@ -388,6 +389,13 @@ export async function runConvert(
           `      → stays an EJS page in the new app: ${p.keep.detail} (draft: ${app.drafts.get(p.template) ?? ""})`,
         );
     }
+  }
+  const unproven = unprovenPlaces(pages);
+  if (unproven.length > 0) {
+    io.print("");
+    io.print(
+      `! ${unproven.length === 1 ? "1 part of the pages wasn't" : `${unproven.length} parts of the pages weren't`} reached by any test data, so ${unproven.length === 1 ? "it isn't" : "they aren't"} proven: MIGRATION_REPORT.html lists ${unproven.length === 1 ? "it" : "them"}`,
+    );
   }
   const warnings = pages.reduce(
     (n, p) => n + (p.status === "converted" ? p.result.warnings.length : 0),

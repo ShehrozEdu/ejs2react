@@ -270,6 +270,8 @@ function normalizeAttrs(
     // loads nothing for either, so src="" and no src look the same.
     if (value === "" && (lower === "src" || (lower === "href" && tag !== "a")))
       continue;
+    // an empty number means the default, and React leaves these four out
+    if (value === "" && /^(cols|rows|size|span)$/.test(lower)) continue;
     if (BOOLEAN_ATTRIBUTES.has(lower)) out.push([lower, ""]);
     else if (lower === "class")
       out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);

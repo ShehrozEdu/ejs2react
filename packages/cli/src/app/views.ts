@@ -334,6 +334,11 @@ export async function convertViews(
       if (file) rendered.add(file);
     }
   }
+  // …and in a route ejs2react can't follow: made in a loop over plugins
+  for (const view of scan.given.keys()) {
+    const file = fileOf(view);
+    if (file) rendered.add(file);
+  }
   // what the sources include counts too: a partial of a page that failed
   for (const t of included) partials.add(t);
   return {

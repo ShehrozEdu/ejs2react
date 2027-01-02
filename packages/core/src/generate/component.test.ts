@@ -242,7 +242,9 @@ describe("generateComponent", () => {
               />
             </p>
             <script
-              dangerouslySetInnerHTML={{ __html: \`var d = \${JSON.stringify(d)};\` }}
+              dangerouslySetInnerHTML={{
+                __html: \`var d = \${JSON.stringify(d) ?? ""};\`,
+              }}
             />
           </>
         );

@@ -2917,7 +2917,10 @@ function refersTo(t: Inferred, id: string): boolean {
 const isPrintedAsIs = (f: Facts): boolean =>
   !f.asText &&
   !f.hints.has("argument") &&
-  ![...f.reads].some((n) => AS_TEXT.has(n));
+  [...f.reads].every(
+    (n) =>
+      (PRINTED.has(n) && !AS_TEXT.has(n)) || TESTED.has(n) || f.settled.has(n),
+  );
 
 /**
  * Every read of it only asks whether it's there, so that's all the browser
