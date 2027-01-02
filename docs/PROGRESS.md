@@ -89,6 +89,13 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Optional tuple elements**: `it.each<[name: string, body: string, before?: string]>` (`core/src/verify/isolation.test.ts`)
 - **`WeakMap` for notes about objects you don't own**: what a page read from each object (`cli/src/app/sent.ts`)
 
+- **`WeakSet` of AST nodes**: marks like "this read is printed" without changing acorn's objects (`core/src/infer/infer.ts`)
+- **String-literal unions as levels**: `open?: "printed" | "compared" | true`, how much of a value the page shows (`core/src/infer/types.ts`)
+- **`this` as a typed parameter**: `function forBrowser(this: unknown, key: string, value: unknown)`, for `JSON.stringify`'s replacer (`cli/src/app/register.ts`)
+- **A class component with `static getDerivedStateFromError`**: the one thing React still needs a class for (`cli/runtime/web/src/ejs2react/runtime.tsx`)
+- **Seeded random numbers**: the same "random" data on each run, so a failure can be repeated (`core/src/verify/reach.ts`)
+- **An allow-list next to a type**: `IN_BROWSER` and the runtime's own, smaller `Inferred`; a new field can't slip through (`cli/src/app/register.ts`)
+
 ---
 
 ## Template (copy for each session)
@@ -101,6 +108,36 @@ _(running list for interview prep: add each new concept with the file where it f
 - **Next task:**
 
 ---
+
+### 2027-01-02 (later): every page right, or the reason why not
+
+- **Done:** ADR-078 to ADR-081, on `quality-round` (not pushed). 407 of 413 pages in the 20 test apps are React; it was 6 of 33 for DVinyl, now 37 of 37.
+- **The 6 that stay EJS:** three are broken in the app itself (Airlink's two `store.ejs` include a file that isn't there, Hall's `approve_reject.ejs` uses `res`). The others: `Array.from(aSet)` (Airlink), a random chart (TradeByte), `<pre>` in a `<p>` (MCProfile).
+- **Old and new compared by clicking through, in Chrome:**
+
+| App                    | Steps the same | The rest                                                                                          |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| DVinyl                 | 46 of 46       |                                                                                                   |
+| DynamoDB Admin         | 30 of 30       |                                                                                                   |
+| Skyport                | 96 of 100      | width of a missing logo (2), the app's own request counter (2); some runs catch its 0.7 s spinner |
+| UniFi Voucher          | 37 of 38       | 4 px on `/voucher/v2`, a page without a doctype                                                   |
+| Airlink                | 77 of 86       | who counts as online (5), live CPU numbers (2), `/credits` waits for the internet (2)             |
+| TradeByte              | 52 of 56       | names in the app's own error page (2), an invisible `<title>` (2)                                 |
+| StreamFlow             | 24 of 25       | the width of a random user id; some runs catch an animation                                       |
+| Shop                   | 16 of 18       | a button's hover colour (2)                                                                       |
+| Forum                  | 34 of 35       | Back to a sent form doesn't fill it in again                                                      |
+| NutriKenya             | 46 of 48       | a hundredth of a pixel, rounded to 1 px (2)                                                       |
+| **Next.js** Forum      | 35 of 35       |                                                                                                   |
+| **Next.js** NutriKenya | 46 of 48       | the same rounding                                                                                 |
+
+- **Left out of the Next.js comparison:** the two invisible elements Next.js adds to every page. The forum's rate limit was off in both apps: the test clicks faster than it allows.
+- **The safety net, in Chrome:** a page broken on purpose came back as the EJS page, by address, by a link and after a reload, with Vite and with Next.js.
+- **Random templates:** 1,500 converted, all proven.
+- **Not proven:** about 220 parts of pages that no test data reached, most of them in DVinyl. The report lists them by line.
+- **Not tested in a browser:** the other ten unseen apps; the eight big apps with Next.js; Firefox and WebKit on this code.
+- **TS concepts learned:** `WeakSet` of AST nodes, literal unions as levels, a typed `this`, `getDerivedStateFromError`, seeded random numbers, an allow-list next to a type.
+- **Open questions:** none.
+- **Next task:** the user's yes for push, merge and 0.1.4.
 
 ### 2027-01-02: apps the tool had never seen, and holes in the proof
 

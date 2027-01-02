@@ -38,6 +38,14 @@
 - **More HTML mistakes** are read as browsers read them: `</form>` in the wrong place, elements in a table that don't belong there, `</p>` without a `<p>`. `<a>` typed for `</a>` is pointed out.
 - `break` in a loop, loops that count down, and the usual `for (; i <= last && i <= pages; i++)` pagination.
 - **Fixed:** `javascript:` links did nothing but give an error; `<select value="…">` chose an option that the old page didn't.
+- **A page that fails in the browser becomes the old EJS page.** The server sends it instead of an empty page, and logs which page it was.
+- **The report lists what no test data reached**, by file and line. Those parts aren't proven, and the tool now looks much harder for data that gets there.
+- **Functions on the server take objects:** `itemImageUrl(item)`, `t(key, { count })`, and functions that objects bring along (`item.plugin.cover(item)`).
+- **Less data leaves the server:** `JSON.stringify(rows.filter(…))` sends only the rows the old page had, and something that's only asked about (`if (user)`) goes as `true`.
+- **Fixed: a boolean or a list in a variable** (`const on = a > b; <%= on %>`) printed nothing, and `maxlength` without a value became `NaN`.
+- Pages of routes made in a loop were left out without a word. They're converted now.
+- Random ids, lookup tables with a default, `Map`s and groups the template makes, partial paths in a constant, data called `key` or `ref`.
+- **Next.js:** some apps didn't build, a 404 page was sent as 200, and some pages were drawn twice. The README says how to keep rate limits per visitor working.
 
 ## 0.1.3
 
