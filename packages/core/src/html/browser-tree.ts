@@ -46,6 +46,81 @@ function rowsOf(n: Node, of: NodesOf, depth: number): Rows {
   }
 }
 
+const TABLE_PARTS = /^(table|thead|tbody|tfoot|tr)$/;
+/** What a table may hold directly, or has rules of its own (a <form>). */
+const IN_TABLE =
+  /^(caption|colgroup|col|thead|tbody|tfoot|tr|td|th|script|style|template|input|form)$/;
+
+/** `<table><div>…</div><tr>`: a browser puts the <div> before the table. */
+export function withStraysMoved(nodes: readonly Node[]): Node[] {
+  return nodes.flatMap((n): Node[] => {
+    switch (n.kind) {
+      case "element": {
+        const children = withStraysMoved(n.children);
+        if (n.tag.toLowerCase() !== "table") return [{ ...n, children }];
+        const strays: Node[] = [];
+        const rest = takeStrays(children, strays);
+        return [...strays, { ...n, children: rest }];
+      }
+      case "if":
+        return [
+          {
+            ...n,
+            then: withStraysMoved(n.then),
+            ...(n.else ? { else: withStraysMoved(n.else) } : {}),
+          },
+        ];
+      case "loop":
+        return [{ ...n, body: withStraysMoved(n.body) }];
+      case "text":
+      case "expr":
+      case "include":
+      case "code":
+        return [n];
+      default:
+        return assertNever(n);
+    }
+  });
+}
+
+/** The children that stay; the others go to `strays`, in order. */
+function takeStrays(children: readonly Node[], strays: Node[]): Node[] {
+  return children.flatMap((n): Node[] => {
+    if (isStray(n)) {
+      strays.push(n);
+      return [];
+    }
+    if (n.kind === "element" && TABLE_PARTS.test(n.tag.toLowerCase()))
+      return [{ ...n, children: takeStrays(n.children, strays) }];
+    return [n];
+  });
+}
+
+/** An element that can't be there, or an if/loop with nothing else in it. */
+function isStray(n: Node): boolean {
+  switch (n.kind) {
+    case "element":
+      return !IN_TABLE.test(n.tag.toLowerCase());
+    case "if":
+      return onlyStrays([...n.then, ...(n.else ?? [])]);
+    case "loop":
+      return onlyStrays(n.body);
+    case "text":
+    case "expr":
+    case "include":
+    case "code":
+      return false;
+    default:
+      return assertNever(n);
+  }
+}
+
+const onlyStrays = (nodes: readonly Node[]): boolean =>
+  nodes.some(isStray) &&
+  nodes.every(
+    (n) => isStray(n) || (n.kind === "text" && n.value.trim() === ""),
+  );
+
 /** Put a <tbody> around rows that stand directly in a <table>. */
 export function withTableBodies(nodes: readonly Node[], of: NodesOf): Node[] {
   return mapElements(nodes, (n) =>

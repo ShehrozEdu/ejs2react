@@ -408,7 +408,7 @@ describe("a partial chosen by name", () => {
 
   it("is refused when nothing says which templates it can be", async () => {
     for (const code of [
-      "include(name)",
+      "include(a + b)",
       "include('none/' + x)",
       "include('widgets/' + pick())",
     ]) {
@@ -1165,10 +1165,9 @@ describe("HTML mistakes browsers forgive (ADR-065)", () => {
     expect(repairs).toHaveLength(1);
   });
 
-  it("not in a loop, not in a partial, not for <p>, <b> or a table", async () => {
+  it("not in a loop, not in a partial, not for <b> or a table", async () => {
     for (const source of [
       "<div><% xs.forEach(x => { %></div><% }) %>",
-      "<i>a</i></p>",
       "<div><b>a</div>",
       "<table><tr><td><div>a</td></tr></table>",
     ]) {

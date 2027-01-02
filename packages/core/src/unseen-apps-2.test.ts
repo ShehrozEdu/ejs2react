@@ -6,12 +6,14 @@ import { convertTemplate } from "./convert";
 async function convert(
   files: Record<string, string>,
   datasets?: { name: string; data: Record<string, unknown> }[],
+  given?: readonly string[],
 ) {
   const r = await convertTemplate({
     entry: "a.ejs",
     load: (p) => files[p],
     list: (dir) => Object.keys(files).filter((p) => p.startsWith(dir)),
     ...(datasets ? { datasets } : {}),
+    given: (name) => (name === "body" ? given : undefined),
   });
   if (!r.ok) throw new Error(`${r.error.code} ${r.error.message}`);
   const code = r.value.files.map((f) => f.component.code).join("\n");
@@ -170,5 +172,78 @@ describe("loops that stop, or go on", () => {
     await expect(
       convert({ "a.ejs": `${pages}<p><%= i %></p>` }),
     ).rejects.toThrow("UNSUPPORTED_BLOCK");
+  });
+});
+
+describe("a layout that includes its page by name: include(body)", () => {
+  const files = {
+    "a.ejs": `<html><body><%- include("nav") %><main class="<%= body.startsWith("admin/") ? "admin" : "" %>"><%- include(body) %></main></body></html>`,
+    "nav.ejs": "<nav><%= site %></nav>",
+    "home.ejs":
+      "<h1><%= title %></h1><% topics.forEach((t) => { %><p><%= t.name %></p><% }) %>",
+    "about.ejs": "<h2>About <%= title %></h2>",
+    "admin/users.ejs":
+      "<% users.forEach((u) => { %><i><%= u.email %></i><% }) %>",
+    "other.ejs": "<html><body>its own page</body></html>",
+  };
+
+  const names = ["about", "admin/users", "home"];
+
+  it("nobody knows what it can be: refused, not guessed", async () => {
+    await expect(convert(files)).rejects.toThrow("which ones it can be");
+  });
+
+  it("is the pages the app gives it, and each of them is proven", async () => {
+    const out = await convert(files, undefined, names);
+    expect(out.report?.verified, JSON.stringify(out.report?.results)).toBe(
+      true,
+    );
+    expect([...out.templates].sort()).toEqual([
+      "a.ejs",
+      "about.ejs",
+      "admin/users.ejs",
+      "home.ejs",
+      "nav.ejs",
+    ]);
+    for (const body of ["about", "admin/users", "home"])
+      expect(out.code).toContain(`body === "${body}"`);
+  });
+
+  it("a page that is different in React isn't missed", async () => {
+    const out = await convert(
+      {
+        ...files,
+        "about.ejs": "<p><b>x<pre>y</pre></b></p>",
+      },
+      undefined,
+      names,
+    );
+    expect(out.report?.verified).toBe(false);
+  });
+});
+
+describe("elements where HTML doesn't allow them: where a browser puts them", () => {
+  it.each([
+    [
+      "a link in a link",
+      `<div><a href="#" class="n"> <a href="/c">c</a> </a><a href="/u">u</a></div>`,
+    ],
+    ["a <center> in a <p>", "<div><p>a<center>b</center></p>c</div>"],
+    [
+      "a <div> in a table",
+      `<div>x<table><div><i><%= a %></i></div><thead><tr><th>h</th></tr></thead><tbody><% xs.forEach((x) => { %><tr><td><%= x %></td></tr><% }) %></tbody></table></div>`,
+    ],
+    [
+      "words for an empty table",
+      `<table><tbody><% if (xs.length === 0) { %><p>None</p><% } %><% xs.forEach((x) => { %><tr><td><%= x %></td></tr><% }) %></tbody></table>`,
+    ],
+  ])("%s", async (_, source) => {
+    await proven(source);
+  });
+
+  it("where it depends on too much, it says so instead", async () => {
+    const out = await convert({ "a.ejs": "<p><b>x<pre>y</pre></b></p>" });
+    expect(out.report?.verified).toBe(false);
+    expect(JSON.stringify(out.report)).toContain("INVALID_NESTING");
   });
 });

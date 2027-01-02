@@ -26,6 +26,7 @@ import { err, ok, type Result } from "./result";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
 import {
   expandDynamicIncludes,
+  type GivenTexts,
   type ListTemplates,
 } from "./parsers/dynamic-include";
 import {
@@ -36,7 +37,11 @@ import {
 } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
 import { longNames, usesAlpine } from "./html/alpine";
-import { withFirstTitle, withTableBodies } from "./html/browser-tree";
+import {
+  withFirstTitle,
+  withStraysMoved,
+  withTableBodies,
+} from "./html/browser-tree";
 import {
   layoutName,
   layoutPath as findLayout,
@@ -65,6 +70,8 @@ import { majorOf, REACT_19, type ReactRuntime } from "./verify/render-react";
 /** Reads a template by "/"-separated path; `undefined` if it doesn't exist. */
 export type LoadTemplate = (path: string) => string | undefined;
 
+export type { GivenTexts };
+
 export type ConvertInput = {
   /** Path of the page template, e.g. "views/index.ejs". */
   entry: string;
@@ -74,6 +81,8 @@ export type ConvertInput = {
    * (`include('widgets/' + type)`); without it such a page is refused.
    */
   list?: ListTemplates;
+  /** What the app's own code gives a name, for `include(body)` (ADR-076). */
+  given?: GivenTexts;
   /** Data to verify with. Default: generated from the inferred props. */
   datasets?: readonly Dataset[];
   /** Set to false to skip rendering and diffing. */
@@ -166,6 +175,7 @@ export async function convertTemplate(
     input.load,
     new Set(layouts.keys()),
     input.list,
+    input.given,
   );
   // One `</div>` too many in a page closes its layout's: read them together
   const unsure = alone.ok
@@ -177,7 +187,8 @@ export async function convertTemplate(
     // Splicing didn't balance the page. The same mistake in a partial alone:
     // it's made there. Else (a footer that closes <body>) it's in the page.
     if (attempt.error.code === "UNBALANCED_HTML") {
-      const mistake = (e: Issue): string => e.message.replace(/line \d+/, "");
+      const mistake = (e: Issue): string =>
+        e.message.replaceAll(/line \d+/gi, "");
       for (const own of layouts.values())
         if (own && mistake(own) === mistake(attempt.error))
           return err({
@@ -209,6 +220,7 @@ export async function convertTemplate(
         handlebars ? [] : findLayoutPartials(layoutPath, input.load).keys(),
       ),
       input.list,
+      input.given,
     );
     if (!wrapped.ok) return wrapped;
     const page = parsed.get(entry);
@@ -266,7 +278,10 @@ export async function convertTemplate(
       parsed.get(file.includes.get(included) ?? "")?.nodes;
     parsed.set(path, {
       ...file,
-      nodes: withFirstTitle(withTableBodies(file.nodes, nodesOf), nodesOf),
+      nodes: withFirstTitle(
+        withTableBodies(withStraysMoved(file.nodes), nodesOf),
+        nodesOf,
+      ),
     });
   }
 
@@ -580,6 +595,7 @@ function pageInLayout(
     load,
     new Set(findLayoutPartials(entry, load).keys()),
     input.list,
+    input.given,
   );
   if (!graph.ok) return undefined;
   // The proof renders the two files as they are. Lines in the joined text
@@ -597,6 +613,7 @@ function parseGraph(
   load: LoadTemplate,
   layouts: ReadonlySet<string>,
   list: ListTemplates | undefined,
+  given: GivenTexts | undefined,
 ): Result<Graph, Issue> {
   const parsed = new Map<string, Parsed>();
   const sources: Record<string, string> = {};
@@ -628,7 +645,9 @@ function parseGraph(
         ? { repair: (i: Issue) => repairs.push({ ...i, file: path }) }
         : {}),
     });
-    const nodes = own.ok ? expandDynamicIncludes(own.value, path, list) : own;
+    const nodes = own.ok
+      ? expandDynamicIncludes(own.value, path, list, given)
+      : own;
     if (!nodes.ok)
       return err({ ...nodes.error, file: nodes.error.file ?? path });
 

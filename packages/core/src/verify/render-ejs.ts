@@ -90,7 +90,8 @@ export function renderEjs(
 /** `include("x"` or `include('x'` with a literal path. */
 const INCLUDE_CALL = /\binclude\(\s*(['"`])([^'"`$]+)\1(?!\s*\+)/g;
 /** `include('widgets/' + type` or `` include(`widgets/${type}` ``: a computed path. */
-const COMPUTED_INCLUDE = /\binclude\(\s*(?=(['"])[^'"]*\1\s*\+|`[^`]*\$\{)/g;
+const COMPUTED_INCLUDE =
+  /\binclude\(\s*(?=(['"])[^'"]*\1\s*\+|`[^`]*\$\{|[A-Za-z_$][\w$.]*\s*[,)])/g;
 
 /**
  * `include('partials/x')` inside views/a.ejs → `include('/views/partials/x.ejs')`.

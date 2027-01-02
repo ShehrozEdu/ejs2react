@@ -46,6 +46,8 @@ export type IssueCode =
   | "REACT_RENDER_FAILED"
   /** Something (a helper) reads a field that isn't in the page's props. */
   | "UNDETECTED_FIELD"
+  /** An element where HTML doesn't allow it: a browser moves it, React doesn't. */
+  | "INVALID_NESTING"
   /** `tsc` found a type error in the generated TSX (cli). */
   | "TYPE_ERROR"
   /** Checking a hand-written component: no data given, and none can be inferred. */

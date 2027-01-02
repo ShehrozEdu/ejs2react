@@ -73,11 +73,13 @@ it("a script after </body>, with a <div> still open: it goes in the div", async 
   expect(warnings).toContain("REPAIRED_HTML");
 });
 
-it("a </li> or </span> that closes nothing is ignored; </p> isn't", async () => {
+it("a </li> or </span> that closes nothing is ignored; </p> makes an empty paragraph", async () => {
   expect((await page(`<ul><li>a</li></li></ul><i>x</i></span>`)).proven).toBe(
     true,
   );
-  await expect(page(`<div>a</p></div>`)).rejects.toThrow("UNBALANCED_HTML");
+  const { proven, code } = await page(`<div>a</p></div>`);
+  expect(proven).toBe(true);
+  expect(code).toMatch(/<p \/>|<p><\/p>/);
 });
 
 it("preload links in any order; a comment in a style attribute", async () => {

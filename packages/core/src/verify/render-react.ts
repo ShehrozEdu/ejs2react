@@ -15,6 +15,8 @@ export type ComponentModules = Readonly<Record<string, string>>;
 
 export type ReactRender = {
   html: string;
+  /** The same without what raw HTML holds: only React's own elements. */
+  outline: string;
   /** console.error output from React */ warnings: string[];
 };
 
@@ -121,6 +123,29 @@ function refuseEval(source: ts.SourceFile): void {
   visit(source);
 }
 
+/** The JSX functions, leaving out raw HTML when asked. */
+function withOutline(jsxRuntime: unknown, on: () => boolean): unknown {
+  if (typeof jsxRuntime !== "object" || jsxRuntime === null) return jsxRuntime;
+  const wrap =
+    (make: (...args: unknown[]) => unknown) =>
+    (type: unknown, props: object, ...rest: unknown[]) =>
+      on() &&
+      typeof type === "string" &&
+      type !== "script" &&
+      type !== "style" &&
+      "dangerouslySetInnerHTML" in props
+        ? make(type, { ...props, dangerouslySetInnerHTML: undefined }, ...rest)
+        : make(type, props, ...rest);
+  return Object.fromEntries(
+    Object.entries(jsxRuntime).map(([name, value]: [string, unknown]) => [
+      name,
+      typeof value === "function"
+        ? wrap(value as Parameters<typeof wrap>[0])
+        : value,
+    ]),
+  );
+}
+
 export function renderReact(
   entry: string,
   modules: ComponentModules,
@@ -131,6 +156,8 @@ export function renderReact(
     Object.entries(modules).map(([p, s]) => [normalizePath(p), s]),
   );
   const cache = new Map<string, ModuleRecord>();
+  let outlining = false;
+  const jsxRuntime = withOutline(runtime.jsxRuntime, () => outlining);
 
   const load = (path: string): ModuleRecord => {
     const cached = cache.get(path);
@@ -155,7 +182,7 @@ export function renderReact(
     cache.set(path, record);
     const require = (spec: string): unknown => {
       if (spec === "react") return runtime.React;
-      if (spec === "react/jsx-runtime") return runtime.jsxRuntime;
+      if (spec === "react/jsx-runtime") return jsxRuntime;
       // Sanitizing isn't part of the proof (ADR-042): it only removes what's
       // dangerous, which the test data doesn't hold, and it needs a DOM
       if (spec === "dompurify")
@@ -214,7 +241,8 @@ export function renderReact(
       throw new Error(
         "drawn a second time with the same props, it shows something else. It probably changes its props (a sort, a push): change a copy.",
       );
-    return ok({ html, warnings });
+    outlining = true;
+    return ok({ html, outline: draw(), warnings });
   } catch (e: unknown) {
     return err({
       code: "REACT_RENDER_FAILED",

@@ -8,6 +8,7 @@
 import { posix } from "node:path";
 import { err, ok, type Result } from "@ejs2react/core";
 import { findHelpers, type AppHelper } from "./helpers";
+import { findGivenTexts, type GivenTexts } from "./given";
 import { findLayouts, type AppLayouts } from "./layouts";
 import {
   folderPath,
@@ -76,6 +77,8 @@ export type AppScan = {
   staticDirs: { mount: string; dir: string }[];
   port: number;
   routes: ScannedRoute[];
+  /** The fixed texts its res.render calls give each view. */
+  given: GivenTexts;
   /** Functions in `app.locals` (formatDate…): moved to the browser when they can be. */
   helpers: AppHelper[];
   /** Set when the app uses express-ejs-layouts. */
@@ -545,10 +548,10 @@ export function scanApp(
       });
   }
 
-  const layouts = findLayouts(
-    [...models].filter(([p]) => !isTest(p)).map(([, m]) => m.parsed.program),
-    settings,
-  );
+  const programs = [...models]
+    .filter(([p]) => !isTest(p))
+    .map(([, m]) => m.parsed.program);
+  const layouts = findLayouts(programs, settings);
   return ok({
     entry: main.file,
     startFile,
@@ -562,6 +565,7 @@ export function scanApp(
     staticDirs,
     port,
     routes,
+    given: findGivenTexts(programs),
     helpers: findHelpers(mainModel.parsed, main.name, {
       resolve: resolveSpec,
       get: (path) => models.get(path)?.parsed,

@@ -11,6 +11,7 @@ import {
   normalizeHtml,
   type NormalizeOptions,
 } from "./normalize";
+import { movedByBrowser } from "./nesting";
 import { isHandlebars } from "../parsers/hbs/parse";
 import { renderEjs, type TemplateFiles } from "./render-ejs";
 import { renderHandlebars } from "./render-hbs";
@@ -160,6 +161,18 @@ export function verify(input: VerifyInput): VerifyReport {
         name: d.name,
         status: "react-failed",
         issue: neu.error,
+        ejsHtml: old.value,
+      };
+
+    const moved = movedByBrowser(neu.value.outline);
+    if (moved !== undefined)
+      return {
+        name: d.name,
+        status: "react-failed",
+        issue: {
+          code: "INVALID_NESTING",
+          message: `${moved}: a browser that reads the old page puts it somewhere else, and React doesn't. Fix the HTML in the template.`,
+        },
         ejsHtml: old.value,
       };
 

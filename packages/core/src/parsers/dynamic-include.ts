@@ -5,6 +5,9 @@
 //
 //   widget.type === "chart" ? <Chart … /> : widget.type === "stats" ? <Stats … /> …
 //
+// With only a name (`include(body)` in a layout): the pages the app's own
+// code gives it there, when they're all written out (ADR-076).
+//
 // With two names (`'content/' + locale + '/' + page`): an if in an if.
 
 import { parseExpressionAt, type Expression } from "acorn";
@@ -17,19 +20,23 @@ import { err, ok, type Result } from "../result";
 /** The templates in a folder and the folders in it, as full paths. */
 export type ListTemplates = (dir: string) => readonly string[];
 
+/** The fixed texts the app gives a name, when it never gives anything else. */
+export type GivenTexts = (name: string) => readonly string[] | undefined;
+
 /** Replace every computed include by an if chain; an error when it can't be. */
 export function expandDynamicIncludes(
   nodes: readonly Node[],
   file: string,
   list: ListTemplates | undefined,
+  given: GivenTexts | undefined,
 ): Result<Node[], Issue> {
   const out: Node[] = [];
   const inside = (children: readonly Node[]) =>
-    expandDynamicIncludes(children, file, list);
+    expandDynamicIncludes(children, file, list, given);
   for (const n of nodes) {
     switch (n.kind) {
       case "expr": {
-        const r = expand(n, file, list);
+        const r = expand(n, file, list, given);
         if (!r.ok) return r;
         out.push(r.value);
         break;
@@ -74,6 +81,7 @@ function expand(
   n: NodeOf<"expr">,
   file: string,
   list: ListTemplates | undefined,
+  given: GivenTexts | undefined,
 ): Result<Node, Issue> {
   const call = includeCall(n.code);
   if (!call) return ok(n);
@@ -91,6 +99,7 @@ function expand(
     );
   const before = name.texts[0] ?? "";
   const folder = joinPath(dirname(file), before.replace(/[^/]*$/, ""));
+  const any = name.texts.every((t) => t === ""); // include(body)
   const last = name.texts.at(-1) ?? "";
   const pattern = new RegExp(
     `^${[
@@ -101,14 +110,21 @@ function expand(
       .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
       .join("([^/]+)")}$`,
   );
+  const body = any ? given?.(name.values[0] ?? "") : undefined;
+  if (any && !body?.length)
+    return refuse(
+      "nothing in the app's code says which ones it can be (a fixed name in each res.render)",
+    );
   /** For each template it can be: the name each value has then. */
-  const found = (list?.(folder) ?? [])
-    .map((t) => normalizePath(t))
-    .filter((t) => t !== normalizePath(file))
-    .flatMap((t) => {
-      const m = pattern.exec(t.slice(folder === "" ? 0 : folder.length + 1));
-      return m ? [m.slice(1)] : [];
-    });
+  const found =
+    body?.map((t) => [t]) ??
+    (list?.(folder) ?? [])
+      .map((t) => normalizePath(t))
+      .filter((t) => t !== normalizePath(file))
+      .flatMap((t) => {
+        const m = pattern.exec(t.slice(folder === "" ? 0 : folder.length + 1));
+        return m ? [m.slice(1)] : [];
+      });
   if (found.length === 0)
     return refuse(`no template matches it (looked in ${folder || "."}/)`);
   const options = name.values.map((_, i) =>
@@ -208,8 +224,10 @@ function nameParts(path: {
     return true;
   };
   if (!visit(path.ast)) return undefined;
-  // include(name): it could be any template, so nothing is known
-  if (values.length === 0 || texts[0] === "") return undefined;
+  if (values.length === 0) return undefined;
+  // include(a + '/' + b): it could be any template, so nothing is known
+  if (texts[0] === "" && (values.length > 1 || texts[1] !== ""))
+    return undefined;
   // a + b, a + '-' + b: where one ends and the other begins can't be seen
   if (texts.slice(1, -1).some((t) => !t.includes("/") || t.includes("..")))
     return undefined;

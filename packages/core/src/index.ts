@@ -79,6 +79,7 @@ export type {
   ConvertedFile,
   ConvertInput,
   ConvertResult,
+  GivenTexts,
   LoadTemplate,
 } from "./convert";
 export { combineShapes } from "./infer/types";

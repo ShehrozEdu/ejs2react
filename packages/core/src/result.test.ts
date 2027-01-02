@@ -71,6 +71,7 @@ describe("Issue", () => {
       | "UNSUPPORTED_EJS_POSITION"
       | "INCLUDE_NOT_FOUND"
       | "UNDETECTED_FIELD"
+      | "INVALID_NESTING"
       | "RAW_HTML"
       | "INLINE_EVENT_HANDLER"
       | "REPAIRED_HTML"

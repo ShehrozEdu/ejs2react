@@ -60,6 +60,8 @@ const OPTIONAL_END = new Set([
 ]);
 /** Opening the key closes these elements if they're on top of the stack. */
 const AUTO_CLOSE: Record<string, readonly string[]> = {
+  // a link can't be in a link: `<a class="nav"><a href="/cart">`
+  a: ["a"],
   li: ["li"],
   dt: ["dt", "dd"],
   dd: ["dt", "dd"],
@@ -78,9 +80,14 @@ const CLOSES_P = new Set([
   "article",
   "aside",
   "blockquote",
+  "center",
+  "details",
+  "dialog",
+  "dir",
   "div",
   "dl",
   "fieldset",
+  "figcaption",
   "figure",
   "footer",
   "form",
@@ -159,6 +166,7 @@ const CLOSED_WITH: ReadonlySet<string> = new Set([
   "span",
 ]);
 const FORM: ReadonlySet<string> = new Set(["form"]);
+const PARAGRAPH: ReadonlySet<string> = new Set(["p"]);
 /** A `</form>` in one of these doesn't see the form around it. */
 const FORM_ENDS_AT: ReadonlySet<string> = new Set([
   "caption",
@@ -1051,6 +1059,18 @@ class SequenceBuilder {
     if (tag === "html" && this.ended.size > 0) return;
     if (i < 0) {
       if (
+        tag === "p" &&
+        this.repaired(
+          tag,
+          "</p> closes nothing: the <p> ended before it, at an element that can't be in one. Browsers make an empty paragraph here, and so does the React page.",
+          loc,
+          PARAGRAPH,
+        )
+      ) {
+        this.append({ kind: "element", tag, attrs: [], children: [], loc });
+        return;
+      }
+      if (
         this.repaired(
           tag,
           `</${tag}> closes nothing: there is one too many, or an opening <${tag}> is missing. Browsers ignore it, and so does the React page.`,
@@ -1138,8 +1158,12 @@ class SequenceBuilder {
     return last &&
       last.tag !== closing &&
       last.attrs.length === 0 &&
-      this.stack.at(-2)?.tag === last.tag
-      ? ` Line ${last.loc.line} has \`<${last.tag}>\` where \`</${last.tag}>\` was most likely meant: with that one character in the template, this page converts.`
+      this.stack
+        .at(-2)
+        ?.children.some(
+          (n) => n.kind === "element" && n !== last && n.tag === last.tag,
+        )
+      ? ` Line ${last.loc.line} has \`<${last.tag}>\` where \`</${last.tag}>\` was most likely meant. Fix that one character and convert again.`
       : "";
   }
 

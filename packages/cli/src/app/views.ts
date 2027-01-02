@@ -14,6 +14,7 @@ import {
   type ConvertResult,
   type Dataset,
   type Frame,
+  type GivenTexts,
   type RawHtml,
   type ReactRuntime,
   type Issue,
@@ -108,6 +109,7 @@ function isLayout(template: string, root: string): boolean {
  */
 function includedTemplates(
   templates: ReadonlyMap<string, string>,
+  given: (template: string) => GivenTexts,
 ): Set<string> {
   const out = new Set<string>();
   for (const [path, source] of templates) {
@@ -118,6 +120,12 @@ function includedTemplates(
       }
       continue;
     }
+    // include(body): the pages the app gives it
+    for (const m of source.matchAll(/\binclude\(\s*([\w$]+)\s*[,)]/g))
+      for (const name of given(path)(m[1] ?? "") ?? []) {
+        const file = resolveIncludePath(path, name);
+        if (templates.has(file)) out.add(file);
+      }
     // include('widgets/' + type): any template in that folder
     for (const m of source.matchAll(
       /\binclude\(\s*(?:(['"])([^'"]*\/)[^'"]*\1\s*\+|`([^`$]*\/)[^`$/]*\$\{)/g,
@@ -203,7 +211,16 @@ export async function convertViews(
   // Handlebars partials: the layout wraps pages, not the partials it (or a
   // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
   // component that renders itself forever.
-  const included = includedTemplates(templates);
+  const fileOf = (view: string) =>
+    resolveView(view, scan, (p) => templates.has(p));
+  const given = (template: string): GivenTexts => {
+    const calls = [...scan.given].filter(([v]) => fileOf(v) === template);
+    return (name) => {
+      const texts = calls.map(([, names]) => names.get(name));
+      return texts.every((t) => t != null) ? texts.flat() : undefined;
+    };
+  };
+  const included = includedTemplates(templates, given);
   // what the helpers read from the data they're given is data the page needs
   const helpers = Object.fromEntries(
     scan.helpers
@@ -218,8 +235,6 @@ export async function convertViews(
       ]),
   );
   const real = realHelpers(scan.helpers);
-  const fileOf = (view: string) =>
-    resolveView(view, scan, (p) => templates.has(p));
   // express-ejs-layouts: the files that are layouts, and each page's one
   const { layouts } = scan;
   const frames = new Set(layouts ? [...layoutNames(layouts)].map(fileOf) : []);
@@ -265,6 +280,7 @@ export async function convertViews(
         [...templates.keys()].filter(
           (p) => dir === "" || p.startsWith(`${dir}/`),
         ),
+      given: given(template),
       shell: "fragment",
       helpers,
       realHelpers: real,
