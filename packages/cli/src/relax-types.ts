@@ -196,6 +196,8 @@ function valueOf(n: ts.Node): ts.Expression | undefined {
   if (ts.isJsxExpression(n)) return n.expression;
   // { ...x }: the error is on all of it
   if (ts.isSpreadAssignment(n)) return n.expression;
+  // Math.max(...xs)
+  if (ts.isSpreadElement(n)) return n.expression;
   // <Card {...props} />: the error is on `Card`
   if (ts.isJsxOpeningLikeElement(parent) && parent.tagName === n)
     return parent.attributes.properties.find(ts.isJsxSpreadAttribute)

@@ -166,6 +166,7 @@ class Tracker {
     this.own = new WeakSet(); // our proxies
     this.raws = new WeakMap(); // proxy → raw
     this.last = undefined; // what was read last
+    this.printed = new Set(); // every text and number EJS printed
   }
 
   /**
@@ -173,6 +174,8 @@ class Tracker {
    * or a list in another way: remember which field it came from.
    */
   print(value) {
+    if (typeof value === "string" || typeof value === "number")
+      this.printed.add(String(value));
     if (typeof value === "boolean") {
       const { last } = this;
       if (last?.value === value) last.reads.printed.add(last.key);
@@ -462,7 +465,8 @@ function readBy(ejs, entry, files, data, options = {}) {
     Object.assign(own, layoutLocals(html, files.frame.takes));
     html = render(files.frame.path);
   }
-  return { html, reads: tracker.reads, calls: tracker.calls };
+  const { reads, calls, printed: texts } = tracker;
+  return { html, reads, calls, printed: texts };
 }
 
 // What express-ejs-layouts gives a layout (the same as in the proof:
@@ -510,12 +514,13 @@ class HiddenError extends AnswerError {}
  * The answers the page got from its server-only functions, for the browser
  * to look up. Only what this page asked, for this request; never the function.
  * - `wanted`: "t" or "i18n.t" → what the page does with its answers
- * - `calls`, `reads`, `html`: from `readBy`
+ * - `calls`, `reads`, `html`, `printed`: from `readBy`
  * - `seals`: the placeholders the data got (`sealFields`)
  * The browser gets { t: { '["login.title"]': ["Sign in"] } }. An answer sits
  * in a list, so that undefined ([]) isn't taken for null.
  */
-function takeAnswers(data, wanted, { calls, reads, html }, seals) {
+function takeAnswers(data, wanted, { calls, reads, html, printed }, seals) {
+  const page = { html, printed };
   const texts = {}; // path → key → [answer]
   const lists = {}; // path → key → copies of what it gave
   const types = { ...wanted };
@@ -549,7 +554,7 @@ function takeAnswers(data, wanted, { calls, reads, html }, seals) {
   for (const all of [texts, lists])
     for (const [path, found] of Object.entries(all))
       all[path] = found.flatMap(([key, answer]) =>
-        sealKeys(key, names[path], types[path], seals, html).map((k) => [
+        sealKeys(key, names[path], types[path], seals, page).map((k) => [
           k,
           answer,
         ]),
@@ -618,7 +623,7 @@ const goesIn = ({ shownAt, texts, near }) => ({
 function takeText(path, type, answer, seals) {
   if (answer === undefined) return [];
   if (type.sealed) return [seals.of(answer)];
-  if (type.raw) seals.raw.add(wireJson(answer));
+  seals.note(answer, type);
   // EJS prints true as "true", React prints nothing. Fine when the page
   // only tests it; "unknown": it may do either.
   if (typeof answer === "boolean" && type.kind !== "boolean") {
@@ -641,6 +646,14 @@ class Seals {
     this.known = new Map();
     /** Values the browser has as they are, as JSON. */
     this.raw = new Set();
+    /** …and those the page's own code needs, as names of fields. */
+    this.keys = new Set();
+  }
+
+  /** The browser gets this one as it is. */
+  note(value, type) {
+    if (type.raw) this.raw.add(wireJson(value));
+    if (type.key) this.keys.add(wireJson(value));
   }
 
   /** What's empty stays: the page may test whether it's there. */
@@ -675,7 +688,7 @@ function sealValue(value, type, seals, trees) {
     }
     return seals.of(value);
   }
-  if (type.raw) seals.raw.add(wireJson(value));
+  seals.note(value, type);
   if (value === null || typeof value !== "object" || type.whole) return value;
   if (type.kind === "self")
     return trees[type.id]
@@ -691,8 +704,7 @@ function sealValue(value, type, seals, trees) {
   if (type.kind !== "object") return value;
   // nothing in a lookup table is ever sealed
   if (type.index) {
-    if (type.index.raw)
-      for (const v of Object.values(value)) seals.raw.add(wireJson(v));
+    for (const v of Object.values(value)) seals.note(v, type.index);
     return value;
   }
   if (type.id) trees = { ...trees, [type.id]: type };
@@ -704,7 +716,7 @@ function sealValue(value, type, seals, trees) {
  * something the old page showed this visitor: `gravatar(user.email)` prints
  * a hash, and the address may not leave the server for it.
  */
-function sealKeys(key, path, type, seals, html) {
+function sealKeys(key, path, type, seals, page) {
   if (!type.sealedAt && !type.shownAt) return [key];
   const args = JSON.parse(key);
   const sealedAt = new Set(type.sealedAt);
@@ -717,13 +729,14 @@ function sealKeys(key, path, type, seals, html) {
     const only = !type.shownAt?.includes(i);
     const hidden = sealedAt.has(i) && (only || seals.known.has(json));
     // …as it does when the template says it itself (`x || "/none.png"`)
-    const own = type.texts?.[i]?.includes(json);
+    // …or reads a field of that name with it (`item[field.name]`)
+    const own = type.texts?.[i]?.includes(json) || seals.keys.has(json);
     const open = own || (!only && (!hidden || seals.raw.has(json)));
     if (
       open &&
       !own &&
-      !isShown(args[i], html) &&
-      !isNextToShown(args[i], type.near?.[i], html)
+      !isShown(args[i], page) &&
+      !isNextToShown(args[i], type.near?.[i], page)
     )
       throw new HiddenError(`${path}(): it's given data the page doesn't show`);
     if (!hidden) continue;
@@ -743,26 +756,29 @@ const ESCAPED = {
   "'": "&#39;",
 };
 
-/** Is all of it in the HTML, as a word of its own? */
-function isShown(value, html) {
+/** Is all of it in the HTML: printed there, or as a word of its own? */
+function isShown(value, page) {
   if (value === null || value === undefined || value === "") return true;
   // yes or no: the page sends what it tests in an if, too
   if (typeof value === "boolean") return true;
   // its number says nothing, nor does the name of a function
   if (isRef(value) || Object.hasOwn(Object(value), NAMED)) return true;
   if (typeof value === "object")
-    return Object.values(value).every((v) => isShown(v, html));
+    return Object.values(value).every((v) => isShown(v, page));
   const text = String(value);
   const escaped = text.replace(/[&<>"']/g, (c) => ESCAPED[c]);
+  const { html, printed } = page;
+  // name="<%= p.type %>Preset": EJS printed it, so the visitor has it
+  if (printed.has(text) && html.includes(escaped)) return true;
   return hasWord(html, escaped) || (escaped !== text && hasWord(html, text));
 }
 
 /** `pageUrl(page - 1)`: the page showed `page`, so this says nothing new. */
-function isNextToShown(value, near, html) {
+function isNextToShown(value, near, page) {
   return (
     Number.isFinite(value) &&
     near !== undefined &&
-    near.some((added) => isShown(value - added, html))
+    near.some((added) => isShown(value - added, page))
   );
 }
 

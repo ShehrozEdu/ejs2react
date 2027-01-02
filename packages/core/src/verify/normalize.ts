@@ -263,14 +263,19 @@ function normalizeAttrs(
     if (BOOLEAN_ATTRIBUTES.has(lower)) out.push([lower, ""]);
     else if (lower === "class")
       out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);
-    else if (lower === "style") out.push([lower, normalizeStyle(value)]);
-    else if (ONE_WORD.test(lower)) out.push([lower, value.trim()]);
+    else if (lower === "style") {
+      const style = normalizeStyle(value);
+      if (style !== "") out.push([lower, style]);
+    } else if (ONE_WORD.test(lower)) out.push([lower, value.trim()]);
     else out.push([lower, value]);
   }
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** "font-size:12px;color: red;" and "font-size: 12px; color: red" are equal. */
+/**
+ * "font-size:12px;color: red;" and "font-size: 12px; color: red" are equal.
+ * A browser ignores `gap: ;`, and React leaves it out. (`--x: ;` does set --x.)
+ */
 function normalizeStyle(css: string): string {
   return css
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -278,10 +283,12 @@ function normalizeStyle(css: string): string {
     .map((d) => {
       const i = d.indexOf(":");
       if (i < 0) return "";
-      return `${d.slice(0, i).trim().toLowerCase()}: ${d
+      const name = d.slice(0, i).trim().toLowerCase();
+      const value = d
         .slice(i + 1)
         .trim()
-        .replace(/\s+/g, " ")}`;
+        .replace(/\s+/g, " ");
+      return value === "" && !name.startsWith("--") ? "" : `${name}: ${value}`;
     })
     .filter((d) => d !== "")
     .join("; ");

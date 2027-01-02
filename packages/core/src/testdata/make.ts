@@ -164,6 +164,11 @@ function simpler(value: unknown, without: readonly RegExp[]): unknown {
           value,
         )
       : value;
+  // what the app's functions give too
+  if (typeof value === "function") {
+    const fn = value as (...args: unknown[]) => unknown;
+    return (...args: unknown[]) => simpler(fn(...args), without);
+  }
   if (Array.isArray(value)) return value.map((v) => simpler(v, without));
   if (value && Object.getPrototypeOf(value) === Object.prototype)
     return Object.fromEntries(

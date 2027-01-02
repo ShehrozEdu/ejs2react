@@ -86,14 +86,13 @@ describe("an object given to code ejs2react can't read", () => {
   it("is opaque: which fields it needs isn't known", () => {
     const s = shape("<%= user.name %><%= describe(user) %>");
     expect(opaqueFields(s)).toEqual([{ path: "user", by: ["describe"] }]);
-    // in a list, and through a helper that can be read
-    expect(
-      opaqueFields(
-        shape("<% for (const u of users) { %><%= u.name %><%= f(u) %><% } %>", {
-          f: { source: "(u) => _.size(u)" },
-        }),
-      ),
-    ).toEqual([{ path: "users[]", by: ["_.size"] }]);
+    // through a helper: that one stays on the server, where it gets all of it
+    const list = shape(
+      "<% for (const u of users) { %><%= u.name %><%= f(u) %><% } %>",
+      { f: { source: "(u) => _.size(u)" } },
+    );
+    expect(opaqueFields(list)).toEqual([]);
+    expect(list.f?.type).toMatchObject({ readsAny: true });
   });
 
   it("not for text and numbers, nor when the helper can be read", () => {

@@ -20,6 +20,11 @@ export type Inferred = InferredKind & Given;
 export type Given = {
   given?: readonly string[];
   open?: boolean;
+  /**
+   * The template itself reads `item[field.name]` with it: the browser needs
+   * it for that, whichever function it's given to as well.
+   */
+  key?: true;
   sealed?: boolean;
   /** …or that it gets the value, where others go as placeholders. */
   raw?: boolean;
@@ -174,6 +179,7 @@ function withGiven(t: Inferred, a: Inferred, b: Inferred): Inferred {
     ...rest,
     ...(given.size > 0 ? { given: [...given] } : {}),
     ...(elsewhere ? { open: true } : {}),
+    ...(given.size > 0 && (a.key || b.key) ? { key: true as const } : {}),
   };
 }
 
@@ -182,6 +188,7 @@ export function withoutEvidence(t: Inferred): Inferred {
   const out = { ...t };
   delete out.given;
   delete out.open;
+  delete out.key;
   return out;
 }
 

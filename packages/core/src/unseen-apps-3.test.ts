@@ -9,8 +9,7 @@ async function convert(files: Record<string, string>) {
   const r = await convertTemplate({
     entry: "views/a.ejs",
     load: (path) => files[path],
-    list: (dir) =>
-      Object.keys(files).filter((f) => f.replace(/\/[^/]*$/, "") === dir),
+    list: (dir) => Object.keys(files).filter((f) => f.startsWith(`${dir}/`)),
   });
   if (!r.ok) throw new Error(r.error.message);
   return r.value;
@@ -224,4 +223,105 @@ it("random on every draw isn't proven", async () => {
       '<% xs.forEach(x => { %><p id="<%= Math.random() %>"><%= x %></p><% }) %>',
   });
   expect(r.report?.verified).toBe(false);
+});
+
+it("no quotes around a value a function gives: tested without spaces too", async () => {
+  const r = await convert({
+    "views/a.ejs":
+      "<% list().forEach(f => { %><input type=\"file\" <%= f.enc ? ('data-enc=\"' + f.enc + '\"') : '' %>><% }) %>",
+  });
+  expect(r.report?.verified, JSON.stringify(r.report)).toBe(true);
+});
+
+it("a table's default, and two of its fields read by name in a callback", async () => {
+  const r = await convert({
+    "views/a.ejs": `<% looks.forEach(look => { const colors = presets[look.colors] || presets.default;
+const vars = ['light', 'dark'].map(mode => { const c = colors[mode]; return \`\${mode}-bg:\${c.bg}\`; }).join(';'); %><i title="<%= vars %>"></i><% }) %>
+<% for (const [key, val] of Object.entries(presets)) { %><b><%= key %><%= val.light.bg %></b><% } %>`,
+  });
+  const types = printShape(r.props);
+  expect(types).toMatch(/default: \{/);
+  expect(types).toMatch(/dark: \{\s*bg: string/);
+  expect(r.report?.verified, JSON.stringify(r.report)).toBe(true);
+});
+
+it("a partial's path kept in a const", async () => {
+  const r = await convert({
+    "views/a.ejs": `<% const path = p.cover ? './' + p.dir + '/' + p.part : ''; %>
+<% if (p.cover) { %><%- include(path, { x: p.title }) %><% } %>`,
+    "views/one/c.ejs": "<b><%= x %></b>",
+    "views/two/c.ejs": "<i><%= x %></i>",
+  });
+  expect(code(r)).toContain('p.dir === "one"');
+  expect(r.report?.verified, JSON.stringify(r.report)).toBe(true);
+});
+
+it("…not when a name in it means something else by then", async () => {
+  const files: Record<string, string> = {
+    "views/a.ejs": `<% const path = './' + p.dir + '/c'; %>
+<% list.forEach(p => { %><%- include(path, { x: p.title }) %><% }) %>`,
+    "views/one/c.ejs": "<b><%= x %></b>",
+  };
+  const r = await convertTemplate({
+    entry: "views/a.ejs",
+    load: (path) => files[path],
+    list: (dir) => Object.keys(files).filter((f) => f.startsWith(dir)),
+  });
+  expect(r.ok).toBe(false);
+});
+
+it("a helper gives an object to something unreadable: it stays on the server", () => {
+  const nodes = parseTemplate(
+    "<% if (canRefresh(plugin)) { %><p><%= plugin.name %></p><% } %>",
+  );
+  if (!nodes.ok) throw new Error(nodes.error.message);
+  const props = inferProps(nodes.value, {
+    helpers: {
+      canRefresh: {
+        source: "(p) => p.id !== '' && CACHE.get(p) !== undefined",
+        uses: ["const CACHE = new WeakMap();"],
+      },
+    },
+  });
+  expect(props.canRefresh?.type).toMatchObject({ readsAny: true });
+  expect(JSON.stringify(props.plugin)).not.toContain("CACHE");
+});
+
+it("item[name] in a helper, after item.title: item isn't a list", () => {
+  const nodes = parseTemplate(
+    "<h1><%= item.title %></h1><% const show = k => item[k]; %><p><%= show('a') %></p>",
+  );
+  if (!nodes.ok) throw new Error(nodes.error.message);
+  expect(inferProps(nodes.value).item?.type.kind).toBe("object");
+});
+
+it("the app has an escapeHtml of its own: ours gets another name", async () => {
+  const r = await convert({
+    "views/a.ejs":
+      "<html><head><style>p { color: <%= color %> }</style></head><body><p><%= escapeHtml(name) %></p></body></html>",
+  });
+  expect(code(r)).toContain("function escapeHtmlHere(");
+  expect(code(r)).toContain("{escapeHtml(name)}");
+  expect(r.report?.verified, JSON.stringify(r.report)).toBe(true);
+});
+
+it("a Map the template makes: what's read of `get` is read of the items", async () => {
+  const r = await convert({
+    "views/a.ejs": `<% const credits = new Map((Array.isArray(cast) ? cast : []).map(c => [c.name, c])); %>
+<% names.forEach(name => { const c = credits.get(name) || {}; %><p><%= name %><% if (c.role) { %> as <%= c.role %><% } %></p><% }) %>`,
+  });
+  expect(printShape(r.props)).toMatch(/role\??: string \| number/);
+  expect(r.report?.verified, JSON.stringify(r.report)).toBe(true);
+});
+
+it("rows the template puts in groups of its own: what's printed of them is theirs", async () => {
+  const r = await convert({
+    "views/a.ejs": `<% const views = saved.filter(v => v.on).map(v => ({ id: v.id, label: v.label }));
+const groups = [{ label: t("a"), options: [{ id: "x", label: t("b") }] }, { label: t("c"), options: views },
+  ...plugins.map(p => ({ label: t(p.label), options: (p.links || []).map(s => ({ id: s.id, label: t(s.label) })) }))].filter(g => g.options.length > 0); %>
+<% groups.forEach(g => { %><h2><%= g.label %></h2><% g.options.forEach(o => { %><p id="<%= o.id %>"><%= o.label %></p><% }) %><% }) %>`,
+  });
+  const types = printShape(r.props);
+  expect(types).not.toMatch(/label: boolean/);
+  expect(r.report?.verified, JSON.stringify(r.report)).toBe(true);
 });

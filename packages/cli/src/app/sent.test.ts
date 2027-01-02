@@ -109,6 +109,16 @@ describe("server-only functions (ADR-062)", () => {
       `<% if (u.logo) { %><i><%= icon(u.logo) %></i><% } %><% if (list.length > 0) { %><i><%= icon(list[0].logo) %></i><b><%= list[0].logo %></b><% } %>`,
     );
     expect(same?.verified, JSON.stringify(same)).toBe(true);
+    // the page's own code reads a field of that name with it
+    const key = await answered(
+      `<% list.forEach(x => { if (icon(x.id)) { %><%= u[x.id] %><% } }) %>`,
+    );
+    expect(key?.verified, JSON.stringify(key)).toBe(true);
+    // printed against other letters: it's in the page all the same
+    const glued = await answered(
+      `<select name="<%= u.mail %>Preset"></select><% if (icon(u.mail) === "x") { %>x<% } %><%= icon(u.mail) %>`,
+    );
+    expect(glued?.verified, JSON.stringify(glued)).toBe(true);
     const not = await answered(`<%= icon(u.mail + "!") %>`);
     expect(not?.verified).toBe(false);
     expect(JSON.stringify(not)).toContain("data the page doesn't show");

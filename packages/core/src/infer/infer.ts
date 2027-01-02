@@ -82,6 +82,10 @@ class Facts {
   json: Facts | undefined;
   /** It's this text, written in the template: `options("width")`. */
   text: string | undefined;
+  /** It's one of these, written in the template: `['light', 'dark'].map(mode => …)`. */
+  texts: readonly string[] | undefined;
+  /** It's what this object's computed keys give (see `index`). */
+  readBy: Facts | undefined;
   /** It's a function: what the page does with what it gives. */
   result: Facts | undefined;
   /** It's a function: something from the data goes in. */
@@ -97,6 +101,8 @@ class Facts {
   readonly values = new Set<string | number>();
   /** Written in the template: `const links = [{ text: user.name }]`. */
   literal = false;
+  /** An item the template writes itself: the fields it gives it. */
+  readonly written = new Set<string>();
   /** Every place that reads it, and those that need no more of it than… */
   readonly reads = new Set<AnyNode>();
   /** …whether it's there, a field of it, or to hand it to a function. */
@@ -109,6 +115,8 @@ class Facts {
   readonly given = new Set<string>();
   /** A partial does something else with it. */
   open = false;
+  /** `item[field.name]`: the name of a field the page reads. */
+  isKey = false;
   /** It's a function: what goes in, by position. */
   calls: Calls | undefined;
   /** It's a function: it reads an object it's given with computed keys. */
@@ -117,6 +125,7 @@ class Facts {
   anyKey(): Facts {
     this.hints.add("object");
     this.index ??= new Facts();
+    this.index.readBy = this;
     return this.index;
   }
 
@@ -319,7 +328,13 @@ export type HelperSource = {
 type FunctionNode = Extract<AnyNode, { params: Pattern[] }>;
 
 /** A function whose code is known, and the scope it was declared in. */
-type Known = { fn: FunctionNode; scope: Scope; server?: boolean };
+type Known = {
+  fn: FunctionNode;
+  scope: Scope;
+  server?: boolean;
+  /** One of the app's, not of the template's own. */
+  helper?: true;
+};
 
 type Usage = "none" | "printed" | "attribute" | "tested" | "looped";
 
@@ -408,6 +423,8 @@ export class PropsInference {
    * `[key, value]` the same way.
    */
   private readonly pairs = new WeakMap<Facts, { key?: Facts; value: Facts }>();
+  /** `new Map(xs.map(x => [x.id, x]))`: what it holds. */
+  private readonly maps = new WeakMap<Facts, Facts>();
   /** Names that hold an object's key (`for (const k in x)`): x[k] reads any key. */
   private readonly keys = new WeakSet<Facts>();
   /**
@@ -423,6 +440,18 @@ export class PropsInference {
    */
   private readonly selves: { child: Facts; prop: string; id: string }[] = [];
 
+  /**
+   * `[{ label: "x" }, ...rows]`, `{ options: rows }`: what the page reads of
+   * the first's items, it reads of the second's.
+   */
+  private readonly flows: { place: Facts; from: Facts }[] = [];
+
+  /** `presets[x] || presets.default`: the field is a value of the table too. */
+  private readonly twins: { value: Facts; field: Facts }[] = [];
+
+  /** `colors[mode]`, mode one of two texts: what's read of it is read of both. */
+  private readonly oneOfFields: { read: Facts; fields: Facts[] }[] = [];
+
   private readonly helpers = new Map<string, Known | undefined>();
   /** Functions being read right now: one that calls itself is read once. */
   private readonly reading = new Set<FunctionNode>();
@@ -431,6 +460,8 @@ export class PropsInference {
   private inSpread = false;
   /** Reading a function that stays on the server. */
   private onServer = false;
+  /** Reading a helper of the app: it may stay on the server after all. */
+  private inHelper = false;
 
   constructor(private readonly options: InferOptions = {}) {}
 
@@ -451,7 +482,7 @@ export class PropsInference {
     try {
       const fn = parseExpressionAt(`(${helper.source})`, 0, OPTIONS);
       return isFunctionNode(fn)
-        ? { fn, scope, server: helper.server === true }
+        ? { fn, scope, server: helper.server === true, helper: true }
         : undefined;
     } catch {
       return undefined; // a method (`{ t(key) {…} }`): not readable alone
@@ -559,18 +590,22 @@ export class PropsInference {
       f,
       before: new Set(f?.reads),
       index: f?.index,
+      opaque: f?.opaque,
     }));
     const given = this.callKnown(
       known,
       nodes.map((n, i) => args[i] ?? textOf(n)),
     );
     if (fn)
-      for (const { f, before, index } of objects) {
+      for (const { f, before, index, opaque } of objects) {
         const any = [...(f?.reads ?? [])].filter(
           (n) => !before.has(n) && !f?.settled.has(n) && !f?.handed.has(n),
         );
-        if (any.length === 0 || !f?.hints.has("object")) continue;
+        // CACHE.get(plugin): it gives the object itself to something else
+        const gives = f !== undefined && f.opaque !== opaque;
+        if (!f?.hints.has("object") || (any.length === 0 && !gives)) continue;
         fn.readsAny = true;
+        f.opaque = opaque;
         f.index = index; // the helper's own affair, on the server
         for (const n of any) f.handed.add(n);
       }
@@ -583,15 +618,18 @@ export class PropsInference {
    * parameters, it reads from these arguments. Returns what it gives back.
    */
   private callKnown(
-    { fn, scope, server }: Known,
+    { fn, scope, server, helper }: Known,
     args: readonly (Facts | undefined)[],
   ): Facts | undefined {
     if (this.reading.has(fn)) return undefined;
     this.reading.add(fn);
     const before = this.onServer;
+    const inHelper = this.inHelper;
     this.onServer ||= server === true;
+    this.inHelper ||= helper === true;
     const result = this.fn(fn, scope, ...args.map((a) => a ?? null));
     this.onServer = before;
+    this.inHelper = inHelper;
     this.reading.delete(fn);
     return result;
   }
@@ -618,6 +656,15 @@ export class PropsInference {
       for (const f of this.roots.values()) redirect(f, child, root);
     }
     this.selves.length = 0;
+    for (const { read, fields } of this.oneOfFields)
+      for (const field of fields) absorb(field, read);
+    this.oneOfFields.length = 0;
+    for (const { value, field } of this.twins) {
+      absorb(value, field);
+      for (const f of this.roots.values()) redirect(f, field, value);
+    }
+    this.twins.length = 0;
+    this.followFlows();
     this.shareHints();
     return resolveFields(this.roots);
   }
@@ -857,6 +904,14 @@ export class PropsInference {
         const left = this.values(n.left, scope);
         for (const f of left) f.tested = true;
         const right = this.values(n.right, scope);
+        // `presets[look.colors] || presets.default`: a preset, either way
+        const [value] = left;
+        const [field] = right;
+        if (value?.readBy && field && left.length === 1 && right.length === 1)
+          if ([...value.readBy.fields.values()].includes(field)) {
+            this.twins.push({ value, field });
+            return left;
+          }
         // `a ?? b`, `a || b`: either one is the value, so the same kind
         for (const l of left) {
           for (const r of right) this.same.push([l, r]);
@@ -943,9 +998,27 @@ export class PropsInference {
     )
       return this.literalList(n.callee.object, scope);
     if (n.type !== "ArrayExpression") return undefined;
-    if (!n.elements.every((e) => e !== null && itemsOf(e))) return undefined;
+    const texts = n.elements.map((e) =>
+      e?.type === "Literal" && typeof e.value === "string"
+        ? e.value
+        : undefined,
+    );
+    if (texts.length > 0 && texts.every((t) => t !== undefined)) {
+      const list = this.newList();
+      list.items().texts = texts;
+      return list;
+    }
+    const items = n.elements.filter((e) => e?.type !== "SpreadElement");
+    if (items.length === 0 && n.elements.length > 0) return undefined;
+    if (!items.every((e) => e !== null && itemsOf(e))) return undefined;
     const list = this.newList();
     const add = (e: AnyNode, inside: Scope): void => {
+      if (e.type === "SpreadElement") {
+        const rows = this.use(e.argument, inside);
+        settle(rows, e.argument);
+        if (rows) this.flow(list, rows);
+        return;
+      }
       if (e.type === "ObjectExpression") this.literalItem(list, e, inside);
       else if (e.type === "ConditionalExpression") {
         add(e.consequent, inside.guardedBy(this.testedIn(e.test, inside)));
@@ -986,8 +1059,9 @@ export class PropsInference {
         p.key.type === "Identifier" &&
         !isFunctionNode(p.value)
       ) {
-        const { fields } = list.items();
+        const { fields, written } = list.items();
         const key = p.key.name;
+        written.add(key);
         const own = fields.get(key);
         // { key, rows: [] }: a list in the list
         const inner = own ? undefined : this.literalList(p.value, scope);
@@ -1018,7 +1092,36 @@ export class PropsInference {
     }
     const at = place ?? new Facts();
     if (!place) put(at);
-    for (const value of values) this.same.push([at, value]);
+    for (const value of values) this.flow(at, value);
+  }
+
+  private flow(place: Facts, from: Facts): void {
+    this.same.push([place, from]);
+    this.flows.push({ place, from });
+  }
+
+  /** The same for the items and fields in them, once all of it is read. */
+  private followFlows(): void {
+    const seen = new Map<Facts, Set<Facts>>();
+    const into = (place: Facts, from: Facts): void => {
+      const before = seen.get(place) ?? new Set<Facts>();
+      if (place === from || before.has(from)) return;
+      seen.set(place, before.add(from));
+      if (place.element && from.hints.has("array")) {
+        this.same.push([place.element, from.items()]);
+        into(place.element, from.items());
+      }
+      for (const [name, f] of place.fields) {
+        const own = from.fields.get(name);
+        if (!own && (place.written.has(name) || from.written.size > 0))
+          continue;
+        const field = own ?? from.field(name);
+        this.same.push([f, field]);
+        into(f, field);
+      }
+    };
+    for (const { place, from } of this.flows) into(place, from);
+    this.flows.length = 0;
   }
 
   /** Plain scriptlet code: declares locals for the rest of this block. */
@@ -1096,6 +1199,22 @@ export class PropsInference {
     f.params.forEach((p, i) => {
       this.bind(p, known[i] ?? null, inner);
     });
+    // x => [x.id, x]: a key and a value, for a Map or Object.fromEntries
+    if (f.body.type === "ArrayExpression" && f.body.elements.length === 2) {
+      const [key, value] = f.body.elements;
+      if (key && value && value.type !== "SpreadElement") {
+        this.use(key, inner)?.hints.add("argument");
+        const held =
+          value.type === "ObjectExpression"
+            ? this.literalObject(value, inner)
+            : this.use(value, inner);
+        settle(held, value);
+        if (!held) return undefined;
+        const pair = new Facts();
+        this.pairs.set(pair, { value: held });
+        return pair;
+      }
+    }
     return f.body.type === "ObjectExpression"
       ? this.literalObject(f.body, inner)
       : this.use(f.body, inner);
@@ -1260,8 +1379,20 @@ export class PropsInference {
         if (key.type === "Identifier") {
           const { found, facts } = scope.lookup(key.name);
           if (facts?.text !== undefined) return obj?.field(facts.text);
+          if (facts?.texts) {
+            if (!obj) return undefined;
+            obj.hints.add("object");
+            const read = new Facts();
+            const fields = facts.texts.map((t) => obj.field(t));
+            this.oneOfFields.push({ read, fields });
+            return read;
+          }
           if (!facts && this.uncalled.has(key.name)) return undefined;
           const counts = !facts || facts.hints.has("number");
+          // item[name] after item.title: a field of it, not a place in a list
+          const isObject =
+            !facts && obj?.hints.has("object") && !obj.hints.has("array");
+          if (found && isObject) return obj?.anyKey();
           if (found && (counts || obj?.hints.has("array"))) return obj?.items();
         }
         // days[days.length - 1], xs[i + 1]: an item
@@ -1272,6 +1403,7 @@ export class PropsInference {
         if (!obj || obj.hints.has("array")) return undefined;
         // counts[c.slug]: a lookup table, keyed by data
         keyFacts?.hints.add("printable");
+        if (keyFacts && !this.inHelper) keyFacts.isKey = true;
         return obj.anyKey();
       }
       case "ChainExpression":
@@ -1301,6 +1433,17 @@ export class PropsInference {
             if (list && list.type !== "SpreadElement")
               this.use(list, scope)?.items().hints.add("number");
             return undefined;
+          }
+          // byId.get(id), byId = new Map(xs.map(x => [x.id, x]))
+          const map =
+            callee.object.type === "Identifier"
+              ? scope.lookup(callee.object.name).facts
+              : undefined;
+          const held = map ? this.maps.get(map) : undefined;
+          if (held && (method === "get" || method === "has")) {
+            for (const a of n.arguments)
+              this.use(a, scope)?.hints.add("argument");
+            return method === "get" ? held : undefined;
           }
           const table = this.objectTable(callee.object, method, n, scope);
           if (table) return table;
@@ -1459,10 +1602,14 @@ export class PropsInference {
               first?.type === "FunctionExpression")
           ) {
             settle(obj, callee.object);
+            // ['light', 'dark'].map(mode => colors[mode])
+            const item = (
+              obj ?? this.literalList(callee.object, scope)
+            )?.items();
             const result = named
-              ? this.callKnown(named, [obj?.items()])
+              ? this.callKnown(named, [item])
               : first && isFunctionNode(first)
-                ? this.fn(first, scope, obj ? obj.items() : null)
+                ? this.fn(first, scope, item ?? null)
                 : undefined;
             // filter/find/some/every use the callback's result as a test
             if (result && PREDICATE_METHODS.has(method)) result.tested = true;
@@ -1620,6 +1767,16 @@ export class PropsInference {
           const f = this.use(a, scope);
           // new Date(year, month, 1)
           if (isDate) f?.hints.add(n.arguments.length > 1 ? "number" : "date");
+          const held = f?.element && this.pairs.get(f.element)?.value;
+          if (
+            held &&
+            n.callee.type === "Identifier" &&
+            n.callee.name === "Map"
+          ) {
+            const map = new Facts();
+            this.maps.set(map, held);
+            return map;
+          }
         }
         return undefined;
       }
@@ -1952,6 +2109,7 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   for (const n of from.settled) into.settled.add(n);
   for (const ref of from.given) into.given.add(ref);
   into.open ||= from.open;
+  into.isKey ||= from.isKey;
   into.calls = mergeCalls(into.calls, from.calls);
   if (from.result) {
     if (into.result) absorb(into.result, from.result, seen);
@@ -2002,6 +2160,7 @@ function applyInferred(
   if ("whole" in t && t.whole) f.hints.add("whole");
   if ("opaque" in t) f.opaque = bothNames(f.opaque, t.opaque);
   for (const ref of t.given ?? []) f.given.add(ref);
+  if (t.key) f.isKey = true;
   // a text or a number the partial uses for more than that
   const scalar = !["unknown", "object", "array", "function"].includes(t.kind);
   if (t.open || (scalar && !t.given)) f.open = true;
@@ -2287,6 +2446,7 @@ function resolve(f: Facts): Inferred {
   if (isOnlyText(f, known)) known.text = true;
   const type = f.opaque === undefined ? known : asOpaque(known, f.opaque);
   if (f.given.size > 0) type.given = [...f.given];
+  if (f.given.size > 0 && f.isKey) type.key = true;
   if ((f.given.size > 0 || hasGiven(type)) && isOpen(f, type)) type.open = true;
   resolving.delete(f);
   if (type.kind === "object" && f.id !== undefined && refersTo(type, f.id))
@@ -2305,6 +2465,7 @@ function resolve(f: Facts): Inferred {
 const evidenceOf = (t: Inferred): Given => ({
   ...(t.given ? { given: t.given } : {}),
   ...(t.open ? { open: true } : {}),
+  ...(t.key ? { key: true as const } : {}),
 });
 
 const ONLY_TEXT: ReadonlySet<Hint> = new Set<Hint>([

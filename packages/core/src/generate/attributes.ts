@@ -110,7 +110,8 @@ export type AttrContext = {
   inputType?: string;
   inSvg: boolean;
   warn: (issue: Issue) => void;
-  needHelper: (name: "styleToObject") => void;
+  /** …and the name it has in this component. */
+  needHelper: (name: "styleToObject") => string;
   /**
    * An inline handler (`onclick="…"`): its name and its code as a JS
    * expression (a string). The element puts them back with a ref.
@@ -442,8 +443,7 @@ function styleValue(parts: readonly AttrPart[], ctx: AttrContext): string {
     );
     return `{{ ${entries.join(", ")} }}`;
   }
-  ctx.needHelper("styleToObject");
-  return `{styleToObject(${templateLiteral(parts)})}`;
+  return `{${ctx.needHelper("styleToObject")}(${templateLiteral(parts)})}`;
 }
 
 /**

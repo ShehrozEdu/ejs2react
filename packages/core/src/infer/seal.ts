@@ -122,6 +122,7 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
     props: mapShape(props, (t) => {
       const type = withoutEvidence(t);
       if (!t.given) return type;
+      if (t.key) return { ...type, key: true, raw: true };
       return t.given.every((ref) => sealed.has(ref) && !raw.has(ref))
         ? { ...type, sealed: true }
         : t.given.some((ref) => possible.has(ref))

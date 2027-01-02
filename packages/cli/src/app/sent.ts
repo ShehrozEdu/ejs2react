@@ -28,7 +28,12 @@ type Reads = WeakMap<object, { got: ReadonlySet<string> }> & {
   calls: WeakMap<object, Map<string, { calls: Calls }>>;
 };
 type Calls = { objects: Map<string, { given: Set<object> }> };
-type Seen = { html: string; reads: Reads; calls: Reads["calls"] };
+type Seen = {
+  html: string;
+  reads: Reads;
+  calls: Reads["calls"];
+  printed: ReadonlySet<string>;
+};
 type ReadsModule = {
   readBy: (
     engine: unknown,

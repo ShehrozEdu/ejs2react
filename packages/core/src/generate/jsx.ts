@@ -139,6 +139,15 @@ export class JsxPrinter {
     private readonly rawHtml: RawHtml = "trust",
   ) {}
 
+  /** Names for our own functions, where the template has one called that. */
+  renamed: Partial<Record<Helper, string>> = {};
+
+  /** Our own function `h`, which the component now needs: its name there. */
+  private own(h: Helper): string {
+    this.helpers.add(h);
+    return this.renamed[h] ?? h;
+  }
+
   /** Scriptlets that must run where they are in the page (order.ts). */
   private readonly inPlace = new Set<Node>();
   /** Does this node leave something in the JSX? */
@@ -340,7 +349,7 @@ export class JsxPrinter {
           ...(inputType !== undefined ? { inputType } : {}),
           inSvg,
           warn: (issue) => this.warnings.push(issue),
-          needHelper: (h) => this.helpers.add(h),
+          needHelper: (h) => this.own(h),
           inlineHandler: (name, code) =>
             handlers.push(`${JSON.stringify(name)}: ${code}`),
         }),
@@ -348,16 +357,14 @@ export class JsxPrinter {
       .filter((a) => a !== "");
     if (extraAttr) attrs.unshift(extraAttr);
     if (handlers.length > 0) {
-      this.helpers.add("inlineHandlers");
+      const inline = this.own("inlineHandlers");
       const failing =
         lower === "img" &&
         ["src", "onerror"].every((name) =>
           n.attrs.some((a) => a.name.toLowerCase() === name),
         );
-      if (failing) this.helpers.add("imageHandlers");
-      attrs.push(
-        `ref={${failing ? "imageHandlers" : "inlineHandlers"}({ ${handlers.join(", ")} })}`,
-      );
+      const set = failing ? this.own("imageHandlers") : inline;
+      attrs.push(`ref={${set}({ ${handlers.join(", ")} })}`);
     }
 
     let children = n.children;
@@ -445,8 +452,7 @@ export class JsxPrinter {
     return this.textTemplate(children, escapeTemplate, (c) => {
       if (!c.escaped)
         return /^JSON\.stringify\(/.test(c.code) ? c.code : orEmpty(c.code);
-      this.helpers.add("escapeHtml");
-      return `escapeHtml(${c.code})`;
+      return `${this.own("escapeHtml")}(${c.code})`;
     });
   }
 

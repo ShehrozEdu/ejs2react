@@ -132,6 +132,8 @@ const HELPER_SOURCE: Record<Helper, string> = {
   imageHandlers: IMAGE_HANDLERS_SOURCE,
 };
 
+const HELPERS = Object.keys(HELPER_SOURCE) as Helper[];
+
 export async function generateComponent(
   nodes: readonly Node[],
   options: GenerateOptions,
@@ -141,6 +143,18 @@ export async function generateComponent(
     options.resolveInclude ?? defaultInclude,
     options.rawHtml,
   );
+  // a helper of the app's own is called escapeHtml too: ours gets another name
+  const written = JSON.stringify(nodes);
+  const isTaken = (h: string): boolean =>
+    Object.hasOwn(props, h) || new RegExp(`\\b${h}\\b`).test(written);
+  const taken = HELPERS.filter(isTaken);
+  printer.renamed = Object.fromEntries(taken.map((h) => [h, `${h}Here`]));
+  const ownSource = (h: Helper): string =>
+    taken.reduce(
+      (code, name) =>
+        code.replace(new RegExp(`\\b${name}\\b`, "g"), `${name}Here`),
+      HELPER_SOURCE[h],
+    );
   const body = printer.body(nodes);
   const { jsx } = body;
   const statements = randomOnce(body.statements);
@@ -178,7 +192,7 @@ export async function generateComponent(
       .sort(),
     imports,
     helpers: [
-      ...[...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+      ...[...printer.helpers].sort().map(ownSource),
       ...(shell ? [DOCUMENT_ATTRIBUTES_SOURCE] : []),
       ...(changesData ? [OWN_COPY_SOURCE] : []),
     ],

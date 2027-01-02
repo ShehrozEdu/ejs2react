@@ -11,9 +11,11 @@
 // With a ternary in it (`'fields/' + (x ? 'price' : field.type)`): an if, and
 // each side as above.
 //
+// With a path the template keeps in a const (`const path = 'a/' + b`): that.
+//
 // With two names (`'content/' + locale + '/' + page`): an if in an if.
 
-import { parseExpressionAt, type Expression } from "acorn";
+import { parse, parseExpressionAt, type Expression } from "acorn";
 import { assertNever, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
@@ -46,14 +48,16 @@ export function expandDynamicIncludes(
   nodes: readonly Node[],
   file: string,
   choices: Choices,
+  outside: Paths = new Map(),
 ): Result<Node[], Issue> {
   const out: Node[] = [];
-  const inside = (children: readonly Node[]) =>
-    expandDynamicIncludes(children, file, choices);
+  const paths = new Map(outside);
+  const inside = (children: readonly Node[], within: Paths = paths) =>
+    expandDynamicIncludes(children, file, choices, within);
   for (const n of nodes) {
     switch (n.kind) {
       case "expr": {
-        const r = expand(n, file, choices);
+        const r = expand(withPath(n, paths), file, choices);
         if (!r.ok) return r;
         out.push(r.value);
         break;
@@ -77,14 +81,20 @@ export function expandDynamicIncludes(
         break;
       }
       case "loop": {
-        const body = inside(n.body);
+        const body = inside(
+          n.body,
+          without(paths, namesIn(`${n.item} ${n.index ?? ""}`)),
+        );
         if (!body.ok) return body;
         out.push({ ...n, body: body.value });
         break;
       }
+      case "code":
+        notePaths(n.code, paths);
+        out.push(n);
+        break;
       case "text":
       case "include":
-      case "code":
         out.push(n);
         break;
       default:
@@ -112,6 +122,19 @@ function expand(
   const split = ternaryIn(call.path.ast);
   if (split) {
     const { start, end, test, consequent, alternate } = split;
+    // cover ? 'covers/' + cover : '': EJS has no template without a name
+    const only =
+      call.path.ast === split &&
+      (isEmpty(alternate)
+        ? consequent
+        : isEmpty(consequent)
+          ? alternate
+          : undefined);
+    if (only) {
+      const { code } = call.path;
+      const path = `${code.slice(0, start)}${code.slice(only.start, only.end)}${code.slice(end)}`;
+      return expand({ ...n, code: path }, file, choices);
+    }
     const side = (e: Expression) => {
       const { code } = call.path;
       const only = `${code.slice(0, start)}${code.slice(e.start, e.end)}${code.slice(end)}`;
@@ -226,6 +249,76 @@ function expand(
   const [chosen] = choose([], 1);
   return ok(chosen ?? n);
 }
+
+/** The paths kept in a const: its name → the code it stands for. */
+type Paths = ReadonlyMap<string, string>;
+
+const namesIn = (code: string): string[] => code.match(/[\w$]+/g) ?? [];
+
+/** Those that don't read any of these names, which mean something else now. */
+function without(paths: Paths, names: readonly string[]): Map<string, string> {
+  return new Map(
+    [...paths].filter(
+      ([name, code]) =>
+        !names.includes(name) && !namesIn(code).some((n) => names.includes(n)),
+    ),
+  );
+}
+
+/** `const path = cover ? 'covers/' + cover : ''`: what `path` stands for. */
+function notePaths(code: string, paths: Map<string, string>): void {
+  if (!/\b(const|let|var|function|class)\b/.test(code)) return;
+  let body;
+  try {
+    body = parse(code, {
+      ecmaVersion: "latest",
+      allowReturnOutsideFunction: true,
+    }).body;
+  } catch {
+    return;
+  }
+  for (const s of body) {
+    if (s.type !== "VariableDeclaration") continue;
+    for (const d of s.declarations) {
+      const left = without(paths, namesIn(code.slice(d.id.start, d.id.end)));
+      paths.clear();
+      for (const [name, path] of left) paths.set(name, path);
+      if (s.kind === "const" && d.id.type === "Identifier" && d.init)
+        if (isPathText(d.init))
+          paths.set(d.id.name, code.slice(d.init.start, d.init.end));
+    }
+  }
+}
+
+/** Text put together: `'a/' + b`, `\`a/\${b}\``, or a ternary with one. */
+function isPathText(e: Expression): boolean {
+  if (e.type === "ConditionalExpression")
+    return isPathText(e.consequent) || isPathText(e.alternate);
+  if (e.type === "BinaryExpression")
+    return (
+      e.operator === "+" &&
+      e.left.type !== "PrivateIdentifier" &&
+      (isPathText(e.left) || isPathText(e.right))
+    );
+  return (
+    e.type === "TemplateLiteral" ||
+    (e.type === "Literal" && typeof e.value === "string")
+  );
+}
+
+/** `include(path, …)` with what `path` stands for, if a const says. */
+function withPath(n: NodeOf<"expr">, paths: Paths): NodeOf<"expr"> {
+  const call = paths.size > 0 ? includeCall(n.code) : undefined;
+  if (call?.path.ast.type !== "Identifier") return n;
+  const { start, end, name } = call.path.ast;
+  const path = paths.get(name);
+  if (path === undefined) return n;
+  const { code } = call.path;
+  return { ...n, code: `${code.slice(0, start)}${path}${code.slice(end)}` };
+}
+
+const isEmpty = (e: Expression): boolean =>
+  e.type === "Literal" && e.value === "";
 
 const escaped = (text: string): string =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
