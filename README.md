@@ -146,7 +146,7 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 
 ## Honest limits
 
-- This is proof by testing, not mathematical proof: the pages match for the tested inputs.
+- This is proof by testing, not mathematical proof: the pages match for the tested inputs. The report lists the parts of each page that no test data reached (ADR-080).
 - Some EJS can't become JSX, such as an element opened inside one `if` and closed after it, a tag name from EJS, or attributes built at runtime (`<input <%= attrs %>>`). The tool reports these with file and line and never guesses.
 - `selected` on `<option>` is kept as is. It renders the same, but React warns and prefers `<select defaultValue>`; the CLI shows that warning.
 - A value the template only prints (`<%= x %>`) is taken to be text or a number, and typed so. React shows a boolean, a list or a date differently (EJS: `true`, `a,b`). `file` names these fields; prove them with `--data`. In a converted app the server sends them as the text EJS prints, except when the page also tests the value or gives it to a function (ADR-056).
@@ -156,7 +156,9 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
 - A page's own scripts (`<script src="/js/app.js">`, inline `<script>`) run once React has the page on screen, in the same order as before. From then on, links and forms on that page are real page loads, like in the old app; pages without scripts keep React's in-app links. If React draws part of a page again (after you add state to it), it doesn't know about changes a script made there. A `<script>` inside raw HTML (`<%- html %>`) doesn't run in the Vite app (ADR-054).
 - A CSS rule like `body > main` doesn't match in the React app: `<div id="root">` is in between (ADR-051).
-- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) stay on the server, which sends their answers. That works for text, numbers and booleans. Their page stays EJS when they give a list or an object, or when page data goes into anything but a translation function: `gravatar(user.email)` shows a hash, and React in the browser would need the address (ADR-062).
+- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) stay on the server, which sends their answers. Page data goes into such a function too; data the old page didn't show is a placeholder in the browser. When that can't be done for some data, that request gets the EJS page (ADR-070, ADR-078).
+- A page that fails in the browser is loaded again as the EJS page, and the server logs which one (ADR-081). After a form post the visitor gets a message instead, because loading it again would send the form twice.
+- Back to a form that was already sent doesn't fill it in again in the Vite app.
 
 ## Security
 
