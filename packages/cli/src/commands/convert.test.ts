@@ -333,6 +333,9 @@ app.listen(3000);
     expect(
       readFileSync(join(out, "apps/web/src/ejs2react/ask.ts"), "utf8"),
     ).toContain('"http://localhost:3000"');
+    expect(readFileSync(join(out, "README.md"), "utf8")).toMatch(
+      /run start .*Next\.js on http:\/\/localhost:3001[\s\S]*trust proxy/,
+    );
   });
 
   it('output: "nextjs" with React 18 is refused (Next.js 16 runs on React 19)', async () => {

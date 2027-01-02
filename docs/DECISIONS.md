@@ -404,7 +404,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
   - **`init`** offers Next.js. React 18 and JavaScript output are refused for it for now.
 - **Alternatives:** Next.js alone, rewriting Express routes as route handlers (the server code would have to be rewritten, and nothing would prove it still behaves the same); the page component fetching the route itself (a server component can't set cookies, so a session created or changed on a GET was lost; that's how `/restricted`'s "Access denied!" disappeared in the first run); a client-only Next app (no server rendering, no reason to pick Next).
 - **Checked:** route-separation: 7/7 pages the same in Chrome. Express's `auth` example: 4/4 the same, and a Chrome script ran the whole flow through the Next app: "Access denied!" after a redirect, a wrong password, `tj`/`foobar`, the restricted page, logout, all as the original app is written to show.
-- **Limits:** links are full page loads (no client-side navigation between pages); status codes of pages are Next's (200); a page that isn't converted shows its HTML inside the Next app, and its own scripts don't run; React 19 and TypeScript only.
+- **Limits:** links are full page loads (no client-side navigation between pages); ~~status codes of pages are Next's (200)~~ (the app's own since ADR-081); a page that isn't converted shows its HTML inside the Next app, and its own scripts don't run; React 19 and TypeScript only.
 
 ## ADR-046: The AI fixer, tuned on a real model
 
@@ -750,4 +750,5 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **A page that answered a form:** loading it again would send the form twice, so the visitor gets a message instead.
 - **Also:** a page loaded in an `<iframe>` gets the EJS page, as the old app gave it.
 - **Alternatives:** an error message (the old app didn't have one); send the EJS HTML along with every page (twice the size, and the data we leave out would be in it).
+- **Next.js, tried on two whole apps for the first time:** the React app didn't build (`views.ts` had notes for the server in it: now only what the browser uses, by an allow-list), a 404 page was a 200, and React drew pages with a `<title>` among other head tags twice. The README says what to set up for visitors' addresses, because Express only sees Next.js.
 - **Limit:** an error in a click handler isn't a failed page; it's in the browser's console, as before.
