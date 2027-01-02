@@ -86,6 +86,8 @@ export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "controls",
   "default",
   "defer",
+  "disablepictureinpicture",
+  "disableremoteplayback",
   "disabled",
   "formnovalidate",
   "hidden",
@@ -140,3 +142,80 @@ export const NUMERIC_ARIA = new Set([
   "aria-rowspan",
   "aria-setsize",
 ]);
+
+/** `inline-flex`, `sm:inline-block` (Tailwind), `d-md-inline` (Bootstrap). */
+const INLINE_CLASS =
+  /(?:^|\s)(?:[\w-]+:)*(?:d-(?:\w+-)?)?inline(?:-(?:block|flex|grid|table))?(?=\s|$)/;
+
+/**
+ * Is it laid out as a block? Its class or style may say it's in the line
+ * after all: `<div class="inline-flex">`. The space before it is visible then.
+ */
+export function isBlock(
+  tag: string,
+  className: string,
+  style: string,
+): boolean {
+  return (
+    BLOCK_ELEMENTS.has(tag) &&
+    !INLINE_CLASS.test(className) &&
+    !/display\s*:\s*inline/i.test(style)
+  );
+}
+
+/** Never drawn: the text around it meets as if it weren't there. */
+const NOT_DRAWN: ReadonlySet<string> = new Set([
+  "base",
+  "link",
+  "meta",
+  "noscript",
+  "script",
+  "source",
+  "style",
+  "template",
+  "title",
+  "track",
+]);
+
+/** In the line of text, as one box: spaces at its inner edges don't show. */
+const BOXES: ReadonlySet<string> = new Set([
+  "audio",
+  "button",
+  "canvas",
+  "embed",
+  "iframe",
+  "img",
+  "input",
+  "math",
+  "meter",
+  "object",
+  "progress",
+  "select",
+  "svg",
+  "textarea",
+  "video",
+]);
+const BOX_CLASS =
+  /(?:^|\s)(?:[\w-]+:)*(?:d-(?:\w+-)?)?inline-(?:block|flex|grid|table)(?=\s|$)/;
+
+/** How an element takes part in the text around it. */
+export function layoutOf(
+  tag: string,
+  className: string,
+  style: string,
+): "block" | "box" | "inline" | "none" {
+  if (NOT_DRAWN.has(tag)) return "none";
+  if (isBlock(tag, className, style)) return "block";
+  return BOXES.has(tag) ||
+    BOX_CLASS.test(className) ||
+    /display\s*:\s*inline-/i.test(style)
+    ? "box"
+    : "inline";
+}
+
+/**
+ * Can React write an attribute with this name? Others only come from a
+ * mistake, like quotes in the middle of a value: `style="a:url(\"b c\")"`.
+ */
+export const isAttributeName = (name: string): boolean =>
+  /^[:A-Z_a-z\u00C0-\uFFFD][:A-Z_a-z\u00C0-\uFFFD\-.0-9\u00B7]*$/.test(name);

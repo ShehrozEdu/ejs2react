@@ -175,7 +175,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
   - **Form fields** use `defaultValue`/`defaultChecked`; numeric props (`tabIndex`, `colSpan`…) get numbers.
 - **Alternatives:** keep every whitespace node as `{" "}` (faithful but unreadable); `&&` for ifs; a wrapper `<div>` for raw HTML (changes the DOM).
 - **Why:** readable output that still renders the same, with the verifier as the safety net. Every choice that can change output is either verified or flagged.
-- **Known limits:** `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order. "Block" means the browser's default: when CSS makes a block element inline (`form { display: inline }`), the space next to it shows in the old page but is dropped here, and the DOM proof can't see it (found 2026-12-25 in the marketplace's logged-in header; `--check`'s pixel comparison catches it on pages it can visit).
+- **Known limits:** (booleans, lists and spaces: see ADR-071 and ADR-072.) `<%= x %>` with booleans or arrays prints differently in React (EJS prints `true`, `a,b`). Hoisted code that mutates variables used _earlier_ in the template could change order. "Block" means the browser's default: when CSS makes a block element inline (`form { display: inline }`), the space next to it shows in the old page but is dropped here, and the DOM proof can't see it (found 2026-12-25 in the marketplace's logged-in header; `--check`'s pixel comparison catches it on pages it can visit).
 
 ## ADR-021: Splice layout partials into the page
 
@@ -567,3 +567,129 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Found (stylesheets):** React leaves `<link rel="stylesheet">` inside the page, after the styles a script adds to `<head>`, so another rule won. **Decision:** before the scripts run, copies go in `<head>` and React's own are switched off. The scripts wait for them, like in a browser (at most 5 seconds).
 - **Found (`onerror`):** React leaves out `src=""`, so an image's fallback never came. **Decision:** `imageHandlers` asks the image once whether it has already failed.
 - **Limit:** a page without scripts of its own keeps its stylesheets where React puts them; nothing else adds styles there.
+
+## ADR-061: Servers written in TypeScript
+
+- **Context:** the scanner reads JavaScript with acorn, so `convert` stopped at "No `express()` call found" for an `app.ts`. DVinyl (an app we didn't write, 381 TypeScript files) is one of those.
+- **Decision (reading):** types are replaced by spaces (`ts-blank-space`), so acorn can read the file and every position is still the original's. `convert` adds its line to the real `.ts` file and keeps the types. Enums, `private` in a constructor, `import x = require()` and `export =` aren't only types; they're simplified for reading only.
+- **Decision (imports):** `"./user.js"` can be `user.ts`, and `paths` in tsconfig.json are followed. The compiled `outDir` and apps that tests start are ignored.
+- **Decision (running):** the server's own scripts stay when they work. `node dist/app.js` works when `dist/` mirrors the entry's folder, and then `npm run build` builds the server too. Otherwise `tsx` starts it, and `convert` says so.
+- **Decision (types):** `ejs2react/server.d.cts`, so `tsc` accepts our import in strict mode, with or without `esModuleInterop`.
+- **Also for JavaScript:** `BASE + "/users"` is a known path (a setting from the environment counts as not set), `http.createServer(app)` is found with its port, and a router exported by name is followed.
+- **Alternatives:** Node's `stripTypeScriptTypes` (experimental, and it stops at an enum); an acorn plugin (another parser to keep up with TypeScript); compile first and scan the result (positions change, so we couldn't edit the original).
+- **Limit:** an app made in a class (`this.app = express()`) isn't found. Only the root tsconfig.json is read, without `extends`.
+
+## ADR-062: Functions that stay on the server send their answers
+
+- **Context:** no page of DVinyl could be React, because all of them call `t("login.title")`. That function needs the server: the language files, the visitor's language. The same goes for `asset("app.css")` or `can("edit")`.
+- **Decision (server):** it already renders the EJS page to see which fields it reads (ADR-052). It now also notes what each function answered, by its arguments: `{ t: { '["login.title"]': ["Sign in"] } }`. That table goes with the page's data. The function, its other texts and the language files stay.
+- **Decision (browser):** the component still calls `t("login.title")`. It gets a stand-in that looks the answer up (`answers.ts`, the same file on Vite and Next.js).
+- **Decision (what may go in):** page data only goes into translation functions (`t`, `__`, `gettext`…, by name). `gravatar(user.email)` prints a hash; a component that calls it would need the address, and the EJS page never showed that. Every other function's arguments must be written in the template, or the page stays EJS (changed in ADR-070: the browser gets a placeholder).
+- **Decision (what may come out):** text, numbers and booleans. A list or an object keeps the page EJS (changed in ADR-064: they're sent too, filtered). If that only shows at run time, or a function answers differently each time, that request gets the EJS page: the one just rendered, because running a one-time message again would lose it.
+- **Decision (proof):** React is rendered with the same tables. A call that EJS didn't make fails the proof.
+- **Alternatives:** send the language files (all texts, also those of admin pages; and only for i18next); a request per call (slow, and a component can't wait for it); answers in the order of the calls (React renders partials later than EJS does).
+- **Also fixed:** three things that held back DVinyl's login page: the order of an icon link and stylesheets in `<head>`, `texts[error]` typed as a boolean, and `autocorrect`.
+- **Checked:** an app with the real i18next, in English and German: 12 of 12 steps the same in Chrome on Vite and on Next.js. DVinyl: 6 of 33 pages are React (0 before), 26 of 28 steps the same; the other two are a random id and a colour that fades in later.
+- **Limit:** a function called `t` that isn't a translation gets page data too. Handlebars pages aren't watched, so they keep needing helpers the browser has. DVinyl's other pages use `registry.getAll()` (a list of objects) or parts we refuse.
+
+## ADR-063: Clicks wait for the page's own scripts
+
+- **Context:** on a busy computer, a test clicked "Sign In" on DVinyl's converted login page before the page's script had started. That script sends the form; without it the browser did, as a GET, and the password was in the address (and so in the history and the server's log). An EJS page runs its scripts while it loads. A converted one shows first and runs them a moment later (ADR-054, ADR-060), so the gap is ours. 0.1.3 has it too.
+- **Decision:** until the page's scripts have run, a click on a button and a form sent with Enter are kept, and done again afterwards. Twice on the same button counts once. Links to other pages and fields work at once.
+- **Decision (Next.js):** its HTML is there even before React, so the code that keeps the clicks is a small script in `<head>`, with the nonce when the app has a strict policy. A page without scripts of its own isn't held.
+- **Alternatives:** hide the page until its scripts have run (every page appears later); run the scripts before the stylesheets (the bugs of ADR-060 again); keep forms only (a button whose script opens a dialog would do nothing).
+- **Limit:** a script that never finishes loading keeps the buttons waiting too.
+
+## ADR-064: Server-only functions may answer with lists and objects
+
+- **Context:** Airlink's server pages build their menu with `global.uiComponentStore.getServerMenuItems()`. ADR-062 only sent text, so those pages stayed EJS.
+- **Decision (what is sent):** a list or an object goes through the same filter as the page's data (ADR-052): the server wraps the answer while the EJS page renders, and sends only the fields and items this page read, for this visitor. Called twice with the same arguments, both reads are put together.
+- **Decision (what isn't):** answers with a date or a function in them, a class of the app's, or a list that differs from call to call. Then the visitor gets the EJS page. The rule for what goes in stays: page data only into translation functions.
+- **Decision (Node's globals):** an EJS template also sees Node's own `global` and `process`, and whatever the app puts there. If a page reads one that isn't in its data, the server takes it from there, again only the fields it reads (`process.env.NAME`, not the rest of the environment). Before, such a page passed the proof and then broke in the browser.
+- **Alternatives:** send the whole answer (menu items may hold more than the page shows); let the browser ask for it (a request per call).
+
+## ADR-065: HTML mistakes are read as browsers read them
+
+- **Context:** 20 of Airlink's 87 pages have one `</div>` too many or too few. Browsers show them fine, and we refused them.
+- **Decision:** for `div`, `section`, `main` and other plain blocks, at the top level of a page: a closing tag that closes nothing is ignored, and an element left open closes with the one around it. That's the HTML standard's own rule. The report says so for each one (`REPAIRED_HTML`, with the line).
+- **Still an error:** inside an `if` or a loop (the tag may belong outside it), and for `<p>`, `<b>`, tables and others with rules of their own. A partial on its own too: it may close what its page opened, so it's put into the page first.
+- **Why it's safe:** the proof reads the original with a parser that follows the standard, so a wrong guess shows up as a difference.
+- **Also:** when a page stays unbalanced, the message names the real place. Before, it blamed the footer that closes `<body>`.
+
+## ADR-066: What running Airlink in Chrome showed
+
+- **Routes loaded from a folder:** Airlink reads `src/modules/` and mounts every file it finds. The scan now follows such a loader: 154 routes instead of 0.
+- **Packages served by path:** `express.static("node_modules/monaco-editor/min")` found nothing, because npm puts a workspace's packages one level up. For apps that do this, a `postinstall` script links those packages into `apps/server/node_modules`. Alternative: npm's `install-strategy=nested`, which copies every package's own dependencies again.
+- **Transitions:** the page is drawn before its stylesheets arrive, so everything with a CSS `transition` slid into place, and a script that measured it got a size from halfway. They're finished before the scripts run.
+- **`document.readyState`** says `"loading"` while the page's scripts run, as it did on the EJS page. A script that starts at once when the page is ready now starts after the others again.
+- **Space next to an inline box:** the space before `<div class="inline-flex">` is visible, so it stays, in the page and in the proof. Known from the class (Tailwind, Bootstrap) or the `style`; a rule in a stylesheet isn't seen.
+- **Types:** attributes React's types don't know (`searchdata="…"`) go in through a spread. `JSON.parse(x)`, `encodeURIComponent(x)`, `x.slice()` next to text methods, `sort((a, b) => …)`, `new Date() - new Date(x)` and `x ? list() : []` are understood.
+- **Limit (fixed in ADR-072):** spaces with a line break just inside an element are dropped (ADR-020). Inside `<form style="display: inline">` that's 5 pixels.
+
+## ADR-067: express-ejs-layouts, and what four unseen apps got wrong
+
+- **Context:** four apps we'd never seen, converted once with the tool as it was: 18 of 68 pages (Skyport 7 of 42, UniFi Voucher 2 of 11, TradeByte 9 of 15), and DynamoDB Admin wasn't recognised. TradeByte's 9 were wrong: it puts its pages in a layout with the package `express-ejs-layouts`, which we didn't know. We proved each page without its layout, and a link in the app showed the page's JSON. `ejs2react check` saw it; `convert` alone said "Verified".
+- **Decision (convert):** the scan reads `app.set("layout", …)`, the `layout` of each `res.render`, and `extractScripts`, `extractStyles` and `extractMetas`. The page goes into its layout, as with Handlebars (ADR-044), with `contentFor` parts and moved scripts where the layout prints them. Layout files aren't pages. A layout computed at runtime keeps the page EJS.
+- **Decision (server):** `views.json` says which layout a page was converted with. If a request asks for another one, it gets the EJS page.
+- **Decision (proof):** the old side does what the package does. A test compares it with the real package.
+- **Callbacks:** `res.render(view, data, callback)` gives the callback the EJS page's HTML. Before, an email made this way held our React page. If the app then sends exactly that HTML, the browser gets React.
+- **Finding the app:** `require("express")()` and `given || express()`. Routes that a function adds to the app it's given (`setup(app)`).
+- **Pages:** `texts[language]` with a key from a list. `include("components/nav")` found from the views folder. Content after `</body>` goes in the element that's still open, as in browsers. Closing tags like `</li>` that close nothing are ignored. Attributes from a template literal or a variable.
+- **Alpine.js:** React can't write `@click`, so it becomes `x-on:click`, its long form. Only when the page uses Alpine: Vue has `@click` too.
+- **`href="<%- id %>"`:** a quote in the data ends the attribute in the old page, and React keeps it inside. The test data for such a page has no quotes, and the report warns.
+- **Now:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13 (its two layouts don't count as pages any more), DynamoDB Admin 0 of 7.
+- **Stays EJS:** a `<div>` opened in an `if` and never closed; page data in server functions (`timeConvert(voucher)`); an extra `</div>` in a page that closes its layout's; types of lists written in the template (DynamoDB Admin).
+- **Chrome:** Skyport and TradeByte were compared later (ADR-068). UniFi Voucher and DynamoDB Admin too (ADR-069).
+
+## ADR-068: What running Skyport and TradeByte in Chrome showed
+
+- **An app that lists `npm` as its own package:** TradeByte has `npm` 6 in its dependencies. The copy lands in `node_modules/.bin`, where our root scripts find it before the real one. npm 6 doesn't know `-w`, so `npm run dev`, `build` and `typecheck` called themselves without end. Now `npm`, `pnpm` and `yarn` are left out of `apps/server/package.json` when no code imports them, and the report says so. Alternative: scripts that don't call npm, but then each package manager needs its own.
+- **`<table><tr>`:** a browser puts a `<tbody>` around the rows, React doesn't, so CSS like `tbody tr` missed them. We write the `<tbody>`, also around rows from a loop, an `if` or a partial. The proof couldn't see it: it reads React's HTML with a parser that adds the `<tbody>` too.
+- **Two `<title>`s:** a browser shows the first, React 19 in the browser the last. A page with a title of its own inside a layout got the wrong one. Titles after one that's always there are left out. The proof now takes the first for EJS and the last for React, so a case we can't fix keeps its page EJS.
+- **Limits (fixed in ADR-071 and ADR-072):** the space at the end of a link before more text is written after the link, so an underline is a space shorter; nothing moves. A `false` printed in an attribute (`src="<%= false %>"`) is `src="false"` in EJS and left out by React: a broken image in the one, none in the other.
+
+## ADR-069: The file that starts the server
+
+- **Context:** DynamoDB Admin converted fine and never started. `lib/backend.ts` makes the Express app, `bin/dynamodb-admin.ts` imports it and calls `listen()`. We took the first for both jobs: `dev` ran a file that only exports a function and stopped at once. Its own `start` runs a file made by Rollup, which holds our `server.cjs` too, so that looked for `views.json` in `dist/` and crashed.
+- **Decision:** the scan has `startFile` next to `entry`: the entry if it calls `listen()`, else the nearest file that imports it (or imports a file that does) and calls `listen()`. Tests don't count. `start`, `dev` and `ejs2react check` use it. The port is also looked for there, and as the number next to `process.env.PORT`.
+- **Bundlers:** when the build script names one, `start` runs the source with tsx, and `convert` says so. Alternative: copy `views.json` next to the bundle, but every bundler has its own way to do that.
+- **Node.js version:** `engines` and the README take the original's minimum when it's newer than react-router's 22.22 (UniFi Voucher needs 24). A range with alternatives keeps ours.
+- **Limit:** `bin/www` has no extension, so the scan doesn't read it. It works through the `start` script, as before.
+
+## ADR-070: Placeholders for data given to server functions
+
+- **Context:** `<%= duration(voucher.minutes) %>` kept a page EJS (ADR-062): the component makes the call too, so the browser would get `minutes`, and the old page never showed it.
+- **Decision:** a value the page only hands to such a function goes as a placeholder (`ejs2react:hidden:1`). The browser looks the answer up with it. The same value has the same placeholder, for one request only.
+- **Decision (what may go in now):** any page data. When the page also uses the value itself (`sealProps` finds that out), it's sent as it is, but only if the old page's HTML showed it to this visitor; otherwise that request gets the EJS page.
+- **`Set` and `Map`:** `online.has(user.id)` is a function on the server like any other: its answers are sent, not the members.
+- **Alternatives:** a hash of the value (short values can be guessed); answers by the order of the calls (React renders in another order).
+- **Limit:** a function that gets a whole object, or gives one with functions or dates in it, keeps the page EJS (most of DVinyl). So does `Array.from(set)`.
+
+## ADR-071: Data of another type than the template suggests
+
+- **Context:** `<img src="<%= settings.logo %>">` looks like a text. If the app keeps `true` there, EJS prints `src="true"` and React leaves the attribute out. The proof couldn't see it: its test data has the type we inferred. Found while looking into Skyport's logo (which turned out to be missing: `src=""`, invisible in both). The same goes for a date or a list behind an `if` (`<% if (at) { %><%= at %>`).
+- **Decision:** a value that's only printed and tested is marked `text` in `views.json`. If it turns out to be `true`, a date or a list, the browser gets the text EJS prints; a test gives the same answer for both. `false` and an empty list stay as they are, and so does a list with one text (a `connect-flash` message): React prints it the same.
+- **Decision (when the value itself is needed too):** EJS hands each value it prints to its `escape` function, so the server knows when it printed an odd one. Then that request gets the EJS page, and the log names the field.
+- **Values JSON doesn't have:** Airlink's backups have a `BigInt` size, and the new page was a 500. `BigInt`, `NaN`, `Infinity` and invalid dates travel marked, and are made again in the browser. Data that can't be sent at all gives the EJS page, not an error.
+- **Alternatives:** `String(…)` around every value in the JSX (hard to read, and wrong for `null`); compare the two HTMLs on every request (slow).
+- **Limit:** a boolean that reaches `<%= %>` through a variable or a partial's argument isn't recognised when the page also compares it. `<%- %>` isn't watched.
+
+## ADR-072: Spaces, order and half-open elements, as a browser has them
+
+- **Spaces (replaces the limits in ADR-020, ADR-066 and ADR-068):** `<a>Home </a><b>x</b>` lost its space in React, and the proof said it was fine, because it dropped spaces at the edges of elements on both sides. The proof now follows a line of text through links and other inline elements, as a browser does: one space between words, in the element it comes first in. The generator keeps every space that could show, also around partials, and next to lists and partials that may show nothing.
+- **An `if` that opens an element and doesn't close it:** the page is read twice, once per answer, and the trees are put together: what's equal once, the rest in `saved ? … : …`. Each such `if` doubles the work, so there's a maximum.
+- **A page that closes its layout's `<div>`:** the page and its layout are read as one document.
+- **Still a limit:** an element that a stylesheet rule makes inline isn't recognised (a class from Tailwind or Bootstrap, and `style`, are). A page without a doctype was in the browser's quirks mode and isn't any more: 4 pixels in UniFi's `/voucher/v2`.
+
+## ADR-073: Errors that are only about types
+
+- **Context:** pages that rendered exactly the same stayed EJS because TypeScript refused them: a check it forgets inside a callback, an index of the wrong type.
+- **Decision:** such errors get a `!` or, when that's not enough, `as any`. Neither changes the JavaScript, so the proof still holds. The report counts the `as any`s.
+- **Alternatives:** `// @ts-nocheck` (hides everything after it); leave the page EJS (for an error no visitor can meet).
+
+## ADR-074: The app's own build runs too
+
+- **Context:** following our README, UniFi Voucher had no styles and Airlink didn't start: their stylesheet and compiled server come from their own `build` script, and ours only built the React app.
+- **Decision:** `npm run build` at the root runs the app's `build` first when it makes files the app needs, then ours. A build that only compiles or bundles TypeScript is left out when the server runs from source (ADR-069).
+- **Also (ADR-063):** a field changed before the page's scripts have run is told to them afterwards. UniFi's language menu did nothing when used too early.
+- **Limit:** a build that needs a step before it, such as `prisma generate`, still needs it.

@@ -3,12 +3,13 @@
 
 import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
-import { assertNever, type Node } from "../ir/types";
+import { assertNever, type Attr, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
-import { BLOCK_ELEMENTS, PRESERVE_WHITESPACE } from "../html/elements";
+import { isBlock, layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
+import { asExpression, changesAfterUse } from "./order";
 import { printed } from "./printed";
 
 export type Helper =
@@ -26,6 +27,8 @@ export type IncludeTarget = {
   edges?: Edges;
   /** The partial's source starts / ends with whitespace (a last line break). */
   spaces?: Edges;
+  /** It may show nothing (a message that isn't always there). */
+  mayBeEmpty?: boolean;
 };
 
 /** Does a template start / end with whitespace? For `IncludeTarget.spaces`. */
@@ -35,18 +38,49 @@ export function edgeSpaces(nodes: readonly Node[]): Edges {
   return { start: blank(nodes[0], /^\s/), end: blank(nodes.at(-1), /\s$/) };
 }
 
+/** Can it render to nothing you'd see? For `IncludeTarget.mayBeEmpty`. */
+export function mayBeEmpty(
+  nodes: readonly Node[],
+  includes?: IncludeEdges,
+): boolean {
+  const empty = (list: readonly Node[]): boolean => mayBeEmpty(list, includes);
+  return nodes.every((n) => {
+    switch (n.kind) {
+      case "element":
+        return isUndrawn(n);
+      case "text":
+        return /^\s*$/.test(n.value);
+      case "expr":
+        return false;
+      case "if":
+        return empty(n.then) || empty(n.else ?? []);
+      case "loop":
+      case "code":
+        return true;
+      case "include":
+        return includes?.(n.path)?.mayBeEmpty ?? false;
+      default:
+        return assertNever(n);
+    }
+  });
+}
+
 /** A template's own edges, for `IncludeTarget.edges`. */
-export function layoutEdges(nodes: readonly Node[]): Edges {
+export function layoutEdges(
+  nodes: readonly Node[],
+  /** The same for the partials in it. */
+  includes?: IncludeEdges,
+): Edges {
   return {
-    start: edgeIsLayout(nodes, "start"),
-    end: edgeIsLayout(nodes, "end"),
+    start: edgeIsLayout(nodes, "start", includes),
+    end: edgeIsLayout(nodes, "end", includes),
   };
 }
 
 /** The edges of an included partial, when known. */
-type IncludeEdges = (
+export type IncludeEdges = (
   path: string,
-) => { edges?: Edges; spaces?: Edges } | undefined;
+) => Pick<IncludeTarget, "edges" | "spaces" | "mayBeEmpty"> | undefined;
 
 type Ctx = { inSvg: boolean; preserve: boolean };
 const ROOT: Ctx = { inSvg: false, preserve: false };
@@ -101,16 +135,26 @@ export class JsxPrinter {
     private readonly rawHtml: RawHtml = "trust",
   ) {}
 
+  /** Scriptlets that must run where they are in the page (order.ts). */
+  private readonly inPlace = new Set<Node>();
+  /** Does this node leave something in the JSX? */
+  private readonly shows = (n: Node): boolean =>
+    n.kind !== "code" || this.inPlace.has(n);
+
   private readonly includeEdges: IncludeEdges = (path) =>
     this.resolveInclude(path);
 
   /** The component body: statements to hoist, plus the JSX to return. */
   body(nodes: readonly Node[]): { statements: string[]; jsx: string } {
-    const cleaned = clean(nodes, ROOT, ELEMENT_EDGES, this.includeEdges);
+    // It may be a partial, and only the page knows what's next to it: every
+    // space that could show stays. Those at its very edges are the page's
+    // (`withPartialSpaces`).
+    const inner = withoutEdgeSpaces(nodes);
+    const cleaned = clean(inner, ROOT, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
     return {
       statements,
-      jsx: this.single(cleaned, ROOT, ELEMENT_EDGES) ?? "null",
+      jsx: this.single(cleaned, ROOT, LOOP_EDGES) ?? "null",
     };
   }
 
@@ -121,16 +165,23 @@ export class JsxPrinter {
     return nodes
       .map((n, i) => {
         const prev = nodes[i - 1];
-        const next = nodes[i + 1];
+        // (after a space, another one wouldn't show)
+        const afterSpace = prev?.kind === "text" && /\s$/.test(prev.value);
         return this.child(n, ctx, {
           start:
-            prev === undefined
-              ? edges.start
-              : isLayout(prev, "end", this.includeEdges),
-          end:
-            next === undefined
-              ? edges.end
-              : isLayout(next, "start", this.includeEdges),
+            afterSpace ||
+            touchesLayout(
+              nodes.slice(0, i).reverse(),
+              "end",
+              edges.start,
+              this.includeEdges,
+            ),
+          end: touchesLayout(
+            nodes.slice(i + 1),
+            "start",
+            edges.end,
+            this.includeEdges,
+          ),
         });
       })
       .join("");
@@ -139,7 +190,7 @@ export class JsxPrinter {
   private child(n: Node, ctx: Ctx, edges: Edges): string {
     switch (n.kind) {
       case "element":
-        return this.element(n, ctx);
+        return this.element(n, ctx, undefined, edges);
       case "text":
         return ctx.preserve
           ? `{${JSON.stringify(decodeHTML(n.value))}}`
@@ -153,7 +204,8 @@ export class JsxPrinter {
       case "include":
         return this.include(n);
       case "code":
-        return ""; // hoisted into the enclosing function (see `hoisted`)
+        // hoisted into the enclosing function (see `hoisted`)
+        return this.inPlace.has(n) ? `{void (${asExpression(n.code)})}` : "";
       default:
         return assertNever(n);
     }
@@ -168,11 +220,12 @@ export class JsxPrinter {
     ctx: Ctx,
     edges: Edges,
   ): string | undefined {
-    const visible = nodes.filter((n) => n.kind !== "code");
+    const visible = nodes.filter(this.shows);
     const [only] = visible;
     if (only === undefined) return undefined;
     if (visible.length === 1) {
-      if (only.kind === "element") return this.element(only, ctx);
+      if (only.kind === "element")
+        return this.element(only, ctx, undefined, edges);
       if (only.kind === "if") return this.ternary(only, ctx, edges);
       if (only.kind === "loop") return this.loop(only, ctx);
       if (only.kind === "include") return this.include(only);
@@ -182,9 +235,15 @@ export class JsxPrinter {
 
   /** Code nodes reachable through elements (not through if/loop) in `nodes`. */
   private hoisted(nodes: readonly Node[]): string[] {
+    for (const n of changesAfterUse(nodes)) this.inPlace.add(n);
+    return this.hoistedIn(nodes);
+  }
+
+  private hoistedIn(nodes: readonly Node[]): string[] {
     const out: string[] = [];
     for (const n of nodes) {
       if (n.kind === "code") {
+        if (this.inPlace.has(n)) continue;
         out.push(typedLookup(n.code.trim().replace(/;?$/, ";")));
         if (!/^(const|let|var)\s/.test(n.code.trim())) {
           this.warnings.push({
@@ -194,7 +253,7 @@ export class JsxPrinter {
           });
         }
       } else if (n.kind === "element") {
-        out.push(...this.hoisted(n.children));
+        out.push(...this.hoistedIn(n.children));
       }
     }
     return out;
@@ -223,7 +282,7 @@ export class JsxPrinter {
     const index = n.index ?? freeName("index", n);
     const cleaned = clean(n.body, ctx, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
-    const visible = cleaned.filter((c) => c.kind !== "code");
+    const visible = cleaned.filter(this.shows);
     const [only] = visible;
 
     let value: string;
@@ -249,6 +308,8 @@ export class JsxPrinter {
     n: NodeOf<"element">,
     outer: Ctx,
     extraAttr?: string,
+    /** What it touches: the spaces inside an inline element may show. */
+    around: Edges = LOOP_EDGES,
   ): string {
     const tag = n.tag;
     const lower = tag.toLowerCase();
@@ -320,8 +381,17 @@ export class JsxPrinter {
       }
     }
 
-    const cleaned = clean(children, ctx, ELEMENT_EDGES, this.includeEdges);
-    const visible = cleaned.filter((c) => c.kind !== "code");
+    const edges =
+      !inSvg &&
+      layoutOf(
+        lower,
+        attrText(n.attrs, "class"),
+        attrText(n.attrs, "style"),
+      ) === "inline"
+        ? around
+        : ELEMENT_EDGES;
+    const cleaned = clean(children, ctx, edges, this.includeEdges);
+    const visible = cleaned.filter(this.shows);
     // A lone raw output becomes this element's innerHTML.
     const [only] = visible;
     if (visible.length === 1 && only?.kind === "expr" && !only.escaped) {
@@ -332,7 +402,7 @@ export class JsxPrinter {
 
     if (VOID.has(lower) || visible.length === 0)
       return `<${tag}${spaced(attrs)} />`;
-    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx, ELEMENT_EDGES)}</${tag}>`;
+    return `<${tag}${spaced(attrs)}>${this.children(cleaned, ctx, edges)}</${tag}>`;
   }
 
   private rawWrapper(n: NodeOf<"expr">): string {
@@ -422,7 +492,8 @@ export class JsxPrinter {
           const body = code === "" ? value : `{ ${code}\nreturn ${value}; }`;
           return `\${${listOf(n)}.map(${params} => ${body}).join("")}`;
         }
-        case "code": // hoisted
+        case "code": // hoisted, mostly
+          return this.inPlace.has(n) ? `\${(${asExpression(n.code)}, "")}` : "";
         case "element":
         case "include":
           return "";
@@ -494,6 +565,15 @@ function includeArgs(args: string): string {
 
 type Side = "start" | "end";
 
+/** The fixed text in an element's attribute, output left out. */
+function attrText(attrs: readonly Attr[], name: string): string {
+  return attrs
+    .filter((a) => a.name.toLowerCase() === name)
+    .flatMap((a) => a.value ?? [])
+    .map((p) => (p.kind === "text" ? p.value : " "))
+    .join(" ");
+}
+
 /**
  * Is a neighbor "layout" on the side that touches the whitespace, so that
  * line-break whitespace there is invisible? Block elements are; text and
@@ -505,7 +585,11 @@ type Side = "start" | "end";
 function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   switch (n.kind) {
     case "element":
-      return BLOCK_ELEMENTS.has(n.tag.toLowerCase());
+      return isBlock(
+        n.tag.toLowerCase(),
+        attrText(n.attrs, "class"),
+        attrText(n.attrs, "style"),
+      );
     case "text":
     case "expr":
       return false;
@@ -527,6 +611,36 @@ function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   }
 }
 
+/**
+ * Is what a text touches on one side layout, whatever the page shows? An
+ * `if` without an else, or a loop, may show nothing: then it's what comes
+ * after it.
+ */
+function touchesLayout(
+  neighbors: readonly Node[],
+  side: Side,
+  edge: boolean,
+  includes?: IncludeEdges,
+): boolean {
+  for (const [i, n] of neighbors.entries()) {
+    if (i > 0 && n.kind === "text" && /^\s*$/.test(n.value)) continue;
+    if (!isLayout(n, side, includes)) return false;
+    // a list may be empty: then it's what comes after it
+    if (n.kind === "code" || n.kind === "loop" || isUndrawn(n)) continue;
+    if (n.kind === "include" && includes?.(n.path)?.mayBeEmpty) continue;
+    if (n.kind !== "if" || (n.then.length > 0 && n.else?.some(shown)))
+      return true;
+  }
+  return edge;
+}
+
+/** `<script>`, `<style>`: the texts around it meet as if it weren't there. */
+const isUndrawn = (n: Node): boolean =>
+  n.kind === "element" && layoutOf(n.tag.toLowerCase(), "", "") === "none";
+
+const shown = (n: Node): boolean =>
+  n.kind !== "code" && !(n.kind === "text" && /^\s*$/.test(n.value));
+
 /** The first (or last) node that renders something decides; nothing is layout. */
 function edgeIsLayout(
   nodes: readonly Node[],
@@ -535,7 +649,11 @@ function edgeIsLayout(
 ): boolean {
   const ordered = side === "start" ? nodes : [...nodes].reverse();
   for (const m of ordered) {
-    if (m.kind === "code" || (m.kind === "text" && /^\s*$/.test(m.value)))
+    if (
+      m.kind === "code" ||
+      isUndrawn(m) ||
+      (m.kind === "text" && /^\s*$/.test(m.value))
+    )
       continue;
     return isLayout(m, side, includes);
   }
@@ -561,13 +679,15 @@ function clean(
       out.push(n);
       return;
     }
-    const prev = nodes[i - 1];
-    const next = nodes[i + 1];
     // the previous node touches this text with its end, the next with its start
-    const dropStart =
-      prev === undefined ? edges.start : isLayout(prev, "end", includes);
-    const dropEnd =
-      next === undefined ? edges.end : isLayout(next, "start", includes);
+    const before = nodes.slice(0, i).reverse();
+    const dropStart = touchesLayout(before, "end", edges.start, includes);
+    const dropEnd = touchesLayout(
+      nodes.slice(i + 1),
+      "start",
+      edges.end,
+      includes,
+    );
     let value = n.value;
     if (/^\s*$/.test(value)) {
       if (!(value.includes("\n") && (dropStart || dropEnd)))
@@ -583,6 +703,18 @@ function clean(
     out.push({ ...n, value: value.replace(/\s+/g, " ") });
   });
   return out;
+}
+
+/** Without the line breaks before the first and after the last node. */
+function withoutEdgeSpaces(nodes: readonly Node[]): Node[] {
+  const trim = (n: Node, spaces: RegExp): Node =>
+    n.kind === "text" && spaces.exec(n.value)?.[0].includes("\n")
+      ? { ...n, value: n.value.replace(spaces, "") }
+      : n;
+  return nodes
+    .map((n, i) => (i === 0 ? trim(n, /^\s+/) : n))
+    .map((n, i) => (i === nodes.length - 1 ? trim(n, /\s+$/) : n))
+    .filter((n) => n.kind !== "text" || n.value !== "");
 }
 
 /**

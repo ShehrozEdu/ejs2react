@@ -1,3 +1,4 @@
+import { printShape } from "./infer/types";
 import { REACT_18 } from "@ejs2react/react18";
 import { describe, expect, it } from "vitest";
 import { convertTemplate, type LoadTemplate } from "./convert";
@@ -161,7 +162,7 @@ describe("convertTemplate", () => {
       entry: "a.ejs",
       load: loader({
         "a.ejs": "<%- include('b') %>",
-        "b.ejs": "<% if (x) { %><div><% } %></div>",
+        "b.ejs": "<% xs.forEach(x => { %><div><% }) %></div>",
       }),
     });
     expect(r.ok ? null : [r.error.code, r.error.file]).toEqual([
@@ -228,6 +229,46 @@ async function converted(
       r.value.files.find((x) => x.module === module)?.component.code ?? "",
   };
 }
+
+const ATTRIBUTES = `<input name="q" autocorrect="off"><a href="/de" hreflang="de" itemref="p">x</a><img src="/a.png" fetchpriority="high"><button popovertarget="p" popovertargetaction="show">b</button><div id="p" itemid="urn:1">p</div><video src="/v.mp4" controlslist="nodownload" disablepictureinpicture disableremoteplayback></video>`;
+
+it("a page and its partial read different fields of one object: both are there", async () => {
+  const r = await convertTemplate({
+    entry: "a.ejs",
+    load: loader({
+      "a.ejs":
+        "<%- include('nav') %><p id='<%= user._id %>'><%= list.map(x => x.a).join() %></p>",
+      "nav.ejs":
+        "<% if (user.cart.length) { %><b><%= user.cart.length %></b><% } %>",
+    }),
+  });
+  if (!r.ok) throw new Error(r.error.message);
+  expectProven(r.value.report);
+  expect(printShape(r.value.props)).toMatch(/_id: string;\n\s*cart: /);
+});
+
+it("app mode: a script at the start of <body> isn't a difference, its order is", async () => {
+  const r = await convertTemplate({
+    entry: "a.ejs",
+    load: loader({
+      "a.ejs":
+        "<html><head><script>a()</script></head><body>\n<!-- x --><script>b()</script><h1><%= t %></h1><script>c()</script></body></html>",
+    }),
+    shell: "fragment",
+  });
+  if (!r.ok) throw new Error(r.error.message);
+  expectProven(r.value.report);
+  const shell = { ignoreShellAttributes: true };
+  const page = (head: string, body: string) =>
+    normalizeHtml(
+      `<html><head>${head}</head><body>${body}<p>x</p></body></html>`,
+      true,
+      shell,
+    );
+  const [a, b] = ["<script>a()</script>", "<script>b()</script>"];
+  expect(diffTrees(page(a, b), page(a + b, ""))).toEqual([]);
+  expect(diffTrees(page(a, b), page(b, a))).not.toEqual([]);
+});
 
 describe("locals.x", () => {
   it("is x, so TypeScript knows it's there after the check", async () => {
@@ -881,6 +922,30 @@ describe("found on real apps (ADR-058)", () => {
     expect(report?.verified).toBe(true);
   });
 
+  it("newer and rarer HTML attributes get React's names (its types reject others)", async () => {
+    const { files, report } = await convert({ "a.ejs": ATTRIBUTES }, "a.ejs");
+    expect(report?.verified, explain(report)).toBe(true);
+    const code = files[0]?.component.code ?? "";
+    for (const [name] of ATTRIBUTES.matchAll(/[a-z]+(?==)/g))
+      if (!["id", "href", "src", "name", "rel", "as"].includes(name))
+        expect(code, name).not.toMatch(new RegExp(`\\b${name}=`));
+    expect(code).toContain('popoverTarget="p"');
+  });
+
+  it("an icon after a stylesheet is fine; the order of stylesheets still counts", async () => {
+    const { report } = await convert(
+      {
+        "a.ejs": `<html><head><title>A</title><link rel="stylesheet" href="/a.css"><link rel="icon" href="/i.png"><link rel="stylesheet" href="/b.css"></head><body>x</body></html>`,
+      },
+      "a.ejs",
+    );
+    expect(report?.verified, explain(report)).toBe(true);
+    const head = (links: string) =>
+      normalizeHtml(`<html><head>${links}</head><body></body></html>`);
+    const [x, y] = ["a", "b"].map((n) => `<link rel="stylesheet" href="${n}">`);
+    expect(diffTrees(head(`${x}${y}`), head(`${y}${x}`))).not.toEqual([]);
+  });
+
   it("the order of normal scripts still counts", () => {
     const head = (scripts: string) =>
       normalizeHtml(`<html><head>${scripts}</head><body></body></html>`);
@@ -1004,7 +1069,7 @@ describe("types of what a page uses (ADR-059)", () => {
       entry: "a.ejs",
       load: loader({
         "a.ejs":
-          "<% xs.forEach(x => { %><b><%= x.t %></b><% }) %><script>go(<%- JSON.stringify(xs || []) %>)</script>",
+          "<% xs.forEach(x => { %><b><%= x.t %></b><% }) %><script>go(<%- JSON.stringify(xs || []) %>, <%- JSON.stringify(ys.zs) || '[]' %>)</script><i><%= ys.zs.map(z => z.q) %></i>",
       }),
     });
     if (!r.ok) throw new Error(r.error.message);
@@ -1022,4 +1087,113 @@ describe("types of what a page uses (ADR-059)", () => {
     if (!r.ok) throw new Error(r.error.message);
     expect(r.value.files[0]?.component.code).toMatch(/\|\| xs\[0\]\)!\s*\.id/);
   });
+});
+
+describe("what React's types don't know", () => {
+  const code = async (source: string): Promise<string> => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value.files[0]?.component.code ?? "";
+  };
+
+  it("an attribute of the page's own goes in through a spread", async () => {
+    const out = await code(
+      '<a href="/x" searchdata="a b" title="t">x</a><p disabled>y</p><td-x foo="1"></td-x>',
+    );
+    expect(out).toMatch(
+      /href="\/x"\s+{\.\.\.{ searchdata: "a b" }}\s+title="t"/,
+    );
+    expect(out).toContain("<p {...{ disabled: true }}>");
+  });
+
+  it("what JSON.parse gives has no type, and neither has a callback's item", async () => {
+    const out = await code(
+      "<% let xs = []; try { xs = JSON.parse(s); } catch {} %><% xs.forEach(function (x) { %><i><%= x.t %></i><% }) %><%= JSON.parse(p).filter(q => q.on).length %>",
+    );
+    expect(out).toContain("(q: any) =>");
+    expect(out).toMatch(/xs\.map\(\(x: any\b/);
+  });
+
+  it("a date minus a date is a number, like in JavaScript", async () => {
+    expect(
+      await code(
+        "<b><%= new Date() - new Date(at) > 10 ? 'old' : 'new' %></b>",
+      ),
+    ).toContain("+new Date() - +new Date(at)");
+  });
+});
+
+describe("HTML mistakes browsers forgive (ADR-065)", () => {
+  const run = async (
+    files: Record<string, string>,
+  ): Promise<{ verified: boolean | undefined; repairs: string[] }> => {
+    const r = await convertTemplate({ entry: "a.ejs", load: loader(files) });
+    if (!r.ok) throw new Error(r.error.message);
+    return {
+      verified: r.value.report?.verified,
+      repairs: r.value.warnings
+        .filter((w) => w.code === "REPAIRED_HTML")
+        .map((w) => w.message),
+    };
+  };
+
+  it.each([
+    ["one </div> too many", "<main><div><%= x %></div></div></main><p>y</p>"],
+    ["one too few", "<section><div><b><%= x %></b></section><p>y</p>"],
+    ["never closed", "<div><section><%= x %></section>"],
+    [
+      "too few, several deep",
+      "<main><div><ul><li><%= x %></ul></main><i>y</i>",
+    ],
+  ])("%s: the same page as in the browser", async (_, source) => {
+    const { verified, repairs } = await run({ "a.ejs": source });
+    expect(verified).toBe(true);
+    expect(repairs).toHaveLength(1);
+  });
+
+  it("with a header and a footer that open and close the page", async () => {
+    const { verified, repairs } = await run({
+      "a.ejs":
+        "<%- include('h') %><main><%= x %></div></main><%- include('f') %>",
+      "h.ejs": "<!DOCTYPE html><html><body>",
+      "f.ejs": "</body></html>",
+    });
+    expect(verified).toBe(true);
+    expect(repairs).toHaveLength(1);
+  });
+
+  it("not in a loop, not in a partial, not for <p>, <b> or a table", async () => {
+    for (const source of [
+      "<div><% xs.forEach(x => { %></div><% }) %>",
+      "<i>a</i></p>",
+      "<div><b>a</div>",
+      "<table><tr><td><div>a</td></tr></table>",
+    ]) {
+      const r = await convertTemplate({
+        entry: "a.ejs",
+        load: loader({ "a.ejs": source }),
+      });
+      expect(r.ok ? source : r.error.code).toBe("UNBALANCED_HTML");
+    }
+  });
+});
+
+it("the space before a <div> that's in the line stays (inline-flex)", async () => {
+  const files = {
+    "a.ejs":
+      '<td><%= x %>\n<div class="mt-1 inline-flex"><%= y %></div>\n<div class="flex">z</div>\n<div style="display: inline-block">w</div></td>',
+  };
+  const r = await convertTemplate({ entry: "a.ejs", load: loader(files) });
+  if (!r.ok) throw new Error(r.error.message);
+  const code = r.value.files[0]?.component.code ?? "";
+  expect(r.value.report?.verified).toBe(true);
+  expect(code).toContain(`{x} <div className="mt-1 inline-flex">`);
+  expect(
+    normalizeHtml("<section>a <div class='inline'>b</div></section>"),
+  ).not.toEqual(
+    normalizeHtml("<section>a<div class='inline'>b</div></section>"),
+  );
 });

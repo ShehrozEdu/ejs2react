@@ -17,6 +17,10 @@ class Reads {
     this.asked = new Set();
     /** Its keys were listed (Object.keys, for…in). */
     this.listed = false;
+    /** Keys whose value was printed as `true` or `false`. */
+    this.printed = new Set();
+    /** The object itself was printed: a date, a list. */
+    this.shown = false;
   }
 }
 
@@ -39,17 +43,154 @@ function isPlain(value) {
   return proto === null || proto === Object.prototype;
 }
 
+/**
+ * What a function in the data answered, by its arguments as JSON
+ * (ADR-062): `t("login.title")` → "Sign in".
+ */
+class Calls {
+  constructor() {
+    this.answers = new Map();
+    /** Lists and objects it gave (ADR-064): key → { json, given }. */
+    this.objects = new Map();
+    /** Why the browser can't look these up; undefined: it can. */
+    this.problem = undefined;
+  }
+
+  add(key, answer) {
+    if (key === undefined) this.problem ??= "it's given an object";
+    else if (isPlainList(answer)) this.addObject(key, answer);
+    else if (!isText(answer)) this.problem ??= "it answers with an object";
+    else if (this.answers.has(key) && !Object.is(this.answers.get(key), answer))
+      this.problem ??= "it answers differently each time";
+    else this.answers.set(key, answer);
+    if (this.answers.has(key) && this.objects.has(key))
+      this.problem ??= "it answers differently each time";
+  }
+
+  /** Most functions make a new list each time: the same one, as JSON. */
+  addObject(key, answer) {
+    let json;
+    try {
+      json = JSON.stringify(answer);
+    } catch {
+      this.problem ??= "it answers with an object that isn't JSON";
+      return;
+    }
+    const before = this.objects.get(key);
+    if (!before) this.objects.set(key, { json, given: new Set([answer]) });
+    else if (before.json === json) before.given.add(answer);
+    else this.problem ??= "it answers differently each time";
+  }
+}
+
+/** A list or a plain object: not a class of the app's, a date, a promise. */
+function isPlainList(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    (Array.isArray(value) || isPlain(value))
+  );
+}
+
+/** Something JSON carries as it is (undefined: see `takeAnswers`). */
+function isText(value) {
+  return (
+    value === undefined ||
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    Number.isFinite(value)
+  );
+}
+
 /** Wraps data so that reads are remembered: raw object → what was read. */
 class Tracker {
   constructor() {
+    this.calls = new WeakMap(); // raw object → name → { fn, proxy, calls }
     this.reads = new WeakMap();
     this.proxies = new WeakMap(); // raw → proxy: the same object stays one object
     this.own = new WeakSet(); // our proxies
+    this.raws = new WeakMap(); // proxy → raw
+    this.last = undefined; // what was read last
+  }
+
+  /**
+   * EJS is about to print this. React prints nothing for `true`, and a date
+   * or a list in another way: remember which field it came from.
+   */
+  print(value) {
+    if (typeof value === "boolean") {
+      const { last } = this;
+      if (last?.value === value) last.reads.printed.add(last.key);
+    } else if (value !== null && typeof value === "object") {
+      const raw = this.raws.get(value) ?? value;
+      let reads = this.reads.get(raw);
+      if (!reads) this.reads.set(raw, (reads = new Reads()));
+      reads.shown = true;
+    }
+  }
+
+  /**
+   * The same function, but its answers are remembered. A proxy, so what's on
+   * the function itself (`dayjs.utc`) is still there.
+   */
+  watch(raw, name, fn, bound) {
+    let known = this.calls.get(raw);
+    if (!known) this.calls.set(raw, (known = new Map()));
+    const before = known.get(name);
+    if (before?.fn === fn) return before.proxy;
+    const calls = before?.calls ?? new Calls();
+    const proxy = new Proxy(bound, {
+      apply: (target, self, args) => {
+        // before the call: it may change its arguments
+        const key = this.keyOf(args);
+        const answer = Reflect.apply(target, self, args);
+        calls.add(key, answer);
+        // what the page reads of a list is all that may be sent
+        return isPlainList(answer) ? this.wrap(answer) : answer;
+      },
+    });
+    known.set(name, { fn, proxy, calls });
+    return proxy;
+  }
+
+  /**
+   * Arguments as the browser would write them (JSON.stringify), or undefined
+   * when it can't: an object from the data, of which it only has the fields
+   * the page reads.
+   */
+  keyOf(args) {
+    try {
+      return JSON.stringify(args.map((a) => this.argument(a)));
+    } catch {
+      return undefined;
+    }
+  }
+
+  argument(value) {
+    if (value === undefined || value === null) return value;
+    if (["string", "number", "boolean"].includes(typeof value)) return value;
+    if (typeof value !== "object") throw new UntypedError();
+    // a date, a database id: the page has it as text
+    if (typeof value.toJSON === "function") {
+      const json = value.toJSON();
+      if (json !== null && typeof json === "object") throw new UntypedError();
+      return json;
+    }
+    // written in the template: { count: 2 }
+    if (this.own.has(value)) throw new UntypedError();
+    if (Array.isArray(value)) return value.map((v) => this.argument(v));
+    if (!isPlain(value)) throw new UntypedError();
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, this.argument(v)]),
+    );
   }
 
   wrap(raw) {
     if (raw === null || typeof raw !== "object") return raw;
-    if (this.own.has(raw) || isAtom(raw)) return raw;
+    // `set.has(x)` is a function here like any other: its answers are sent
+    const asks = raw instanceof Set || raw instanceof Map;
+    if (this.own.has(raw) || (isAtom(raw) && !asks)) return raw;
     const known = this.proxies.get(raw);
     if (known) return known;
 
@@ -69,9 +210,19 @@ class Tracker {
       get: (_, key) => {
         if (changed.has(key)) return Reflect.get(copy, key);
         const value = Reflect.get(raw, key, raw);
-        if (typeof key === "string") reads.got.add(key);
+        if (typeof key === "string") {
+          reads.got.add(key);
+          this.last = { reads, key, value };
+        }
         // a class's method needs its own object (a private field, a model)
-        if (typeof value === "function" && !simple) return value.bind(raw);
+        if (typeof value === "function") {
+          const bound = simple ? value : value.bind(raw);
+          return typeof key !== "string" ||
+            Array.isArray(raw) ||
+            value === Object.prototype[key]
+            ? bound
+            : this.watch(raw, key, value, bound);
+        }
         return this.wrap(value);
       },
       has: (_, key) => {
@@ -104,6 +255,7 @@ class Tracker {
     this.reads.set(raw, reads);
     this.proxies.set(raw, proxy);
     this.own.add(proxy);
+    this.raws.set(proxy, raw);
     return proxy;
   }
 }
@@ -113,13 +265,23 @@ class Tracker {
  * - `files.load(path)`: a template's source
  * - `files.resolve(name, from)`: the path `include(name)` in `from` means
  * - `files.layout(name)`: the path `layout(name)` means (ejs-mate only)
+ * - `files.frame`: the layout express-ejs-layouts puts the page in
  * Throws what the template throws.
  */
 function readBy(ejs, entry, files, data, options = {}) {
   const tracker = new Tracker();
+  // EJS hands every value it prints to this function
+  const escape = options.escape ?? options.escapeFunction ?? ejs.escapeXML;
+  const printed = escape && {
+    escape: (value) => {
+      tracker.print(value);
+      return escape(value);
+    },
+  };
   const run = (path, scope) =>
     ejs.compile(files.load(path), {
       ...options,
+      ...printed,
       filename: path,
       compileDebug: false,
       // EJS 7 copies the data first otherwise, which reads all of it
@@ -192,6 +354,7 @@ function readBy(ejs, entry, files, data, options = {}) {
     own.layout = (name) => {
       asked = name;
     };
+  if (files.frame) own.contentFor = (name) => `${MARK}${name}${MARK}`;
   let html = render(entry);
   for (let i = 0; asked !== undefined && i < 10; i++) {
     const path = files.layout(asked);
@@ -199,11 +362,213 @@ function readBy(ejs, entry, files, data, options = {}) {
     own.body = html;
     html = render(path);
   }
-  return { html, reads: tracker.reads };
+  if (files.frame) {
+    delete own.contentFor;
+    Object.assign(own, layoutLocals(html, files.frame.takes));
+    html = render(files.frame.path);
+  }
+  return { html, reads: tracker.reads, calls: tracker.calls };
 }
+
+// What express-ejs-layouts gives a layout (the same as in the proof:
+// packages/core/src/parsers/layout.ts)
+const MARK = "&&<>&&";
+const TAKEN = {
+  script: /<script[\s\S]*?>[\s\S]*?<\/script>/g,
+  style: /<style[\s\S]*?>[\s\S]*?<\/style>|<link[\s\S]*?>(?:<\/link>)?/g,
+  meta: /<meta[\s\S]*?>/g,
+};
+
+function layoutLocals(html, takes = []) {
+  const out = {};
+  let body = html;
+  for (const what of takes) {
+    out[what] = (body.match(TAKEN[what]) ?? []).join("\n");
+    body = body.replace(TAKEN[what], "");
+  }
+  const parts = body.split(/\r?\n?&&<>&&(.+?)&&<>&&\r?\n?/);
+  out.body = parts[0];
+  for (let i = 1; i < parts.length; i += 2) out[parts[i]] = parts[i + 1];
+  out.defineContent = (name) => out[name] ?? "";
+  return out;
+}
+
+/** A value whose text React would print differently: see `asPrinted`. */
+class PrintedError extends Error {}
 
 /** An object where ejs2react doesn't know which fields the page reads. */
 class UntypedError extends Error {}
+
+/** A function whose answers can't be sent: the page has to stay EJS. */
+class AnswerError extends UntypedError {}
+
+/**
+ * The answers the page got from its server-only functions, for the browser
+ * to look up. Only what this page asked, for this request; never the function.
+ * - `wanted`: "t" or "i18n.t" → what the page does with its answers
+ * - `calls`, `reads`, `html`: from `readBy`
+ * - `seals`: the placeholders the data got (`sealFields`)
+ * The browser gets { t: { '["login.title"]': ["Sign in"] } }. An answer sits
+ * in a list, so that undefined ([]) isn't taken for null.
+ */
+function takeAnswers(data, wanted, { calls, reads, html }, seals) {
+  const out = {};
+  for (const [path, type] of Object.entries(wanted)) {
+    const known = callsOf(data, path, calls);
+    if (!known) continue; // not used this time
+    const { answers, objects, problem } = known;
+    if (problem) throw new AnswerError(`${path}(): ${problem}`);
+    const table = {};
+    const keyFor = (key) => sealKey(key, path, type, seals, html);
+    for (const [key, answer] of answers) {
+      let sent = answer;
+      // EJS prints true as "true", React prints nothing. Fine when the page
+      // only tests it; "unknown": it may do either.
+      if (typeof answer === "boolean" && type.kind !== "boolean") {
+        if (type.kind !== "printable" || type.used)
+          throw new AnswerError(
+            `${path}(): it answers true or false, and the page prints that`,
+          );
+        sent = String(answer);
+      }
+      table[keyFor(key)] = sent === undefined ? [] : [sent];
+    }
+    for (const [key, { given }] of objects)
+      table[keyFor(key)] = [takeObject(path, type, given, reads)];
+    out[path] = table;
+  }
+  return out;
+}
+
+/**
+ * Placeholders for values the page only hands to a function here (ADR-070):
+ * the browser looks the answer up with one, and never gets the value. The
+ * same value has the same one, for this request only.
+ */
+class Seals {
+  constructor() {
+    this.known = new Map();
+  }
+
+  /** What's empty stays: the page may test whether it's there. */
+  of(value) {
+    const json = value ? JSON.stringify(toWire(value)) : "null";
+    if (json === "null") return value;
+    let seal = this.known.get(json);
+    if (seal === undefined) {
+      seal = `ejs2react:hidden:${this.known.size + 1}`;
+      this.known.set(json, seal);
+    }
+    return seal;
+  }
+}
+
+/** Put them in the data `pickFields` gave, where the types say `sealed`. */
+function sealFields(picked, fields, seals, trees = {}) {
+  for (const [key, field] of Object.entries(fields))
+    if (Object.hasOwn(picked, key))
+      picked[key] = sealValue(picked[key], field.type, seals, trees);
+  return picked;
+}
+
+function sealValue(value, type, seals, trees) {
+  if (type.sealed) {
+    // the page took it for a text or a number, and it isn't
+    if (value !== null && typeof value === "object") throw new UntypedError();
+    return seals.of(value);
+  }
+  if (value === null || typeof value !== "object" || type.whole) return value;
+  if (type.kind === "self")
+    return trees[type.id]
+      ? sealValue(value, trees[type.id], seals, trees)
+      : value;
+  if (type.kind === "array")
+    return Array.isArray(value)
+      ? value.map((v) => sealValue(v, type.of, seals, trees))
+      : value;
+  // (nothing in a lookup table is ever sealed)
+  if (type.kind !== "object" || type.index) return value;
+  if (type.id) trees = { ...trees, [type.id]: type };
+  return sealFields(value, type.fields, seals, trees);
+}
+
+/**
+ * A call's arguments as the browser has them. Data that isn't sealed must be
+ * something the old page showed this visitor: `gravatar(user.email)` prints
+ * a hash, and the address may not leave the server for it.
+ */
+function sealKey(key, path, type, seals, html) {
+  if (!type.sealedAt && !type.shownAt) return key;
+  const args = JSON.parse(key);
+  for (const i of type.shownAt ?? [])
+    if (!isShown(args[i], html))
+      throw new AnswerError(`${path}(): it's given data the page doesn't show`);
+  for (const i of type.sealedAt ?? [])
+    if (i < args.length) args[i] = seals.of(args[i]);
+  return JSON.stringify(args);
+}
+
+const ESCAPED = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&#34;",
+  "'": "&#39;",
+};
+
+/** Is all of it in the HTML, as a word of its own? */
+function isShown(value, html) {
+  if (value === null || value === undefined || value === "") return true;
+  if (typeof value === "object")
+    return Object.values(value).every((v) => isShown(v, html));
+  const text = String(value);
+  const escaped = text.replace(/[&<>"']/g, (c) => ESCAPED[c]);
+  return hasWord(html, escaped) || (escaped !== text && hasWord(html, text));
+}
+
+function hasWord(html, word) {
+  const inWord = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  for (let i = html.indexOf(word); i >= 0; i = html.indexOf(word, i + 1))
+    if (!inWord(html[i - 1]) && !inWord(html[i + word.length])) return true;
+  return false;
+}
+
+/** What a function in the data ("i18n.t") was asked, or undefined: nothing. */
+function callsOf(data, path, calls) {
+  const keys = path.split(".");
+  const name = keys.pop();
+  const holder = keys.reduce((at, key) => at?.[key], data);
+  return holder !== null && typeof holder === "object"
+    ? calls?.get(holder)?.get(name)?.calls
+    : undefined;
+}
+
+/** A list a function gave: like the page's data, only the fields it read. */
+function takeObject(path, type, given, reads) {
+  if (type.kind !== "array" && type.kind !== "object")
+    throw new AnswerError(`${path}(): it answers with an object`);
+  try {
+    // the same list, given twice: the page may have read more of one of them
+    return [...given].map((v) => toWire(pick(v, type, reads))).reduce(both);
+  } catch (e) {
+    if (!(e instanceof UntypedError)) throw e;
+    throw new AnswerError(
+      `${path}(): it answers with an object whose fields ejs2react couldn't work out`,
+    );
+  }
+}
+
+/** Two copies of one value; what wasn't read is null, [], {} or left out. */
+function both(a, b) {
+  if (a === null || a === undefined) return b;
+  if (typeof a !== "object" || typeof b !== "object" || b === null) return a;
+  if (Array.isArray(a))
+    return a.length === 0 ? b : a.map((v, i) => (i in b ? both(v, b[i]) : v));
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b))
+    out[k] = Object.hasOwn(a, k) ? both(a[k], v) : v;
+  return out;
+}
 
 /** Asked about, or passed over, but never read: that it's there, no more. */
 function placeholder(value) {
@@ -232,15 +597,54 @@ function put(out, value, key, type, reads, trees) {
   const v = value[key];
   if (v === undefined) return;
   const read = reads?.get(value);
-  if (!reads || read?.got.has(key)) out[key] = pick(v, type, reads, trees);
+  if (!reads || read?.got.has(key))
+    out[key] = pickOne(v, type, key, reads, trees, read);
   else if (read?.asked.has(key) && type.kind !== "function")
     out[key] = placeholder(v);
+}
+
+/** One field, or one item of a list: its value or its text. */
+function pickOne(value, type, key, reads, trees, read) {
+  return asPrinted(value, type, key, read, reads)
+    ? String(value)
+    : pick(value, type, reads, trees);
+}
+
+/**
+ * Is the text EJS prints for this value what the browser needs (ADR-071)?
+ * `src="<%= logo %>"` with `logo: true` is src="true"; React would leave the
+ * attribute out. When the page needs both the value and its text, React can't
+ * have it right: this request gets the EJS page.
+ */
+function asPrinted(value, type, key, read, reads) {
+  if (
+    !reactDiffers(value) ||
+    !(type.kind === "string" || type.kind === "number" || type.used)
+  )
+    return false;
+  // it's there, and so is its text: a test says the same of both
+  if (type.text && value && String(value)) return true;
+  if (read?.printed.has(key) || reads?.get(value)?.shown)
+    throw new PrintedError(key);
+  return false;
+}
+
+/** A list with one text in it (connect-flash) looks the same in both. */
+function reactDiffers(value) {
+  return Array.isArray(value)
+    ? value.length > 1 || value.some((v) => typeof v !== "string")
+    : typeof value === "boolean" || value instanceof Date;
 }
 
 function pick(value, type, reads, trees) {
   if (value === null || value === undefined) return value;
   // <%- JSON.stringify(x) %>: the page prints all of it, so all of it goes
-  if (type.whole) return value;
+  // It prints what JSON.stringify makes of it here (an app may have changed
+  // that, with BigInt.prototype.toJSON).
+  if (type.whole) {
+    const json = JSON.stringify(value);
+    return json === undefined ? undefined : JSON.parse(json);
+  }
   switch (type.kind) {
     case "self": // a tree: the object around it with this id, again
       return trees[type.id]
@@ -267,7 +671,9 @@ function pick(value, type, reads, trees) {
       return pickFields(value, type.fields, reads, trees);
     case "array":
       return Array.isArray(value)
-        ? items(value, reads, (v) => pick(v, type.of, reads, trees))
+        ? items(value, reads, (v, i) =>
+            pickOne(v, type.of, String(i), reads, trees, reads?.get(value)),
+          )
         : plain(value, reads);
     case "printable":
       // The page only prints it, so the text EJS prints is all it needs. As
@@ -298,14 +704,37 @@ function items(list, reads, each) {
   const read = reads.get(list);
   if (!read) return [];
   return list.map((v, i) => {
-    const item = read.got.has(String(i)) ? each(v) : placeholder(v);
+    const item = read.got.has(String(i)) ? each(v, i) : placeholder(v);
     return item === undefined ? null : item;
   });
 }
 
+/** new Date("nonsense"): the page prints "Invalid Date". */
+function isNoDate(value) {
+  return value instanceof Date && Number.isNaN(value.getTime());
+}
+
+/**
+ * The page's data as JSON has it. Some values JSON can't carry (a BigInt from
+ * a database) or turns into null (NaN, Infinity, an invalid date). They go as
+ * { "ejs2react:value": "…" }, and the browser makes them again (answers.ts).
+ */
+function toWire(value) {
+  const json = JSON.stringify(value, function (key, v) {
+    const raw = this[key]; // before its own toJSON
+    if (typeof raw === "bigint") return { [WIRE]: `${raw}n` };
+    if (typeof raw === "number" && !Number.isFinite(raw))
+      return { [WIRE]: String(raw) };
+    return isNoDate(raw) ? { [WIRE]: "Invalid Date" } : v;
+  });
+  return json === undefined ? undefined : JSON.parse(json);
+}
+const WIRE = "ejs2react:value";
+
 /** A value with no object in it, as JSON sends it (a Date, an ObjectId: text). */
 function plain(value, reads) {
   if (value === null || typeof value !== "object") return value;
+  if (isNoDate(value)) return value;
   if (typeof value.toJSON === "function") {
     const json = value.toJSON();
     // toJSON that answers an object (a Mongoose document) has fields too
@@ -317,4 +746,15 @@ function plain(value, reads) {
   throw new UntypedError();
 }
 
-module.exports = { readBy, pickFields, UntypedError };
+module.exports = {
+  PrintedError,
+  readBy,
+  pickFields,
+  sealFields,
+  Seals,
+  takeAnswers,
+  callsOf,
+  toWire,
+  UntypedError,
+  AnswerError,
+};

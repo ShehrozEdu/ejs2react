@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   detectPackageManager,
   rootScripts,
+  unusedPackageManagers,
   workspaceFiles,
 } from "./package-manager";
 
@@ -57,5 +58,20 @@ describe("the converted app's scripts and files", () => {
     expect(workspaceFiles("yarn", [])).toEqual(
       new Map([[".yarnrc.yml", "nodeLinker: node-modules\n"]]),
     );
+  });
+});
+
+describe("unusedPackageManagers", () => {
+  it("npm in the app's own packages would replace the real npm in scripts", () => {
+    const listed = {
+      express: "^4",
+      npm: "^6.14.7",
+      yarn: "^1",
+      "npm-run": "1",
+    };
+    expect(unusedPackageManagers(listed, ["express"])).toEqual(["npm", "yarn"]);
+    // code that calls it needs it
+    expect(unusedPackageManagers(listed, ["npm"])).toEqual(["yarn"]);
+    expect(unusedPackageManagers({ express: "^4" }, [])).toEqual([]);
   });
 });

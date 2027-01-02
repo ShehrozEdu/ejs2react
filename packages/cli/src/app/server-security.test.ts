@@ -30,6 +30,11 @@ type App = {
 const express = require("express") as () => App;
 
 const text = { type: { kind: "printable" }, optional: false };
+// t() gets the value as it is
+const given = {
+  type: { kind: "printable", used: true, opaque: "t" },
+  optional: false,
+};
 const bool = { type: { kind: "boolean" }, optional: false };
 const fn = { type: { kind: "function" }, optional: false };
 const object = (fields: object) => ({
@@ -41,7 +46,94 @@ const list = (fields: object) => ({
   optional: false,
 });
 
-const VIEWS: Record<string, { source: string; props: object }> = {
+const printed = { kind: "printable" };
+const VIEWS: Record<
+  string,
+  { source: string; props: object; answers?: object }
+> = {
+  "views/login.ejs": {
+    source: `<h1><%= t('title') %></h1><%= t('hi', { name: who.name, at: who.at }) %><%= on('beta') %><% if (user.can('edit')) { %>EDIT<% } %><% if (isAdmin) { %><%= t('admin') %><% } %><%= t('none') %>`,
+    props: {
+      who: object({ name: given, at: given }),
+      isAdmin: bool,
+      user: object({ can: fn, name: text }),
+      t: fn,
+      on: fn,
+    },
+    answers: {
+      t: printed,
+      on: printed,
+      "user.can": { kind: "boolean" },
+    },
+  },
+  "views/hidden.ejs": {
+    source:
+      "<% if (who.mail && icon(who.mail)) { %><img src='<%= icon(who.mail) %>'><% } %><b><%= who.name %></b><%= size(who.name, 2) %><%= icon(who.none) %>",
+    props: {
+      who: object({
+        mail: { type: { kind: "printable", used: true, sealed: true } },
+        none: { type: { kind: "printable", used: true, sealed: true } },
+        name: given,
+      }),
+      icon: fn,
+      size: fn,
+    },
+    answers: {
+      icon: { ...printed, sealedAt: [0] },
+      size: { ...printed, shownAt: [0] },
+    },
+  },
+  "views/unshown.ejs": {
+    source:
+      "<% if (isAdmin) { %><%= mail %><% } %><img src='<%= icon(mail) %>'>",
+    props: { mail: given, isAdmin: bool, icon: fn },
+    answers: { icon: { ...printed, shownAt: [0] } },
+  },
+  "views/online.ejs": {
+    source:
+      "<%= online.size %><%= online.has(name) ? 'on' : 'off' %><%= ages.get(name) %>",
+    props: {
+      name: text,
+      online: object({ size: text, has: fn }),
+      ages: object({ get: fn }),
+    },
+    answers: {
+      "online.has": { kind: "boolean", sealedAt: [0] },
+      "ages.get": { ...printed, sealedAt: [0] },
+    },
+  },
+  "views/once.ejs": {
+    source: "<p><%= next() %></p>",
+    props: { next: fn },
+    answers: { next: printed },
+  },
+  "views/menu.ejs": {
+    source: `<% menu().filter(m => !m.admin || isAdmin).forEach(m => { %><%= m.label %><% if (isAdmin) { %><%= m.key %><% } %><% }) %><%= menu()[0].hint %>`,
+    props: { isAdmin: bool, menu: fn },
+    answers: {
+      menu: {
+        kind: "array",
+        of: object({ admin: bool, label: text, key: text, hint: text }).type,
+      },
+    },
+  },
+  "views/node.ejs": {
+    source:
+      "<%= process.env.EJS2REACT_SHOWN %><%= global.shop.menu()[0].t %><%= shopName %>",
+    props: {
+      process: object({ env: object({ EJS2REACT_SHOWN: text }) }),
+      global: object({ shop: object({ menu: fn }) }),
+      shopName: text,
+    },
+    answers: {
+      "global.shop.menu": { kind: "array", of: object({ t: text }).type },
+    },
+  },
+  "views/moving.ejs": {
+    source: "<%= tick().n %><%= tick().n %>",
+    props: { tick: fn },
+    answers: { tick: object({ n: text }).type },
+  },
   "views/person.ejs": {
     source: `<h1><%= person.name %></h1><% if (isAdmin) { %><p><%= person.salary %> <%= note %></p><% } %><%- include('partials/tail', { who: person }) %>`,
     props: {
@@ -67,6 +159,7 @@ const PARTIAL = `<% if (who.isBoss) { %><%= who.phone %><% } %>`;
 
 let root: string;
 let base: string;
+let count = 0;
 let server: Server;
 
 beforeAll(async () => {
@@ -86,7 +179,10 @@ beforeAll(async () => {
     JSON.stringify({
       webDist: "dist",
       views: Object.fromEntries(
-        Object.entries(VIEWS).map(([k, v]) => [k, { props: v.props }]),
+        Object.entries(VIEWS).map(([k, v]) => [
+          k,
+          { props: v.props, answers: v.answers },
+        ]),
       ),
     }),
   );
@@ -111,6 +207,78 @@ beforeAll(async () => {
       note: "NOTE",
       person: { name: "Ann", salary: "SALARY", phone: "PHONE", isBoss: false },
     });
+  });
+  const texts: Record<string, string> = {
+    title: "Sign in </script>",
+    admin: "ADMINTEXT",
+    unused: "UNUSEDTEXT",
+  };
+  app.get("/login", (_req, res) => {
+    class User {
+      #secret = "SECRET";
+      name = "USERNAME";
+      can(what: string) {
+        return this.#secret !== "" && what === "edit";
+      }
+    }
+    res.render("login", {
+      t: (key: string, o?: { name: string }) =>
+        key === "hi" ? `Hi ${o?.name ?? ""}` : texts[key],
+      on: () => true,
+      user: new User(),
+      who: { name: "Ann", at: new Date(0), email: "EMAIL" },
+      isAdmin: false,
+    });
+  });
+  const icon = (mail?: string) =>
+    mail === undefined ? "none" : `/icons/${mail.length}.png`;
+  app.get("/hidden", (_req, res) => {
+    res.render("hidden", {
+      who: { mail: "ann@hidden.test", name: "O'Ann <x>" },
+      icon,
+      size: (name: string, by: number) => name.length * by,
+    });
+  });
+  app.get("/unshown", (req, res) => {
+    const isAdmin = req.query.admin === "1";
+    res.render("unshown", { mail: "ann@hidden.test", isAdmin, icon });
+  });
+  app.get("/online", (_req, res) => {
+    res.render("online", {
+      name: "Ann",
+      online: new Set(["Ann", "OTHERUSER"]),
+      ages: new Map([
+        ["Ann", 30],
+        ["OTHERUSER", 77],
+      ]),
+    });
+  });
+  app.get("/once", (_req, res) => {
+    // each answer is used up, and it's an object: only the EJS can show it
+    res.render("once", { next: () => ({ toString: () => `N${++count}` }) });
+  });
+  app.get("/menu", (_req, res) => {
+    const item = { secret: "MENUSECRET", key: "MENUKEY" };
+    res.render("menu", {
+      isAdmin: false,
+      menu: () => [
+        { ...item, admin: false, label: "Home", hint: "HINT0" },
+        { ...item, admin: true, label: "ADMINLABEL", hint: "HINT1" },
+      ],
+    });
+  });
+  app.get("/node", (_req, res) => {
+    process.env.EJS2REACT_SHOWN = "SHOWN";
+    process.env.EJS2REACT_HIDDEN = "HIDDENENV";
+    Object.assign(globalThis, {
+      shop: { menu: () => [{ t: "T", u: "HIDDENU" }], key: "HIDDENKEY" },
+      shopName: "Shop",
+    });
+    res.render("node");
+  });
+  app.get("/moving", (_req, res) => {
+    let n = 0;
+    res.render("moving", { tick: () => ({ n: ++n }) });
   });
   app.get("/list", (_req, res) => {
     res.render("list", {
@@ -185,6 +353,114 @@ describe("the server sends what the old page read for this request, no more", ()
         { name: "Amy", n: 1, visible: true },
       ],
     });
+  });
+});
+
+describe("functions that stay on the server: only their answers (ADR-062)", () => {
+  it("what this page asked, for this visitor; not the function or its texts", async () => {
+    const { data, answers } = (await (
+      await fetch(`${base}/api/login`, OURS)
+    ).json()) as { data: unknown; answers: unknown };
+    expect(answers).toEqual({
+      t: {
+        '["title"]': ["Sign in </script>"],
+        '["hi",{"name":"Ann","at":"1970-01-01T00:00:00.000Z"}]': ["Hi Ann"],
+        '["none"]': [], // undefined
+      },
+      on: { '["beta"]': ["true"] }, // printed: the text EJS prints
+      "user.can": { '["edit"]': [true] },
+    });
+    expect(data).toEqual({
+      isAdmin: false,
+      user: {},
+      who: { name: "Ann", at: "1970-01-01T00:00:00.000Z" },
+    });
+    for (const answer of await both("/login")) {
+      expect(answer).toContain("Sign in ");
+      expect(answer).not.toMatch(/ADMINTEXT|UNUSEDTEXT|SECRET|USERNAME|EMAIL/);
+    }
+    // in the page's HTML it can't end the <script> it's in
+    expect((await both("/login"))[1]).toContain("Sign in \\u003c/script>");
+  });
+
+  it("what only goes into a function here has a placeholder (ADR-070)", async () => {
+    const [api, page] = await both("/hidden");
+    const { data, answers } = JSON.parse(api ?? "") as Record<string, unknown>;
+    const seal = "ejs2react:hidden:1";
+    expect(data).toEqual({ who: { mail: seal, name: "O'Ann <x>" } });
+    expect(answers).toEqual({
+      icon: { [JSON.stringify([seal])]: ["/icons/15.png"], "[null]": ["none"] },
+      size: { [JSON.stringify(["O'Ann <x>", 2])]: [18] },
+    });
+    for (const answer of [api, page])
+      expect(answer).not.toContain("hidden.test");
+  });
+
+  it("a Set and a Map: their answers, not who else is in them", async () => {
+    const [api, page] = await both("/online");
+    const { data, answers } = JSON.parse(api ?? "") as Record<string, unknown>;
+    expect(data).toMatchObject({ online: { size: 2 } });
+    const key = '["ejs2react:hidden:1"]';
+    expect(answers).toEqual({
+      "online.has": { [key]: [true] },
+      "ages.get": { [key]: [30] },
+    });
+    for (const answer of [api, page])
+      expect(answer).not.toMatch(/OTHERUSER|77/);
+  });
+
+  it("data a function gets that this visitor's page doesn't show: the EJS page", async () => {
+    // the address is only shown to an admin
+    const [api, page] = await both("/unshown");
+    for (const answer of [api, page])
+      expect(answer).not.toContain("hidden.test");
+    expect(page).toContain("/icons/15.png");
+    const [admin] = await both("/unshown?admin=1");
+    expect(JSON.parse(admin ?? "")).toMatchObject({
+      data: { mail: "ann@hidden.test" },
+    });
+  });
+
+  it("a list: only the fields and the items this page read (ADR-064)", async () => {
+    const [api, page] = await both("/menu");
+    expect((JSON.parse(api ?? "") as { answers: unknown }).answers).toEqual({
+      menu: {
+        "[]": [
+          [{ admin: false, label: "Home", hint: "HINT0" }, { admin: true }],
+        ],
+      },
+    });
+    for (const answer of [api, page])
+      expect(answer).not.toMatch(/ADMINLABEL|HINT1|MENUKEY|MENUSECRET/);
+  });
+
+  it("Node's global and process, which any EJS page can read", async () => {
+    const [api, page] = await both("/node");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      data: {
+        process: { env: { EJS2REACT_SHOWN: "SHOWN" } },
+        shopName: "Shop",
+      },
+      answers: { "global.shop.menu": { "[]": [[{ t: "T" }]] } },
+    });
+    for (const answer of [api, page]) expect(answer).not.toContain("HIDDEN");
+  });
+
+  it("a list that differs each time: the EJS page", async () => {
+    const [api] = await both("/moving");
+    expect(JSON.parse(api ?? "")).toMatchObject({
+      legacy: "views/moving.ejs",
+      html: "12",
+    });
+  });
+
+  it("an answer that can't be sent: the EJS page, rendered once", async () => {
+    const [api, page] = await both("/once");
+    expect(JSON.parse(api ?? "")).toEqual({
+      legacy: "views/once.ejs",
+      html: "<p>N1</p>",
+    });
+    expect(page).toBe("<p>N2</p>");
   });
 });
 

@@ -7,7 +7,12 @@ import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
-import { BOOLEAN_ATTRIBUTES } from "../html/elements";
+import { BOOLEAN_ATTRIBUTES, isAttributeName } from "../html/elements";
+import {
+  isTypedAttribute,
+  isTypedSvgAttribute,
+  svgName,
+} from "./known-attributes";
 import { printed } from "./printed";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
@@ -19,26 +24,38 @@ const RENAMED: Readonly<Record<string, string>> = {
   allowfullscreen: "allowFullScreen",
   autocapitalize: "autoCapitalize",
   autocomplete: "autoComplete",
+  autocorrect: "autoCorrect",
   autofocus: "autoFocus",
   autoplay: "autoPlay",
+  autosave: "autoSave",
   cellpadding: "cellPadding",
   cellspacing: "cellSpacing",
   charset: "charSet",
   colspan: "colSpan",
   contenteditable: "contentEditable",
+  contextmenu: "contextMenu",
+  controlslist: "controlsList",
   crossorigin: "crossOrigin",
   datetime: "dateTime",
+  disablepictureinpicture: "disablePictureInPicture",
+  disableremoteplayback: "disableRemotePlayback",
   enctype: "encType",
   enterkeyhint: "enterKeyHint",
+  fetchpriority: "fetchPriority",
   formaction: "formAction",
   formenctype: "formEncType",
   formmethod: "formMethod",
   formnovalidate: "formNoValidate",
   formtarget: "formTarget",
   frameborder: "frameBorder",
+  hreflang: "hrefLang",
   "http-equiv": "httpEquiv",
+  imagesizes: "imageSizes",
+  imagesrcset: "imageSrcSet",
   inputmode: "inputMode",
+  itemid: "itemID",
   itemprop: "itemProp",
+  itemref: "itemRef",
   itemscope: "itemScope",
   itemtype: "itemType",
   marginheight: "marginHeight",
@@ -48,6 +65,9 @@ const RENAMED: Readonly<Record<string, string>> = {
   nomodule: "noModule",
   novalidate: "noValidate",
   playsinline: "playsInline",
+  popovertarget: "popoverTarget",
+  popovertargetaction: "popoverTargetAction",
+  radiogroup: "radioGroup",
   readonly: "readOnly",
   referrerpolicy: "referrerPolicy",
   rowspan: "rowSpan",
@@ -57,9 +77,17 @@ const RENAMED: Readonly<Record<string, string>> = {
   srcset: "srcSet",
   tabindex: "tabIndex",
   usemap: "useMap",
+  "xlink:actuate": "xlinkActuate",
+  "xlink:arcrole": "xlinkArcrole",
   "xlink:href": "xlinkHref",
+  "xlink:role": "xlinkRole",
+  "xlink:show": "xlinkShow",
+  "xlink:title": "xlinkTitle",
+  "xlink:type": "xlinkType",
+  "xml:base": "xmlBase",
   "xml:lang": "xmlLang",
   "xml:space": "xmlSpace",
+  "xmlns:xlink": "xmlnsXlink",
 };
 
 /** Form fields: React wants `defaultValue` / `defaultChecked` for initial values. */
@@ -69,7 +97,8 @@ const UNCONTROLLED: Readonly<Record<string, Readonly<Record<string, string>>>> =
     select: { value: "defaultValue" },
   };
 
-const JSX_NAME = /^[A-Za-z_][\w.-]*(:[\w.-]+)?$/;
+// no dot: `x-show.transition="…"` isn't JSX
+const JSX_NAME = /^[A-Za-z_][\w-]*(:[\w-]+)?$/;
 
 export type AttrContext = {
   tag: string;
@@ -93,7 +122,8 @@ export type AttrContext = {
 export function sameNames(attrs: readonly Attr[]): [Attr, ...Attr[]][] {
   const groups = new Map<string, [Attr, ...Attr[]]>();
   for (const a of attrs) {
-    const name = a.name.toLowerCase();
+    // names from the data: nobody knows yet which are the same
+    const name = a.spread ?? a.name.toLowerCase();
     const group = groups.get(name);
     if (!group) groups.set(name, [a]);
     // one that's always there hides the ones after it
@@ -124,6 +154,10 @@ export function printAttribute(
   ctx: AttrContext,
 ): string {
   const [a] = group;
+  if (a.spread !== undefined)
+    return a.when === undefined
+      ? `{...${a.spread}}`
+      : `{...(${asTest(a.when)} ? ${a.spread} : {})}`;
   const lower = a.name.toLowerCase();
 
   if (/^on[a-z]+$/.test(lower)) {
@@ -144,6 +178,16 @@ export function printAttribute(
     return "";
   }
 
+  // `@click` is a framework's own: the proof says that React can't write it
+  if (!isAttributeName(a.name) && !a.value?.length && !/^[@#]/.test(a.name)) {
+    ctx.warn({
+      code: "REPAIRED_HTML",
+      message: `Left out \`${a.name}\`: a browser reads it as an attribute, because of the quotes before it. It has no meaning, and React can't write it. Check the quotes in this tag.`,
+      loc: a.loc,
+    });
+    return "";
+  }
+
   if (lower === "key" || lower === "ref") {
     ctx.warn({
       code: "RESERVED_ATTRIBUTE",
@@ -155,11 +199,17 @@ export function printAttribute(
 
   const name = propName(a.name, ctx);
 
+  const direct = ctx.inSvg
+    ? isTypedSvgAttribute(name)
+    : isTypedAttribute(ctx.tag, name);
+
   // Boolean attributes: presence means true, whatever the value says.
-  if (BOOLEAN_ATTRIBUTES.has(lower))
-    return group.some((x) => x.when === undefined)
-      ? name
-      : `${name}={${group.map((x) => asBoolean(x.when ?? "true")).join(" || ")}}`;
+  if (BOOLEAN_ATTRIBUTES.has(lower)) {
+    const always = group.some((x) => x.when === undefined);
+    const there = group.map((x) => asBoolean(x.when ?? "true")).join(" || ");
+    if (!direct) return spread(name, always ? "true" : there);
+    return always ? name : `${name}={${there}}`;
+  }
 
   const print = ({ value }: Attr): string =>
     lower === "style" && value !== null
@@ -172,9 +222,14 @@ export function printAttribute(
     a.when === undefined
       ? print(a)
       : `{${firstThere(group, (x) => inExpression(print(x)))}}`;
-  return JSX_NAME.test(name)
+  return JSX_NAME.test(name) && direct
     ? `${name}=${printed}`
-    : `{...{ ${JSON.stringify(name)}: ${unbrace(printed)} }}`;
+    : spread(name, unbrace(printed));
+}
+
+/** A name JSX or React's types don't take: `{...{ "@click": "…" }}`. */
+function spread(name: string, value: string): string {
+  return `{...{ ${JSON.stringify(name)}: ${value} }}`;
 }
 
 /**
@@ -202,9 +257,9 @@ function propName(name: string, ctx: AttrContext): string {
   if (renamed) return renamed;
   if (lower.startsWith("data-") || lower.startsWith("aria-")) return lower;
   // SVG presentation attributes: stroke-width → strokeWidth
-  if (ctx.inSvg && name.includes("-"))
-    return name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-  return ctx.inSvg ? name : lower;
+  if (ctx.inSvg && name.includes("-") && !lower.startsWith("x-"))
+    return lower.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+  return ctx.inSvg ? svgName(name) : lower;
 }
 
 /** React types these props as numbers, so `tabindex="1"` must become `{1}`. */
@@ -222,6 +277,9 @@ const NUMERIC_PROPS = new Set([
   "high",
   "low",
   "optimum",
+  "border",
+  "marginHeight",
+  "marginWidth",
   ...NUMERIC_ARIA,
 ]);
 
@@ -255,13 +313,23 @@ function wholeValue(code: string, name: string): string {
   return text === code ? orEmpty(code) : text;
 }
 
+/** Typed as a few words: `stroke-linecap="round "` means "round". */
+const ONE_WORD = new Set([
+  "clipRule",
+  "fillRule",
+  "strokeLinecap",
+  "strokeLinejoin",
+  "textAnchor",
+]);
+
 /** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
 function printValue(parts: readonly AttrPart[], name: string): string {
   const [only] = parts;
   if (parts.length === 0) return '""';
   if (parts.length === 1 && only?.kind === "text") {
     // JSX attribute strings decode entities but can't hold a raw `"`.
-    return `"${only.value.replace(/"/g, "&quot;")}"`;
+    const value = ONE_WORD.has(name) ? only.value.trim() : only.value;
+    return `"${value.replace(/"/g, "&quot;")}"`;
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
@@ -331,11 +399,13 @@ function partsText(parts: readonly AttrPart[]): string {
 
 // ── style ──────────────────────────────────────────────────────────────────
 
+const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+
 function styleValue(parts: readonly AttrPart[], ctx: AttrContext): string {
   if (parts.every((p) => p.kind === "text")) {
     const css = decodeHTMLAttribute(
       parts.map((p) => p.value).join(""), // `every` narrowed parts to text parts
-    );
+    ).replace(CSS_COMMENT, "");
     const entries = Object.entries(styleToObject(css)).map(
       ([k, v]) =>
         `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${JSON.stringify(v)}`,

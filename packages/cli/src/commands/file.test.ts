@@ -108,7 +108,10 @@ describe("ejs2react file", () => {
   });
 
   it("prints parse errors with file and line", async () => {
-    write("bad.ejs", "<main>\n<% if (a) { %><div><% } %>\n</div></main>");
+    write(
+      "bad.ejs",
+      "<main>\n<% a.forEach(x => { %><div><% }) %>\n</div></main>",
+    );
     const { code, output } = await run("bad.ejs");
     expect(output).toMatch(/bad\.ejs:2:\d+ {2}UNBALANCED_HTML/);
     expect(code).toBe(1);

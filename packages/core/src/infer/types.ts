@@ -9,22 +9,77 @@
  * `opaque`: given to a function ejs2react can't read (its name). If it's an
  * object, that function may need fields nothing else mentions.
  */
-export type Inferred =
+export type Inferred = InferredKind & Given;
+
+/**
+ * Evidence for `sealProps`: the page's functions this value goes into, as
+ * "function:position#value" (`fmt(x.minutes)`: "fmt:0#7"). `open`: the page also does
+ * something else with it than that, or testing whether it's there.
+ * `sealed`: `sealProps` decided the browser gets a placeholder for it.
+ */
+export type Given = {
+  given?: readonly string[];
+  open?: boolean;
+  sealed?: boolean;
+};
+
+/**
+ * What goes into a function, by position. `refs`: a value of the page's data
+ * as it is ("fmt:0#7", see `Given`). `constant`: something the template says
+ * itself. `data`: anything else.
+ */
+export type Calls = {
+  refs: readonly string[];
+  constant: readonly number[];
+  data: readonly number[];
+  /** `fmt(...xs)`: which position gets what isn't known. */
+  spread?: boolean;
+};
+
+type InferredKind =
   | { kind: "unknown"; whole?: boolean }
-  /** `oneOf`: it names a partial, so test data must use one of these. */
-  | { kind: "string"; oneOf?: readonly string[] }
-  | { kind: "number" }
+  /**
+   * `oneOf`: it names a partial, so test data must use one of these.
+   * `json`: read with `JSON.parse(x)`, so it holds this, as JSON.
+   */
+  | {
+      kind: "string";
+      oneOf?: readonly string[];
+      json?: Inferred;
+      values?: Values;
+      text?: true;
+    }
+  | { kind: "number"; values?: Values }
   | { kind: "boolean" }
   /**
    * Only ever printed (`<%= x %>`): string or number, we can't tell which.
    * `used`: also tested, compared or given to a function, so the server must
    * send the value itself and not the text EJS prints for it.
+   * `text` (a string has it too): it's printed, and maybe tested, but nothing
+   * else. Then the text EJS prints does as well as a value that's there
+   * (`true`, a date), and React would print those differently (ADR-071).
    */
-  | { kind: "printable"; opaque?: string; used?: boolean }
+  | {
+      kind: "printable";
+      opaque?: string;
+      used?: boolean;
+      values?: Values;
+      text?: true;
+    }
   /** Used as a date: `d.getFullYear()`, `new Date(d)`. */
   | { kind: "date" }
-  /** Called like a helper: `formatDate(d)`. */
-  | { kind: "function" }
+  /**
+   * Called like a helper: `formatDate(d)`. `result`: what the page does
+   * with what it gives. `takesData`: a value from the page's data goes in
+   * (`gravatar(user.email)`), not only what the template says itself
+   * (`t("login.title")`).
+   */
+  | {
+      kind: "function";
+      result?: Inferred;
+      takesData?: boolean;
+      calls?: Calls;
+    }
   | { kind: "array"; of: Inferred; whole?: boolean }
   /**
    * `orString`: the value may also be a plain string, e.g. a list of
@@ -51,6 +106,12 @@ export type Inferred =
    */
   | { kind: "self"; id: string };
 
+/**
+ * What the template compares a value with (`status === "paid"`). The test
+ * data uses each of them, or the proof would never see that part of the page.
+ */
+export type Values = readonly (string | number)[];
+
 /** `nullable`: compared with null (`x !== null`), so `T | null`. */
 export type Field = { type: Inferred; optional: boolean; nullable?: boolean };
 
@@ -64,12 +125,68 @@ const UNKNOWN: Inferred = { kind: "unknown" };
  * and its partial both reading `user`). Objects merge field by field; a
  * field missing on one side becomes optional.
  */
-export function mergeInferred(a: Inferred, b: Inferred): Inferred {
-  const merged = mergeKinds(a, b);
+export function mergeInferred(
+  a: Inferred,
+  b: Inferred,
+  /** How two objects' fields merge: `combineShapes` for the same data. */
+  fields: (a: Shape, b: Shape) => Shape = mergeShapes,
+): Inferred {
+  const merged = withGiven(withValues(mergeKinds(a, b, fields), a, b), a, b);
   const by = opaqueBy(a) ?? opaqueBy(b);
   const out = by === undefined ? merged : asOpaque(merged, by);
   return isWhole(a) || isWhole(b) ? asWhole(out) : out;
 }
+
+/** Where either side's value goes. Used by one side only: open. */
+function withGiven(t: Inferred, a: Inferred, b: Inferred): Inferred {
+  const rest = withoutEvidence(t);
+  const given = new Set([...(a.given ?? []), ...(b.given ?? [])]);
+  const elsewhere = [a, b].some(
+    (x) => x.open === true || (given.size > 0 && !x.given && isUsed(x)),
+  );
+  return {
+    ...rest,
+    ...(given.size > 0 ? { given: [...given] } : {}),
+    ...(elsewhere ? { open: true } : {}),
+  };
+}
+
+/** The type alone, without where its value goes. */
+export function withoutEvidence(t: Inferred): Inferred {
+  const out = { ...t };
+  delete out.given;
+  delete out.open;
+  return out;
+}
+
+const isUsed = (t: Inferred): boolean => t.kind !== "unknown";
+
+/** Two templates that call the same function. */
+export function mergeCalls(
+  a: Calls | undefined,
+  b: Calls | undefined,
+): Calls | undefined {
+  if (!a || !b) return a ?? b;
+  const all = <T>(x: readonly T[], y: readonly T[]): T[] => [
+    ...new Set([...x, ...y]),
+  ];
+  return {
+    refs: all(a.refs, b.refs),
+    constant: all(a.constant, b.constant),
+    data: all(a.data, b.data),
+    ...(a.spread || b.spread ? { spread: true } : {}),
+  };
+}
+
+/** The words either side is compared with, on what became of the two. */
+function withValues(t: Inferred, a: Inferred, b: Inferred): Inferred {
+  if (t.kind !== "string" && t.kind !== "number" && t.kind !== "printable")
+    return t;
+  const values = new Set([...valuesOf(a), ...valuesOf(b)]);
+  return values.size > 0 ? { ...t, values: [...values] } : t;
+}
+
+const valuesOf = (t: Inferred): Values => ("values" in t && t.values) || [];
 
 const opaqueBy = (t: Inferred): string | undefined =>
   t.kind === "object" || t.kind === "printable" ? t.opaque : undefined;
@@ -142,24 +259,40 @@ export function asWhole(t: Inferred): Inferred {
     : t;
 }
 
-function mergeKinds(a: Inferred, b: Inferred): Inferred {
+function mergeKinds(
+  a: Inferred,
+  b: Inferred,
+  merge: (a: Shape, b: Shape) => Shape,
+): Inferred {
   if (a.kind === "unknown") return b;
   if (b.kind === "unknown") return a;
+  if (a.kind === "function" && b.kind === "function") {
+    const out: Inferred = { kind: "function" };
+    const result =
+      a.result && b.result
+        ? mergeInferred(a.result, b.result, merge)
+        : (a.result ?? b.result);
+    if (result) out.result = result;
+    if (a.takesData || b.takesData) out.takesData = true;
+    const calls = mergeCalls(a.calls, b.calls);
+    if (calls) out.calls = calls;
+    return out;
+  }
   if (a.kind === "printable" && b.kind === "printable")
-    return b.used ? { ...a, used: true } : a;
+    return bothText(a, b, b.used ? { ...a, used: true } : a);
   if (a.kind === "self") return a;
   if (b.kind === "self") return b;
   if (a.kind === "object" && b.kind === "object") {
     const out: Inferred = {
       kind: "object",
-      fields: mergeShapes(a.fields, b.fields),
+      fields: merge(a.fields, b.fields),
     };
     if (a.orString || b.orString) out.orString = true;
     const id = a.id ?? b.id;
     if (id !== undefined) out.id = id;
     const index =
       a.index && b.index
-        ? mergeInferred(a.index, b.index)
+        ? mergeInferred(a.index, b.index, merge)
         : (a.index ?? b.index);
     if (index) out.index = index;
     return out;
@@ -168,17 +301,39 @@ function mergeKinds(a: Inferred, b: Inferred): Inferred {
   if (a.kind === "object" && isText(b)) return { ...a, orString: true };
   if (b.kind === "object" && isText(a)) return { ...b, orString: true };
   if (a.kind === "array" && b.kind === "array") {
-    return { kind: "array", of: mergeInferred(a.of, b.of) };
+    return { kind: "array", of: mergeInferred(a.of, b.of, merge) };
   }
   if (a.kind === "printable" && (b.kind === "string" || b.kind === "number"))
-    return b;
+    return bothText(a, b, b);
   if (b.kind === "printable" && (a.kind === "string" || a.kind === "number"))
-    return a;
+    return bothText(a, b, a);
   // `new Date(created)` and `<%= created %>`: an ISO string, most likely
   if (isDateText(a, b) || isDateText(b, a)) return { kind: "string" };
-  if (a.kind === "string" && b.kind === "string") return a.oneOf ? a : b;
+  if (a.kind === "string" && b.kind === "string") {
+    const out = { ...b, ...a };
+    if (a.json && b.json) out.json = mergeInferred(a.json, b.json, merge);
+    return bothText(a, b, out);
+  }
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
+}
+
+/** Does the text of the value do as well as the value? */
+function onlyText(t: Inferred): boolean {
+  return (
+    (t.kind === "string" && t.text === true) ||
+    (t.kind === "printable" && (t.text === true || !t.used))
+  );
+}
+
+/** `merged`, marked `text` only when that's true in both places. */
+function bothText(a: Inferred, b: Inferred, merged: Inferred): Inferred {
+  if (merged.kind !== "string" && merged.kind !== "printable") return merged;
+  const out = { ...merged };
+  delete out.text;
+  if ((out.kind === "string" || out.used) && onlyText(a) && onlyText(b))
+    out.text = true;
+  return out;
 }
 
 function isText(t: Inferred): boolean {
@@ -217,7 +372,8 @@ function withNullable(f: Field, x: Field, y: Field): Field {
 /**
  * Combine the data needs of several templates that get the SAME data (a page
  * and its partials). Unlike `mergeShapes`, a key missing on one side is not
- * made optional: that side just doesn't use it.
+ * made optional: that side just doesn't use it. Nor is one inside an object:
+ * the page reads `user.id` and its menu `user.cart`, of the same user.
  */
 export function combineShapes(a: Shape, b: Shape): Shape {
   const out: Shape = { ...a };
@@ -226,7 +382,7 @@ export function combineShapes(a: Shape, b: Shape): Shape {
     out[key] = x
       ? withNullable(
           {
-            type: mergeInferred(x.type, y.type),
+            type: mergeInferred(x.type, y.type, combineShapes),
             optional: x.optional && y.optional,
           },
           x,
@@ -274,7 +430,10 @@ export function printType(
     case "function":
       // Helpers from app.locals: we only know they're called. `any` keeps the
       // generated code compiling until someone writes the real signature.
-      return "(...args: any[]) => any";
+      // A list or an object it gives: what the page reads of it is known.
+      return t.result?.kind === "array" || t.result?.kind === "object"
+        ? `(...args: any[]) => ${printType(t.result, indent, named)}`
+        : "(...args: any[]) => any";
     case "self":
       return t.id;
     case "array": {

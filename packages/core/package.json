@@ -33,6 +33,7 @@
   "devDependencies": {
     "@ejs2react/react18": "^0.0.0",
     "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0"
+    "@types/react-dom": "^19.3.0",
+    "express-ejs-layouts": "^2.5.1"
   }
 }

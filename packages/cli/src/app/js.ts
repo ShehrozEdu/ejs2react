@@ -4,6 +4,12 @@
 
 import { parse, type AnyNode, type Program } from "acorn";
 import { posix } from "node:path";
+import {
+  eraseTypes,
+  fromAlias,
+  isTypeScript,
+  type Aliases,
+} from "./typescript";
 
 export type { AnyNode, Program };
 
@@ -12,13 +18,15 @@ export type ModuleType = "commonjs" | "module";
 
 export type ParsedFile = {
   path: string;
+  /** Without its types, for TypeScript: positions are the original file's. */
   source: string;
   program: Program;
   moduleType: ModuleType;
 };
 
-/** Parse a server file; `undefined` when it isn't valid JavaScript. */
-export function parseJs(path: string, source: string): ParsedFile | undefined {
+/** Parse a server file; `undefined` when it isn't valid JavaScript or TypeScript. */
+export function parseJs(path: string, text: string): ParsedFile | undefined {
+  const source = isTypeScript(path) ? eraseTypes(path, text) : text;
   for (const sourceType of ["module", "script"] as const) {
     try {
       const program = parse(source, {
@@ -177,22 +185,33 @@ function isProcessCwd(n: AnyNode): boolean {
   );
 }
 
-/** Resolve `./user` from `routes/index.js` the way Node would, within `files`. */
+/**
+ * Resolve `./user` from `routes/index.js` the way Node would, within
+ * `files`. In TypeScript, "./user.js" can be user.ts, and "@/user" an alias.
+ */
 export function resolveModule(
   from: string,
   spec: string,
   exists: (path: string) => boolean,
+  aliases: Aliases = [],
 ): string | undefined {
-  if (!spec.startsWith(".")) return undefined; // a package, not project code
-  const base = posix.normalize(posix.join(posix.dirname(from), spec));
-  for (const candidate of [
-    base,
-    `${base}.js`,
-    `${base}.cjs`,
-    `${base}.mjs`,
-    `${base}/index.js`,
-  ]) {
-    if (exists(candidate)) return candidate;
+  const bases = spec.startsWith(".")
+    ? [posix.normalize(posix.join(posix.dirname(from), spec))]
+    : fromAlias(spec, aliases); // none: a package, not project code
+  for (const base of bases) {
+    const found = [
+      base,
+      `${base}.js`,
+      `${base}.cjs`,
+      `${base}.mjs`,
+      `${base}.ts`,
+      `${base}.cts`,
+      `${base}.mts`,
+      base.replace(/\.([cm]?)js$/, ".$1ts"),
+      `${base}/index.js`,
+      `${base}/index.ts`,
+    ].find(exists);
+    if (found !== undefined) return found;
   }
   return undefined;
 }

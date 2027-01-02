@@ -10,7 +10,8 @@
 
 import { isBuiltin } from "node:module";
 import { posix } from "node:path";
-import { isHelperGroup, type Shape } from "@ejs2react/core";
+import { isHelperGroup, type Frame, type Shape } from "@ejs2react/core";
+import { answersFor, type Answered } from "./answers";
 import { parseJs, requiredPath, stringValue, walkJs } from "./js";
 import { packageName, renderHelpersModule } from "./helpers";
 import {
@@ -19,15 +20,27 @@ import {
   viewEntry,
   viewImport,
   viewName,
+  forApp,
 } from "./register";
 import { globalScripts, type DetectedLibrary } from "./libraries";
+import { minimumNode } from "./node-version";
 import { withPageScripts } from "./page-script";
 import {
   rootScripts,
+  unusedPackageManagers,
   workspaceFiles,
   type PackageManager,
 } from "./package-manager";
 import type { AppScan } from "./scan";
+import { servedPackages } from "./served-packages";
+import {
+  fromAlias,
+  isCode,
+  isTypeScript,
+  readAliases,
+  makesFiles,
+  serverScripts,
+} from "./typescript";
 import type { PageResult } from "./views";
 
 /** Versions the generated app is tested with (see ADR-026). */
@@ -41,6 +54,8 @@ export const VERSIONS = {
   "@types/react": "^19.3.3",
   "@types/react-dom": "^19.3.0",
   concurrently: "^10.0.7",
+  // runs a server written in TypeScript (ADR-061)
+  tsx: "^4.22.4",
   express: "^5.3.0",
   ejs: "^7.0.2",
   // pages that sanitize raw HTML (rawHtml: "sanitize", ADR-042)
@@ -88,12 +103,20 @@ export type GeneratedApp = {
   files: OutputFiles;
   /** npm packages the server uses but its package.json doesn't list. */
   addedDependencies: string[];
+  /** Package managers its package.json lists and its code doesn't use. */
+  removedDependencies: string[];
+  /** The lowest Node.js version that runs both apps. */
+  node: string;
+  /** `npm run build` runs the app's own build script too. */
+  buildServer: boolean;
   /** process.env names the server reads (for .env.example). */
   envNames: string[];
   /** Where the converted pages ended up: template → output path. */
   pageFiles: Map<string, string>;
   /** What ejs2react made of a page that stays EJS: template → output path. */
   drafts: Map<string, string>;
+  /** The server's own `start` script, when it couldn't work here (ADR-061). */
+  replacedStart?: string;
 };
 
 /** Where drafts go: outside the apps, so nothing builds them. */
@@ -168,11 +191,32 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     );
   }
 
-  const viewProps: Record<string, { props: Shape }> = {};
+  // The types of our file, for a server written in TypeScript
+  if (isTypeScript(scan.entry))
+    out.set(
+      "apps/server/ejs2react/server.d.cts",
+      runtimeFile(input.runtime, "server/ejs2react-server.d.cts"),
+    );
+
+  const viewProps: Record<
+    string,
+    { props: Shape; answers?: Record<string, Answered>; frame?: Frame }
+  > = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
-    if (output)
-      viewProps[page.template] = { props: withoutHelpers(output.props) };
+    if (!output) continue;
+    const { props, answers } = answersFor(
+      page.template,
+      output.props,
+      scan.helpers,
+    );
+    viewProps[page.template] = {
+      props: withoutHelpers(props),
+      ...(Object.keys(answers).length > 0 ? { answers } : {}),
+      ...(page.status === "converted" && page.frame
+        ? { frame: page.frame }
+        : {}),
+    };
   }
   out.set(
     "apps/server/ejs2react/server.cjs",
@@ -184,7 +228,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   );
   out.set(
     "apps/server/ejs2react/views.json",
-    `${JSON.stringify({ webDist: "../web/dist", views: viewProps }, null, 2)}\n`,
+    `${JSON.stringify({ webDist: "../web/dist", views: viewProps }, forApp, 2)}\n`,
   );
 
   const deps = serverDependencies(input.files);
@@ -194,14 +238,41 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     ...original.dependencies,
   };
   const addedDependencies = deps.filter((d) => !(d in listed));
-  const dependencies: Record<string, string> = { ...original.dependencies };
+  const removedDependencies = unusedPackageManagers(listed, deps);
+  const without = (from: Record<string, string> | undefined) =>
+    Object.fromEntries(
+      Object.entries(from ?? {}).filter(
+        ([d]) => !removedDependencies.includes(d),
+      ),
+    );
+  const dependencies = without(original.dependencies);
   for (const d of addedDependencies)
     dependencies[d] =
       d in VERSIONS ? VERSIONS[d as keyof typeof VERSIONS] : "latest";
   // ejs stays: Express's view lookup loads the engine to find templates
   for (const d of ["express", "ejs"] as const) dependencies[d] ??= VERSIONS[d];
-  const startTarget =
-    /^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ?? scan.entry;
+  const typescript = isTypeScript(scan.entry)
+    ? serverScripts(
+        scan.entry,
+        original.scripts ?? {},
+        "tsx" in listed,
+        scan.startFile,
+      )
+    : undefined;
+  if (typescript?.needsTsx) dependencies.tsx = VERSIONS.tsx;
+  // express.static("node_modules/bootstrap/dist"): npm puts it elsewhere now
+  const served = servedPackages(input.files, Object.keys(dependencies));
+  if (served.length > 0)
+    out.set(
+      "apps/server/ejs2react/link.cjs",
+      runtimeFile(input.runtime, "server/ejs2react-link.cjs"),
+    );
+  // the app's own `build` makes its stylesheet, say: `npm run build` does both
+  const buildServer = typescript?.build ?? makesFiles(original.scripts?.build);
+  const startTarget = typescript
+    ? scan.startFile
+    : (/^node\s+(\S+)$/.exec(original.scripts?.start ?? "")?.[1] ??
+      scan.startFile);
   out.set(
     "apps/server/package.json",
     json({
@@ -215,10 +286,14 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       private: true,
       scripts: {
         ...original.scripts,
-        start: original.scripts?.start ?? `node ${startTarget}`,
-        dev: `node --watch ${startTarget}`,
+        start:
+          typescript?.start ?? original.scripts?.start ?? `node ${startTarget}`,
+        dev: typescript?.dev ?? `node --watch ${startTarget}`,
       },
       dependencies: sortKeys(dependencies),
+      ...(original.devDependencies
+        ? { devDependencies: without(original.devDependencies) }
+        : {}),
     }),
   );
 
@@ -238,9 +313,12 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
   const webPort = scan.port + 1;
   const icon = hasIcon(input.files);
   for (const [key, source] of input.runtime) {
-    // both kinds of app run a page's own scripts with the same code
+    // both kinds of app run a page's own scripts, and look up the server's
+    // answers, with the same code
     if (next && key === "web/src/ejs2react/scripts.ts")
       out.set("apps/web/src/ejs2react/scripts-run.ts", source);
+    if (next && /^web\/src\/ejs2react\/(answers|hold)\.ts$/.test(key))
+      out.set(`apps/${key}`, source);
     if (!key.startsWith(kit)) continue;
     let text = source
       .replaceAll("__SERVER_PORT__", String(scan.port))
@@ -393,6 +471,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     }
   }
 
+  const node = minimumNode(original.raw.engines);
   // ── root ──────────────────────────────────────────────────────────────────
   const pm = input.packageManager ?? "npm";
   const workspaces = ["apps/server", "apps/web"];
@@ -403,14 +482,21 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       private: true,
       // pnpm reads pnpm-workspace.yaml instead (and warns about this field)
       ...(pm === "pnpm" ? {} : { workspaces }),
-      // react-router 8 needs Node 22.22+
-      engines: { node: ">=22.22" },
-      scripts: rootScripts(
-        pm,
-        { dir: "apps/server", name: `${slug}-server` },
-        { dir: "apps/web", name: `${slug}-web` },
-        next,
-      ),
+      engines: { node: `>=${node}` },
+      scripts: {
+        ...rootScripts(
+          pm,
+          { dir: "apps/server", name: `${slug}-server` },
+          { dir: "apps/web", name: `${slug}-web` },
+          next,
+          buildServer,
+        ),
+        ...(served.length > 0
+          ? {
+              postinstall: `node apps/server/ejs2react/link.cjs ${served.join(" ")}`,
+            }
+          : {}),
+      },
       devDependencies: versions(["concurrently"]),
     }),
   );
@@ -438,7 +524,19 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
       `# Variables the server reads (names only; ejs2react never copies .env)\n${envNames.map((n) => `${n}=`).join("\n")}\n`,
     );
 
-  return { files: out, addedDependencies, envNames, pageFiles, drafts };
+  return {
+    files: out,
+    addedDependencies,
+    removedDependencies,
+    node,
+    buildServer,
+    envNames,
+    pageFiles,
+    drafts,
+    ...(typescript?.replaced !== undefined
+      ? { replacedStart: typescript.replaced }
+      : {}),
+  };
 }
 
 /** ejs2react.json: what `ejs2react check` needs to run the converted app. */
@@ -535,11 +633,15 @@ function parsePackage(bytes: Uint8Array | undefined): PackageJson {
   return result;
 }
 
-/** npm packages the server's JS imports (not Node built-ins, not relative). */
+const tsconfigOf = (files: ReadonlyMap<string, Uint8Array>) =>
+  files.has("tsconfig.json") ? text(files.get("tsconfig.json")) : undefined;
+
+/** npm packages the server's code imports (not Node built-ins, not relative). */
 function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
   const found = new Set<string>();
+  const aliases = readAliases(tsconfigOf(files));
   for (const [path, bytes] of files) {
-    if (!/\.(c|m)?js$/.test(path)) continue;
+    if (!isCode(path)) continue;
     const parsed = parseJs(path, text(bytes));
     if (!parsed) continue;
     walkJs(parsed.program, (n) => {
@@ -548,8 +650,8 @@ function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
         (n.type === "ImportDeclaration" || n.type === "ImportExpression"
           ? stringValue(n.source)
           : undefined);
-      if (spec === undefined || spec.startsWith(".") || spec.startsWith("/"))
-        return undefined;
+      if (spec === undefined || /^[./#]/.test(spec)) return undefined;
+      if (fromAlias(spec, aliases).length > 0) return undefined;
       if (isBuiltin(spec)) return undefined;
       const parts = spec.split("/");
       found.add(
@@ -565,7 +667,7 @@ function serverDependencies(files: ReadonlyMap<string, Uint8Array>): string[] {
 function environmentNames(files: ReadonlyMap<string, Uint8Array>): string[] {
   const names = new Set<string>();
   for (const [path, bytes] of files) {
-    if (!/\.(c|m)?js$/.test(path)) continue;
+    if (!isCode(path)) continue;
     const parsed = parseJs(path, text(bytes));
     if (!parsed) continue;
     walkJs(parsed.program, (n) => {

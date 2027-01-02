@@ -67,3 +67,49 @@ describe("makeDatasets: string | object", () => {
     expect(typeof single?.data.user).toBe("string");
   });
 });
+
+describe("words the page compares with", () => {
+  const datasets = (source: string) => {
+    const r = parseTemplate(source);
+    if (!r.ok) throw new Error(r.error.message);
+    return makeDatasets(inferProps(r.value));
+  };
+
+  it("each is used once: that part of the page is proven too", () => {
+    const made = datasets(
+      `<% if (order.status === 'paid') { %><b>Paid</b><% } else if ('sent' == order.status) { %><i>Sent</i><% } %>`,
+    );
+    const statuses = made.map(
+      (d) => (d.data.order as { status: string }).status,
+    );
+    expect(statuses).toContain("paid");
+    expect(statuses).toContain("sent");
+    expect(made.map((d) => d.name)).toContain("words 2");
+  });
+
+  it("items of a list get different ones", () => {
+    const made = datasets(
+      `<% nodes.forEach(n => { %><% if (n.state === 'on') { %>1<% } else if (n.state === 'off') { %>0<% } %><% }) %>`,
+    ).find((d) => d.name === "words 1");
+    expect(made?.data.nodes).toMatchObject([
+      { state: "on" },
+      { state: "off" },
+      { state: "on" },
+    ]);
+  });
+
+  it("a number and a text: either", () => {
+    const made = datasets(
+      `<option <%= range == 30 || range === '' ? 'selected' : '' %>>x</option>`,
+    );
+    expect(made.map((d) => d.data.range)).toEqual(
+      expect.arrayContaining([30, ""]),
+    );
+  });
+
+  it("no comparisons: no more sets than before", () => {
+    expect(datasets(`<p><%= name %></p>`).map((d) => d.name)).not.toContain(
+      "words 1",
+    );
+  });
+});

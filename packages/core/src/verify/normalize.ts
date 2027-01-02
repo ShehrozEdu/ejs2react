@@ -8,7 +8,8 @@ import {
   type DefaultTreeAdapterTypes as P5,
 } from "parse5";
 import {
-  BLOCK_ELEMENTS,
+  layoutOf,
+  isAttributeName,
   BOOLEAN_ATTRIBUTES,
   PRESERVE_WHITESPACE,
 } from "../html/elements";
@@ -41,6 +42,12 @@ export type NormalizeOptions = {
    * <title> and stylesheets on their own and doesn't compare scripts.
    */
   dropTags?: ReadonlySet<string>;
+  /**
+   * Which <title> counts when there are more. A browser shows the first
+   * (the default). React 19 puts each new one before the others, so in the
+   * React app it's the last (ADR-068).
+   */
+  title?: "first" | "last";
 };
 
 export function normalizeHtml(
@@ -49,12 +56,36 @@ export function normalizeHtml(
   options: NormalizeOptions = {},
 ): NormNode[] {
   const root = asDocument ? parse(html) : parseFragment(html);
-  const converted = convert(root.childNodes);
-  const tree = cleanChildren(
+  const parsed = oneTitle(convert(root.childNodes), options.title ?? "first");
+  const converted = options.ignoreShellAttributes
+    ? parsed.map(startToHead)
+    : parsed;
+  const tree = cleaned(
     options.dropTags ? dropTags(converted, options.dropTags) : converted,
-    false,
   );
   return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
+}
+
+/** Keep the <title> the page shows. (One inside an <svg> is a tooltip.) */
+function oneTitle(nodes: NormNode[], which: "first" | "last"): NormNode[] {
+  const titles: NormNode[] = [];
+  const find = (list: readonly NormNode[]): void => {
+    for (const n of list) {
+      if (n.type !== "element" || n.tag === "svg") continue;
+      if (n.tag === "title") titles.push(n);
+      else find(n.children);
+    }
+  };
+  find(nodes);
+  if (titles.length < 2) return nodes;
+  const shown = which === "first" ? titles[0] : titles.at(-1);
+  const keep = (list: readonly NormNode[]): NormNode[] =>
+    list.flatMap((n): NormNode[] => {
+      if (n.type !== "element" || n.tag === "svg") return [n];
+      if (n.tag === "title") return n === shown ? [n] : [];
+      return [{ ...n, children: keep(n.children) }];
+    });
+  return keep(nodes);
 }
 
 function dropTags(
@@ -78,6 +109,47 @@ function withoutShellAttributes(nodes: NormNode[]): NormNode[] {
       ? { ...n, attrs: [], children: withoutShellAttributes(n.children) }
       : n,
   );
+}
+
+/** What the parser puts in <head> when a page has no <head> or <body> tag. */
+const HEAD_CONTENT = new Set([
+  "base",
+  "link",
+  "meta",
+  "noscript",
+  "script",
+  "style",
+  "title",
+]);
+
+/**
+ * App mode renders a page without <head> and <body>, so for the parser a
+ * script at the very start of the body is still in the head. In the app it's
+ * one place either way: put it there on both sides, in the same order.
+ */
+function startToHead(html: NormNode): NormNode {
+  if (html.type !== "element" || html.tag !== "html") return html;
+  const isBlank = (n: NormNode) => n.type === "text" && n.value.trim() === "";
+  const body = html.children.find(
+    (n) => n.type === "element" && n.tag === "body",
+  );
+  if (body?.type !== "element") return html;
+  const visible = body.children.findIndex(
+    (n) => !isBlank(n) && !(n.type === "element" && HEAD_CONTENT.has(n.tag)),
+  );
+  const end = visible < 0 ? body.children.length : visible;
+  const start = body.children.slice(0, end).filter((n) => !isBlank(n));
+  if (start.length === 0) return html;
+  return {
+    ...html,
+    children: html.children.map((n) =>
+      n === body
+        ? { ...body, children: body.children.slice(end) }
+        : n.type === "element" && n.tag === "head"
+          ? { ...n, children: [...n.children, ...start] }
+          : n,
+    ),
+  };
 }
 
 /** parse5 tree → NormNode, dropping comments/doctypes, unwrapping raw wrappers. */
@@ -104,6 +176,9 @@ function convert(nodes: readonly P5.ChildNode[]): NormNode[] {
   return out;
 }
 
+/** SVG: spaces around the word mean nothing. */
+const ONE_WORD =
+  /^(clip-rule|fill-rule|stroke-linecap|stroke-linejoin|text-anchor)$/;
 const BUTTON_INPUTS = new Set(["submit", "reset", "button"]);
 
 function normalizeAttrs(
@@ -115,7 +190,11 @@ function normalizeAttrs(
     .find((a) => a.name.toLowerCase() === "type")
     ?.value.toLowerCase();
   for (const { name, value } of attrs) {
-    const lower = name.toLowerCase();
+    // Alpine's `@click` is short for `x-on:click` (see html/alpine.ts)
+    const lower = name.toLowerCase().replace(/^@/, "x-on:");
+    // made by quotes in the wrong place, and React can't write it (reported)
+    if (value === "" && !isAttributeName(lower) && !lower.startsWith("#"))
+      continue;
     if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
     // React leaves out an empty defaultValue; an empty text field looks the
     // same either way. On a button, value="" is an empty label: keep it.
@@ -134,6 +213,7 @@ function normalizeAttrs(
     else if (lower === "class")
       out.push([lower, value.split(/\s+/).filter(Boolean).sort().join(" ")]);
     else if (lower === "style") out.push([lower, normalizeStyle(value)]);
+    else if (ONE_WORD.test(lower)) out.push([lower, value.trim()]);
     else out.push([lower, value]);
   }
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -142,6 +222,7 @@ function normalizeAttrs(
 /** "font-size:12px;color: red;" and "font-size: 12px; color: red" are equal. */
 function normalizeStyle(css: string): string {
   return css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
     .split(";")
     .map((d) => {
       const i = d.indexOf(":");
@@ -167,53 +248,104 @@ const isEmptyTbody = (n: NormNode): boolean =>
   n.attrs.length === 0 &&
   n.children.length === 0;
 
-const isBlock = (n: NormNode | undefined): boolean =>
-  n?.type === "element" && BLOCK_ELEMENTS.has(n.tag);
+function layoutOfNode(
+  n: Extract<NormNode, { type: "element" }>,
+): ReturnType<typeof layoutOf> {
+  const attr = (name: string): string =>
+    n.attrs.find(([key]) => key === name)?.[1] ?? "";
+  return layoutOf(n.tag, attr("class"), attr("style"));
+}
+
+/** The line of text being read, through any inline elements it runs in. */
+type Line = {
+  /** At its start, or right after a space: another one doesn't show. */
+  space: boolean;
+  /** The text that space is in: it goes when the line ends there. */
+  last: Extract<NormNode, { type: "text" }> | undefined;
+};
+const newLine = (): Line => ({ space: true, last: undefined });
+function endLine(line: Line): void {
+  if (line.last) line.last.value = line.last.value.trimEnd();
+  Object.assign(line, newLine());
+}
+
+/** (not `\s`: a no-break space always shows) */
+const SPACES = /[ \t\r\n\f]+/g;
+/** Inside <svg> only these hold text in a line. */
+const SVG_TEXT = new Set(["a", "tspan", "textpath"]);
+
+function cleaned(nodes: readonly NormNode[]): NormNode[] {
+  const line = newLine();
+  const out = cleanChildren(nodes, line);
+  endLine(line);
+  return withoutEmptyTexts(out);
+}
 
 /**
- * Merge neighboring text, collapse whitespace, and trim it where a browser
- * wouldn't show it: at element edges and next to block elements.
+ * Merge neighboring text, and keep the spaces a browser shows, where it shows
+ * them: one between words, in the element it comes first in. None at the
+ * start and the end of a line. `<a>one </a><b>two</b>` has one, in the link.
  */
 function cleanChildren(
   nodes: readonly NormNode[],
-  preserve: boolean,
+  line: Line,
+  preserve = false,
+  inSvg = false,
 ): NormNode[] {
   const merged: NormNode[] = [];
   for (const n of nodes) {
     const last = merged.at(-1);
     if (n.type === "text" && last?.type === "text") last.value += n.value;
-    else merged.push(n.type === "element" ? { ...n } : { ...n });
+    else merged.push({ ...n });
   }
-
-  const out: NormNode[] = [];
-  merged.forEach((n, i) => {
-    if (n.type === "element") {
-      const children = cleanChildren(
-        n.children,
-        preserve || PRESERVE_WHITESPACE.has(n.tag),
-      );
-      out.push({
-        ...n,
-        children:
-          n.tag === "head"
-            ? orderHead(children)
-            : n.tag === "table"
-              ? children.filter((c) => !isEmptyTbody(c))
-              : children,
-      });
-      return;
+  return merged.map((n): NormNode => {
+    if (n.type === "text") {
+      if (!preserve) {
+        n.value = n.value.replace(SPACES, " ");
+        if (line.space && n.value.startsWith(" ")) n.value = n.value.slice(1);
+      }
+      if (n.value !== "") {
+        line.space = !preserve && n.value.endsWith(" ");
+        line.last = line.space ? n : undefined;
+      }
+      return n;
     }
-    if (preserve) {
-      out.push(n);
-      return;
-    }
-    let value = n.value.replace(/\s+/g, " ");
-    if (i === 0 || isBlock(merged[i - 1])) value = value.trimStart();
-    if (i === merged.length - 1 || isBlock(merged[i + 1]))
-      value = value.trimEnd();
-    if (value !== "") out.push({ type: "text", value });
+    const layout = inSvg
+      ? SVG_TEXT.has(n.tag.toLowerCase())
+        ? "inline"
+        : "block"
+      : layoutOfNode(n);
+    if (layout === "block") endLine(line);
+    const inner = layout === "inline" ? line : newLine();
+    const children = cleanChildren(
+      n.children,
+      inner,
+      preserve || PRESERVE_WHITESPACE.has(n.tag),
+      inSvg || n.tag === "svg",
+    );
+    if (layout !== "inline") endLine(inner);
+    if (layout === "box")
+      Object.assign(line, { space: false, last: undefined });
+    return {
+      ...n,
+      children:
+        n.tag === "head"
+          ? orderHead(withoutEmptyTexts(children))
+          : n.tag === "table"
+            ? withoutEmptyTexts(children).filter((c) => !isEmptyTbody(c))
+            : children,
+    };
   });
-  return out;
+}
+
+function withoutEmptyTexts(nodes: readonly NormNode[]): NormNode[] {
+  return nodes.flatMap((n): NormNode[] =>
+    n.type === "text"
+      ? n.value === ""
+        ? []
+        : [n]
+      : [{ ...n, children: withoutEmptyTexts(n.children) }],
+  );
 }
 
 /**
@@ -250,7 +382,7 @@ export function dropInjectedPreloads(
     });
   // Removing a node can leave two texts side by side, so clean again
   // (cleaning an already clean tree changes nothing).
-  return cleanChildren(strip(react), false);
+  return cleaned(strip(react));
 }
 
 function isImagePreload(n: Extract<NormNode, { type: "element" }>): boolean {
@@ -267,6 +399,9 @@ const HEAD_ORDER = [
   "meta",
   "title",
   "base",
+  "image preload",
+  "preload",
+  "other link",
   "link",
   "style",
   "script",
@@ -280,23 +415,35 @@ function headKind(n: NormNode): string {
   if (n.tag === "meta" && attr("name") === "viewport") return "viewport";
   if (n.tag === "script" && attr("async") !== undefined && attr("src"))
     return "async script";
+  if (n.tag === "link" && attr("rel") === "preload")
+    return attr("as") === "image" ? "image preload" : "preload";
+  if (n.tag === "link" && !/\bstylesheet\b/i.test(attr("rel") ?? ""))
+    return "other link"; // an icon
   return n.tag;
 }
 
 /**
  * React 19 manages <head> itself: it emits the charset, the viewport, other
- * <meta>s and <title> before stylesheet <link>s and scripts, whatever order
- * the JSX used. Head order doesn't change the page, except stylesheet/script
+ * <meta>s, <title> and <link>s like an icon before stylesheets and scripts,
+ * whatever order the JSX used. Head order doesn't change the page, except stylesheet/script
  * order, which a *stable* sort keeps. An async script runs whenever it has
- * loaded, so its place says nothing.
+ * loaded, so its place says nothing. Neither does the order of preloads:
+ * they only say what to fetch early.
  */
 function orderHead(children: NormNode[]): NormNode[] {
   const rank = (n: NormNode): number => {
     const i = HEAD_ORDER.indexOf(headKind(n));
     return i < 0 ? HEAD_ORDER.length : i;
   };
+  const hint = (n: NormNode): string =>
+    headKind(n).endsWith("preload") ? JSON.stringify(n) : "";
   return children
-    .map((n, i) => ({ n, i }))
-    .sort((a, b) => rank(a.n) - rank(b.n) || a.i - b.i)
+    .map((n, i) => ({ n, i, hint: hint(n) }))
+    .sort(
+      (a, b) =>
+        rank(a.n) - rank(b.n) ||
+        (a.hint < b.hint ? -1 : a.hint > b.hint ? 1 : 0) ||
+        a.i - b.i,
+    )
     .map(({ n }) => n);
 }

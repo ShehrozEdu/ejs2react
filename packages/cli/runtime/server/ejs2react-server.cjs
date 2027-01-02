@@ -23,12 +23,25 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { readBy, pickFields, UntypedError } = require("./reads.cjs");
+const {
+  readBy,
+  pickFields,
+  sealFields,
+  Seals,
+  takeAnswers,
+  UntypedError,
+  AnswerError,
+  PrintedError,
+  toWire,
+} = require("./reads.cjs");
 
 /** The server's project root (this file lives in <root>/ejs2react/). */
 const ROOT = path.join(__dirname, "..");
 
-/** { webDist, views: { "views/users.ejs": { props: Shape } } }, written by ejs2react. */
+/**
+ * { webDist, views: { "views/users.ejs": { props: Shape, answers? } } }, written
+ * by ejs2react. `answers`: its functions that only exist here (ADR-062).
+ */
 const CONFIG = JSON.parse(
   fs.readFileSync(path.join(__dirname, "views.json"), "utf8"),
 );
@@ -58,6 +71,9 @@ module.exports = function ejs2react(app) {
   });
 };
 
+// For `import ejs2react from` in TypeScript without esModuleInterop
+module.exports.default = module.exports;
+
 /**
  * A page load: the route runs as it always did. Only a converted view
  * changes: it sends the React app, with the page's data inside, so the
@@ -65,16 +81,35 @@ module.exports = function ejs2react(app) {
  */
 function pageMode(req, res) {
   const render = res.render;
-  res.render = function pageRender(view, options, callback) {
-    const done = typeof options === "function" ? options : callback;
+  replaceRender(res, function pageRender(view, options, callback) {
     const own = typeof options === "function" || !options ? {} : options;
+    const frame = frameOf(req.app, res, own, callback);
+    const done = frame
+      ? frame.done
+      : typeof options === "function"
+        ? options
+        : callback;
     const file = lookupView(req.app, view);
-    if (!file || !CONFIG.views[file])
+    if (!file || !sameFrame(CONFIG.views[file], frame))
       return render.call(res, view, options, callback); // still EJS
-    const body = pageBody(req.app, res, view, own);
-    if (body.untyped) return render.call(res, view, options, callback);
+    const body = pageBody(req.app, res, view, own, frame);
+    if (typeof done === "function") {
+      if (giveHtml(res, body, done)) return;
+      return render.call(res, view, options, callback);
+    }
+    if (body.untyped && body.html === undefined)
+      return render.call(res, view, options, callback);
+    res.type("html").send(body.html ?? reactPage(body));
+  });
+  const send = res.send;
+  res.send = function pageSend(content) {
+    const body = givenBack(res, content);
+    return send.call(this, body ? reactPage(body) : content);
+  };
+
+  const reactPage = (body) =>
     // a function: in a string, `$'` in someone's text would mean something
-    const html = indexHtml().replace(
+    indexHtml().replace(
       "</head>",
       () =>
         `<script id="ejs2react-page" type="application/json">${safeJson({
@@ -83,12 +118,84 @@ function pageMode(req, res) {
           ...body,
         })}</script></head>`,
     );
-    if (typeof done === "function") {
-      done(null, html);
-      return;
-    }
-    res.type("html").send(html);
+}
+
+// ── res.render(view, data, callback) ────────────────────────────────────────
+// The app wants the HTML itself: for an email, or to send it a line later. It
+// gets the EJS page. If it then sends exactly that, the browser gets React.
+
+/** What watching a page rendered, by its answer. */
+const HTML = new WeakMap();
+/** The HTML a callback got, and our answer for the same page. */
+const GIVEN = new WeakMap();
+
+function giveHtml(res, body, done) {
+  const html = body.html ?? HTML.get(body);
+  if (html === undefined) return false; // not watched, or it failed
+  if (!body.untyped) GIVEN.set(res, { html, body });
+  done(null, html);
+  return true;
+}
+
+function givenBack(res, content) {
+  const given = GIVEN.get(res);
+  return given && given.html === content ? given.body : undefined;
+}
+
+// ── express-ejs-layouts (ADR-067) ───────────────────────────────────────────
+// It puts its own res.render around ours: ours gives it the page's HTML, and
+// it renders the layout with that. A converted page has its layout inside, so
+// ours answers right away, for the whole page.
+
+/** The callback of the res.render that's running: the app's own. */
+const ASKED = new WeakMap();
+
+/** Set res.render. If a package puts its own around it later, note who calls. */
+function replaceRender(res, ours) {
+  let render = ours;
+  Object.defineProperty(res, "render", {
+    configurable: true,
+    enumerable: true,
+    get: () => render,
+    set: (outer) => {
+      render = function outerRender(view, options, callback) {
+        if (ASKED.has(res)) return outer.call(this, view, options, callback);
+        ASKED.set(res, {
+          done: typeof options === "function" ? options : callback,
+        });
+        try {
+          return outer.call(this, view, options, callback);
+        } finally {
+          ASKED.delete(res);
+        }
+      };
+    },
+  });
+}
+
+/** The layout this page is about to be put in; undefined: none. */
+function frameOf(app, res, own, callback) {
+  if (typeof own.contentFor !== "function" || typeof callback !== "function")
+    return undefined;
+  const name = own.layout || res.locals.layout || app.get("layout");
+  const takes = ["script", "style", "meta"].filter((what) => {
+    const option = `extract${what[0].toUpperCase()}${what.slice(1)}s`;
+    return (own[option] ?? app.get(`layout ${option}`)) === true;
+  });
+  return {
+    path: lookupView(app, name === true || !name ? "layout" : name),
+    takes,
+    done: ASKED.get(res)?.done,
   };
+}
+
+/** Is the page converted, with the layout this request wants? */
+function sameFrame(entry, frame) {
+  return (
+    entry !== undefined &&
+    entry.frame?.path === frame?.path &&
+    String(entry.frame?.takes ?? []) === String(frame?.takes ?? [])
+  );
 }
 
 let INDEX_HTML;
@@ -194,53 +301,62 @@ function apiMode(req, res) {
   // visitor's text in it.
   const ours = () => res.set("X-Ejs2react", "1");
 
-  let handed = false; // the route got our JSON, and sends it itself
+  const answer = (body) => {
+    if (body.error) res.status(500);
+    ours();
+    res.json(body);
+  };
   const render = res.render;
-  res.render = function apiRender(view, options, callback) {
-    const done = typeof options === "function" ? options : callback;
+  replaceRender(res, function apiRender(view, options, callback) {
     const own = typeof options === "function" || !options ? {} : options;
-    const answer = (body) => {
-      if (typeof done === "function") {
-        handed = true;
-        done(null, JSON.stringify(body));
-        return;
-      }
-      if (body.error) res.status(500);
-      ours();
-      res.json(body);
-    };
+    const frame = frameOf(req.app, res, own, callback);
+    const done = frame
+      ? frame.done
+      : typeof options === "function"
+        ? options
+        : callback;
     const file = lookupView(req.app, view);
     const body =
-      file && !CONFIG.views[file]
+      file && !sameFrame(CONFIG.views[file], frame)
         ? undefined
-        : pageBody(req.app, res, view, own);
+        : pageBody(req.app, res, view, own, frame);
+    if (typeof done === "function") {
+      if (body && !body.error && giveHtml(res, body, done)) return;
+      return render.call(res, view, options, callback);
+    }
+    // Only the page's own HTML; its layout comes through here next
+    if (frame && (!body || (body.untyped && body.html === undefined)))
+      return render.call(res, view, options, callback);
     if (!body || body.untyped) {
       // Still EJS: render it as before. The browser loads the page itself
       // (a link) or shows this HTML (a form's answer, so it isn't sent twice).
-      render.call(res, view, own, (err, html) => {
+      const legacy = (err, html) => {
         // like Express: the app's error handler answers, not our message
-        if (err && typeof done === "function") done(err);
-        else if (err) req.next(err);
-        else {
-          if (typeof done !== "function") keep(req, res, html);
-          answer({ legacy: file, html });
-        }
-      });
+        if (err) return req.next(err);
+        keep(req, res, html);
+        answer({ legacy: file, html });
+      };
+      if (body?.html === undefined) render.call(res, view, own, legacy);
+      else legacy(null, body.html);
       return;
     }
     answer(body);
-  };
+  });
 
   // res.send("<h1>…"): not a page of ours either, so it's loaded for real too
   const send = res.send;
   res.send = function apiSend(body) {
+    const react = givenBack(res, body);
+    if (react) {
+      answer(react);
+      return this;
+    }
     const type = String(res.get("Content-Type") || "text/html");
     if (
       typeof body === "string" &&
       type.startsWith("text/html") &&
       !res.get("X-Ejs2react") &&
-      !res.get("Content-Disposition") &&
-      !handed
+      !res.get("Content-Disposition")
     )
       keep(req, res, body);
     return send.call(this, body);
@@ -255,7 +371,7 @@ function apiMode(req, res) {
 }
 
 /** What the page needs: the template's path and the data it reads. */
-function pageBody(app, res, view, own) {
+function pageBody(app, res, view, own, frame) {
   const file = lookupView(app, view);
   if (!file) return { error: `ejs2react: can't find the view "${view}".` };
   const entry = CONFIG.views[file];
@@ -265,20 +381,44 @@ function pageBody(app, res, view, own) {
     };
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
-  let reads;
+  // An EJS template also sees Node's globals: process.env.X, global.shop, and
+  // what the app put there. The browser has none of them.
+  for (const key of Object.keys(entry.props))
+    if (!(key in data) && key in globalThis) data[key] = globalThis[key];
+  let seen;
   try {
-    reads = watch(app, file, data);
+    seen = watch(app, file, data, frame);
   } catch {
     // The template failed on this data. Let the app render it as it always
     // did: the same page, or the same error in the app's own error handler.
     return { untyped: true };
   }
+  // Its functions' answers are only known from watching the EJS page
+  if (entry.answers && !seen) return { untyped: true };
   try {
-    return { view: file, data: pickFields(data, entry.props, reads) };
+    const seals = new Seals();
+    const picked = pickFields(data, entry.props, seen?.reads);
+    const body = {
+      view: file,
+      data: toWire(
+        entry.answers ? sealFields(picked, entry.props, seals) : picked,
+      ),
+    };
+    if (seen) HTML.set(body, seen.html);
+    if (entry.answers)
+      body.answers = toWire(takeAnswers(data, entry.answers, seen, seals));
+    return body;
   } catch (e) {
-    if (!(e instanceof UntypedError)) throw e;
-    warnUntyped(file);
-    return { untyped: true };
+    if (!(e instanceof AnswerError)) {
+      // data that can't be sent (its own toJSON fails, say): the EJS page
+      if (e instanceof PrintedError) warnPrinted(file, e.message);
+      else warnUntyped(file);
+      return { untyped: true, html: seen?.html };
+    }
+    // The page as it was rendered just now: a function that uses something
+    // up (a one-time message, a counter) must not run again.
+    warnAnswer(file, e.message);
+    return { untyped: true, html: seen.html };
   }
 }
 
@@ -338,7 +478,7 @@ function templateSource(file) {
  * Render the EJS page to see what it reads (reads.cjs). Undefined for
  * another engine (Handlebars): then the fields in views.json decide.
  */
-function watch(app, file, data) {
+function watch(app, file, data, frame) {
   const absolute = path.join(ROOT, file);
   const ejs = ejsOf(app.engines[path.extname(absolute)]);
   if (!ejs) {
@@ -348,6 +488,9 @@ function watch(app, file, data) {
   const folders = [app.get("views")].flat();
   const files = {
     load: templateSource,
+    ...(frame
+      ? { frame: { path: path.join(ROOT, frame.path), takes: frame.takes } }
+      : {}),
     // ejs-mate looks for a layout in the views folders
     ...(app.engines[path.extname(absolute)] === ejs.renderFile ||
     app.engines[path.extname(absolute)] === ejs.__express
@@ -375,8 +518,7 @@ function watch(app, file, data) {
       return found;
     },
   };
-  return readBy(ejs, absolute, files, data, app.get("view options") ?? {})
-    .reads;
+  return readBy(ejs, absolute, files, data, app.get("view options") ?? {});
 }
 
 const warned = new Set();
@@ -393,6 +535,22 @@ function warnUntyped(file) {
   warned.add(file);
   console.warn(
     `ejs2react: ${file} is served as EJS: its data has an object whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
+  );
+}
+
+function warnPrinted(file, field) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS when "${field}" is true, false, a date or a list: the page prints it, and React prints those differently. Write String(…) around it in the page, or give it as text.`,
+  );
+}
+
+function warnAnswer(file, problem) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS: it calls a function that only exists on the server, and the browser can't look up its answers. ${problem}.`,
   );
 }
 

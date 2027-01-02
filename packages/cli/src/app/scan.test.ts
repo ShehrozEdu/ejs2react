@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
+import { layoutNames, layoutOf } from "./layouts";
 import { resolveView, scanApp, type AppScan } from "./scan";
 
 const FIXTURES = join(import.meta.dirname, "../../../../fixtures/express");
@@ -198,5 +199,93 @@ describe("resolveView", () => {
     );
     const e = scan("ejs");
     expect(resolveView("users", e, has("ejs"))).toBe("views/users.html");
+  });
+});
+
+it("route files that a folder loader mounts at startup", () => {
+  const router = (path: string) =>
+    `const { Router } = require("express"); module.exports = { router: () => { const r = Router(); r.get("${path}", (req, res) => res.render("x")); return r; } };`;
+  const r = scanApp(
+    new Map([
+      [
+        "app.js",
+        `const express = require("express"); const app = express(); require("./lib/load")(app); app.listen(3000);`,
+      ],
+      [
+        "lib/load.js",
+        `const fs = require("fs"), path = require("path");
+module.exports = (app) => { const dir = path.join(__dirname, "../modules"); for (const f of fs.readdirSync(dir)) app.use(require(path.join(dir, f)).router()); };`,
+      ],
+      ["modules/a.js", router("/a")],
+      ["modules/deep/b.js", router("/b")],
+      ["other/unused.js", router("/unused")],
+    ]),
+  );
+  if (!r.ok) throw new Error(r.error.message);
+  expect(routes(r.value)).toEqual(["GET /a → x", "GET /b → x"]);
+  expect(r.value.issues).toMatchObject([
+    { code: "ROUTES_FROM_FOLDER", file: "lib/load.js" },
+  ]);
+});
+
+describe("ways to write an app", () => {
+  const scanFiles = (files: Record<string, string>): AppScan => {
+    const r = scanApp(new Map(Object.entries(files)));
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  };
+  const get = `app.get("/x", (req, res) => res.render("x"));`;
+
+  it('require("express")(), and an app a caller may bring', () => {
+    expect(
+      routes(
+        scanFiles({ "app.js": `const app = require("express")(); ${get}` }),
+      ),
+    ).toEqual(["GET /x → x"]);
+    expect(
+      routes(
+        scanFiles({
+          "app.js": `const express = require("express"); function make(o) { const app = o.app || express(); ${get} return app; }`,
+        }),
+      ),
+    ).toEqual(["GET /x → x"]);
+  });
+
+  it("the app handed to a function in another file, with a router of its own", () => {
+    const s = scanFiles({
+      "app.ts": `import express from "express"; import { setup } from "./setup"; const app = express(); setup(app, 1);`,
+      "setup.ts": `import express from "express"; export function setup(server: any, n: number): void { const router = express.Router(); router.get("/y", (req, res) => { res.render("y"); }); server.use("/a", router); }`,
+    });
+    expect(routes(s)).toEqual(["GET /a/y → y"]);
+  });
+});
+
+describe("express-ejs-layouts (ADR-067)", () => {
+  it("reads the layouts: the default, one per res.render, none", () => {
+    const r = scanApp(
+      new Map([
+        [
+          "app.js",
+          `const app = require("express")(); app.use(require("express-ejs-layouts"));
+app.set("layout", "layouts/main"); app.set("layout extractScripts", true);
+app.get("/", (req, res) => res.render("home", { title: "x" }));
+app.get("/p", (req, res) => res.render("plain", { layout: "layouts/plain" }));
+app.get("/n", (req, res) => res.render("bare", { layout: false }));
+app.get("/d", (req, res) => res.render("dynamic", { layout: req.query.l }));`,
+        ],
+      ]),
+    );
+    if (!r.ok || !r.value.layouts) throw new Error("no layouts");
+    const { layouts } = r.value;
+    expect(layouts.takes).toEqual(["script"]);
+    expect(
+      ["home", "plain", "bare", "dynamic", "other"].map((v) =>
+        layoutOf([v], layouts),
+      ),
+    ).toEqual(["layouts/main", "layouts/plain", false, null, "layouts/main"]);
+    expect(layoutNames(layouts)).toEqual(
+      new Set(["layouts/main", "layouts/plain"]),
+    );
+    expect(scan("route-separation").layouts).toBeUndefined();
   });
 });

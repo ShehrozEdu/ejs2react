@@ -11,6 +11,7 @@ import {
   PACKAGE_MANAGERS,
   type PackageManager,
 } from "../app/package-manager";
+import { isCode } from "../app/typescript";
 import { findTemplates } from "../app/views";
 import {
   BUILT_OUTPUTS,
@@ -75,9 +76,7 @@ export async function runInit(
 
   // 1. Scan first, so the questions can say what was found
   const files = readJsAndTemplates(root);
-  const scanned = scanApp(
-    new Map([...files].filter(([p]) => /\.(c|m)?js$/.test(p))),
-  );
+  const scanned = scanApp(new Map([...files].filter(([p]) => !isTemplate(p))));
   const found = scanned.ok
     ? `Express app in ${scanned.value.entry}: ${scanned.value.routes.length} routes, ${findTemplates(files.keys(), scanned.value).length} templates`
     : "no Express app found (fine for `ejs2react file`)";
@@ -99,12 +98,12 @@ export async function runInit(
   // include isn't raw output
   const printsRawHtml = [...files].some(
     ([p, s]) =>
-      !/\.(c|m)?js$/.test(p) &&
+      isTemplate(p) &&
       (/<%-(?!\s*include\b)/.test(s) || /\{\{\{|\{\{~?&/.test(s)),
   );
   // Questions 5 and 6 are only asked when the app uses those libraries
   const libraries = detectLibraries(
-    new Map([...files].filter(([p]) => !/\.(c|m)?js$/.test(p))),
+    new Map([...files].filter(([p]) => isTemplate(p))),
     packageDeps(root),
   );
   const uses = (ids: readonly LibraryId[]) =>
@@ -384,7 +383,9 @@ function packageDeps(root: string): string[] {
   }
 }
 
-/** Server JS and templates (the scan needs nothing else). */
+const isTemplate = (path: string) => /\.(ejs|hbs|handlebars|html?)$/.test(path);
+
+/** Server code and templates (the scan needs nothing else). */
 function readJsAndTemplates(root: string): Map<string, string> {
   const files = new Map<string, string>();
   const walk = (folder: string) => {
@@ -392,7 +393,11 @@ function readJsAndTemplates(root: string): Map<string, string> {
       if (e.name === "node_modules" || e.name.startsWith(".")) continue;
       const full = join(folder, e.name);
       if (e.isDirectory()) walk(full);
-      else if (/\.((c|m)?js|ejs|hbs|handlebars|html?)$/.test(e.name))
+      else if (
+        isCode(e.name) ||
+        isTemplate(e.name) ||
+        full === join(root, "tsconfig.json")
+      )
         files.set(
           relative(root, full).split(sep).join("/"),
           readFileSync(full, "utf8"),

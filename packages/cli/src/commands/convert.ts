@@ -47,6 +47,7 @@ import {
   renderHandoffIndex,
   type PageTask,
 } from "../handoff";
+import { isCode } from "../app/typescript";
 import { zipFiles } from "../app/zip";
 import { REACT_18 } from "@ejs2react/react18";
 import { loadConfig, type ResolvedConfig } from "../config";
@@ -166,14 +167,18 @@ export async function runConvert(
   const texts = new Map<string, string>();
   for (const [path, bytes] of files)
     // server code and templates (EJS, and Handlebars: ADR-040)
-    if (/\.(c|m)?js$|\.(ejs|hbs|handlebars)$|\.html?$/.test(path))
+    if (
+      isCode(path) ||
+      path === "tsconfig.json" ||
+      /\.(ejs|hbs|handlebars|html?)$/.test(path)
+    )
       texts.set(path, decoder.decode(bytes));
   const pkg = readPackage(files.get("package.json"), decoder);
   const name = pkg.name ?? basename(root);
 
   // 2. Scan the server code
   const scanned = scanApp(
-    new Map([...texts].filter(([p]) => /\.(c|m)?js$/.test(p))),
+    new Map([...texts].filter(([p]) => isCode(p) || p === "tsconfig.json")),
     pkg.main,
   );
   if (!scanned.ok) {
@@ -199,7 +204,7 @@ export async function runConvert(
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
   // Only proven pages that type-check go into the React app (ADR-049)
-  let pages = gatePages(converted.pages, scan);
+  let pages = await gatePages(converted.pages, scan);
 
   // 3b. The built-in AI fixer: a model writes each page ejs2react couldn't,
   //     and only a proven answer replaces it (ADR-036).
@@ -283,6 +288,7 @@ export async function runConvert(
       pageFiles: app.pageFiles,
       drafts: app.drafts,
       addedDependencies: app.addedDependencies,
+      removedDependencies: app.removedDependencies,
       envNames: app.envNames,
       exists: (p) => files.has(p),
       verified,
@@ -294,7 +300,14 @@ export async function runConvert(
   );
   app.files.set(
     "README.md",
-    renderReadme(name, scan, pm, config.output === "nextjs"),
+    renderReadme(
+      name,
+      scan,
+      pm,
+      config.output === "nextjs",
+      app.node,
+      app.buildServer,
+    ),
   );
 
   // 5. Write it
@@ -385,6 +398,10 @@ export async function runConvert(
   else if (needWork > 0 && !handoff)
     io.print(
       `Tip: add --ai to let a model fix the pages that aren't verified, or --handoff to write a task for your own AI tool per page; \`ejs2react verify --app\` then proves its answer.`,
+    );
+  if (app.replacedStart !== undefined)
+    io.print(
+      `! The server's start script (${app.replacedStart}) runs compiled files that wouldn't find ejs2react's: ${SERVER} now starts ${scan.startFile} with tsx.`,
     );
   const failed = pages.some((p) => p.status === "failed");
   const code = !config.verify ? (failed ? 1 : 0) : verified ? 0 : 1;

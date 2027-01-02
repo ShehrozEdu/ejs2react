@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- **Security fix: a form could be sent before the page's own script was ready.** On a converted page, a very quick click on "Sign in" could send the form without its script: as a GET, with the password in the address. Clicks on buttons and forms now wait for the page's scripts. Convert again if a script of yours sends a form.
+- **Translations and other server-only functions:** a page that calls `t("login.title")` can be React now. The server sends the page the answers it needs, never the function or the language files. A function that hides page data (`gravatar(user.email)`) keeps its page EJS. A list or an object works too: only the fields the page reads are sent.
+- Fixed: a page with an icon link after a stylesheet wasn't proven. `autocorrect`, `hreflang`, `popovertarget` and other rarer attributes get the names React's types accept.
+- `verify --app` doesn't add a page that calls a function the browser doesn't have.
+- **Servers written in TypeScript:** `convert` reads `app.ts`, follows `./x.js` imports and tsconfig `paths`, and keeps your types and scripts.
+- Routes under a constant (`BASE_URL + "/users"`) and routers exported by name are listed. `http.createServer(app)` is recognised.
+- **HTML mistakes:** a page with one `</div>` too many or too few is converted the way browsers read it, with a warning that names the line.
+- **Fixed: scripts that measure the page.** Styles with a CSS `transition` were still moving when the page's script ran, so it got wrong sizes. `document.readyState` is `"loading"` until the page's scripts have run, like in EJS.
+- **Fixed: files served from `node_modules`** (`express.static("node_modules/bootstrap/dist")`) were a 404 in the converted app.
+- **Fixed: a page that reads `process.env.X` or `global.x`** passed the proof and then broke in the browser.
+- Routes in files that the app loads from a folder are found.
+- The space before a `<div class="inline-flex">` stays.
+- Attributes React's types don't know, dates subtracted from each other, `JSON.parse()` and `encodeURIComponent()` no longer keep a page EJS.
+- **Fixed: apps with `express-ejs-layouts`.** Pages were converted without their layout and marked as verified, and links between them showed raw data. The layout is part of the page now, with `contentFor` and `extractScripts`.
+- **Fixed: `res.render(view, data, callback)`.** The callback (for an email, say) got the React page instead of the HTML.
+- Apps that start with `require("express")()`, and routes added by a function that gets the app, are found.
+- Partials that EJS finds from the views folder, Alpine's `@click`, `texts[language]`, and attributes from a template literal are converted.
+- **Fixed: `npm run dev` never started** when the app lists `npm`, `pnpm` or `yarn` among its own packages.
+- Rows directly in a `<table>` get the `<tbody>` a browser adds, so CSS for `tbody` works.
+- A page with two `<title>`s shows the first, as before.
+- **Fixed: TypeScript apps where one file makes the server and another starts it.** `npm run dev` ran the wrong file and stopped at once. The port is read from the file that starts it too.
+- **Fixed: TypeScript servers built with a bundler** (Rollup, esbuild, webpack…) crashed at `npm start`. They run from source with tsx now, and the report says so.
+- The converted app asks for the Node.js version the original asks for, when that's newer than ours.
+- **Fixed: lost spaces.** A space at the edge of a link, or next to a partial or a list, could be missing in React, and the proof didn't notice. It does now.
+- **Fixed: data of another type than expected.** `src="<%= logo %>"` with `logo: true` lost its attribute, and dates could be printed differently. Such a value goes as the text EJS prints, or that request gets the EJS page.
+- **Fixed: `BigInt`, `NaN` and invalid dates** in the page's data gave an error 500 or `null`.
+- **Fixed: `npm run build`** also runs the app's own build, for its stylesheet or compiled server.
+- **Fixed:** a menu or field changed before the page's scripts were ready did nothing.
+- **More pages convert:** page data in functions that stay on the server (the browser gets a placeholder, never the value), an `if` that opens an element and doesn't close it, a page that closes its layout's `<div>`, `data-` attributes named by the data, SVG attributes, and pages held back only by type errors.
+
 ## 0.1.3
 
 - **Fixed: an app with its own `/api` routes.** The converted server answered them as if they were pages. Now only requests from the converted pages are (they send `X-Ejs2react: 1`).

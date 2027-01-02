@@ -30,12 +30,8 @@ const FIXTURES: Fixture[] = [
   { dir: "own/dashboard", entry: "views/dashboard.ejs" },
   // header partial opens <body>, footer closes it: spliced in (ADR-021)
   { dir: "own/split-layout", entry: "views/page.ejs" },
-  // an element opened in one if-branch and closed after the if: can't be JSX
-  {
-    dir: "own/broken-branch",
-    entry: "views/page.ejs",
-    expectError: "UNBALANCED_HTML",
-  },
+  // an element opened in one if-branch and closed after the if: two shapes
+  { dir: "own/broken-branch", entry: "views/page.ejs" },
   // ── expressjs/express examples (MIT, see fixtures/SOURCES.md) ──
   { dir: "express/auth", entry: "views/login.ejs" },
   { dir: "express/ejs", entry: "views/users.html" },

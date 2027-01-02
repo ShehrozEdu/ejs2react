@@ -13,14 +13,16 @@ import {
   resolvePartialPath,
   type ConvertResult,
   type Dataset,
+  type Frame,
   type RawHtml,
   type ReactRuntime,
   type Issue,
   type Shape,
   type VerifyReport,
 } from "@ejs2react/core";
+import { frameOf, layoutNames, layoutOf } from "./layouts";
 import { resolveView, type AppScan } from "./scan";
-import { realHelpers, sendPage } from "./sent";
+import { realHelpers, sendPageOf } from "./sent";
 
 export type PageResult =
   | {
@@ -28,6 +30,8 @@ export type PageResult =
       root: string;
       status: "converted";
       result: ConvertResult;
+      /** The layout express-ejs-layouts must put it in (ADR-067). */
+      frame?: Frame;
       /** Set when it stays an EJS page anyway (see gate.ts). */
       keep?: Kept;
     }
@@ -149,11 +153,44 @@ export function viewsRootOf(
   return viewsDirs.find((d) => d === "" || path.startsWith(`${d}/`));
 }
 
-export async function convertViews(
+/**
+ * EJS looks for `include("components/nav")` next to the template, then in the
+ * views folders. Here the second kind is written as the first.
+ */
+function nearIncludes(
   templates: ReadonlyMap<string, string>,
+  viewsDirs: readonly string[],
+): Map<string, string> {
+  const near = (from: string, name: string): string => {
+    if (/^[/.]/.test(name) || templates.has(resolveIncludePath(from, name)))
+      return name;
+    const root = viewsDirs.find((d) =>
+      templates.has(resolveIncludePath(joinPath(d, "x"), name)),
+    );
+    if (root === undefined) return name;
+    const path = posix.relative(dirname(from), joinPath(root, name));
+    return path.startsWith(".") ? path : `./${path}`;
+  };
+  return new Map(
+    [...templates].map(([path, source]) => [
+      path,
+      isHandlebars(path)
+        ? source
+        : source.replace(
+            /(\binclude\(\s*(['"`]))([^'"`$]+)(?=\2)/g,
+            (_, start: string, _quote: string, name: string) =>
+              start + near(path, name),
+          ),
+    ]),
+  );
+}
+
+export async function convertViews(
+  sources: ReadonlyMap<string, string>,
   scan: AppScan,
   options: { verify: boolean; react?: ReactRuntime; rawHtml?: RawHtml },
 ): Promise<ConvertedViews> {
+  const templates = nearIncludes(sources, scan.viewsDirs);
   const results: PageResult[] = [];
   // Handlebars partials: the layout wraps pages, not the partials it (or a
   // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
@@ -163,16 +200,55 @@ export async function convertViews(
   const helpers = Object.fromEntries(
     scan.helpers
       .filter((h) => h.package === undefined)
-      .map((h) => [h.name, { source: h.source, uses: h.uses ?? [] }]),
+      .map((h) => [
+        h.name,
+        {
+          source: h.source,
+          uses: h.uses ?? [],
+          server: h.serverNames.length > 0,
+        },
+      ]),
   );
   const real = realHelpers(scan.helpers);
+  const fileOf = (view: string) =>
+    resolveView(view, scan, (p) => templates.has(p));
+  // express-ejs-layouts: the files that are layouts, and each page's one
+  const { layouts } = scan;
+  const frames = new Set(layouts ? [...layoutNames(layouts)].map(fileOf) : []);
+  const viewsOf = (template: string) =>
+    [...(layouts?.byView.keys() ?? [])].filter((v) => fileOf(v) === template);
   for (const template of findTemplates(templates.keys(), scan)) {
     const root = viewsRootOf(template, scan.viewsDirs) ?? "";
     // a Handlebars layout wraps pages; it isn't a page itself (ADR-044)
     if (isLayout(template, root)) continue;
-    const layout = included.has(template)
+    if (frames.has(template)) continue;
+    let layout = included.has(template)
       ? undefined
       : layoutFor(template, root, templates);
+    let frame: Frame | undefined;
+    if (layouts && !included.has(template) && !isHandlebars(template)) {
+      const name = layoutOf(viewsOf(template), layouts);
+      if (name !== false) {
+        layout = name === null ? undefined : fileOf(name);
+        if (layout === undefined) {
+          results.push({
+            template,
+            root,
+            status: "failed",
+            issue: {
+              code: "INCLUDE_NOT_FOUND",
+              message:
+                name === null
+                  ? "Its layout is computed at runtime, so ejs2react can't tell what goes around this page."
+                  : `Its layout "${name}" isn't in the views folder.`,
+              file: template,
+            },
+          });
+          continue;
+        }
+        frame = frameOf(layout, layouts);
+      }
+    }
     const r = await convertTemplate({
       entry: template,
       root,
@@ -181,16 +257,23 @@ export async function convertViews(
       shell: "fragment",
       helpers,
       realHelpers: real,
-      send: sendPage,
+      send: sendPageOf(scan.helpers),
       runsScripts: true,
       verify: options.verify,
       ...(options.react ? { react: options.react } : {}),
       ...(options.rawHtml ? { rawHtml: options.rawHtml } : {}),
       ...(layout ? { layout } : {}),
+      ...(frame?.takes ? { layoutTakes: frame.takes } : {}),
     });
     results.push(
       r.ok
-        ? { template, root, status: "converted", result: r.value }
+        ? {
+            template,
+            root,
+            status: "converted",
+            result: r.value,
+            ...(frame ? { frame } : {}),
+          }
         : { template, root, status: "failed", issue: r.error },
     );
   }

@@ -1,7 +1,7 @@
 import { convertTemplate, type HelperSource } from "@ejs2react/core";
 import { describe, expect, it } from "vitest";
 import type { AppHelper } from "./helpers";
-import { realHelpers, sendPage } from "./sent";
+import { realHelpers, sendPage, sendPageOf } from "./sent";
 
 const helper = (name: string, source: string, uses?: string[]): AppHelper => ({
   name,
@@ -65,5 +65,56 @@ describe("the proof uses what the server would send", () => {
     ]);
     expect(report?.verified).toBe(true);
     expect(report?.results.every((r) => !r.name.includes("real"))).toBe(true);
+  });
+});
+
+describe("server-only functions (ADR-062)", () => {
+  const answered = (source: string, helpers: AppHelper[] = []) =>
+    convertTemplate({
+      entry: "a.ejs",
+      load: (p) => (p === "a.ejs" ? source : undefined),
+      send: sendPageOf(helpers),
+    }).then((r) => {
+      if (!r.ok) throw new Error(r.error.message);
+      return r.value.report;
+    });
+
+  it("React is proven with the answers, in every place a page can ask", async () => {
+    const report = await answered(
+      `<h1 title="<%= t('a') %>"><%= i18n.t('b', { n: list.length }) %></h1><% if (can('edit')) { %><%- t('raw') %><% } else { %>no<% } %><% list.forEach(x => { %><li><%= t('kind.' + x.kind) %> <%= t(x.label) %></li><% }) %>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
+  it("a list or an object as the answer (ADR-064)", async () => {
+    const report = await answered(
+      `<% const items = ui.menu("main").filter(m => !m.admin || isAdmin); if (items.length === 0) { %>none<% } %><% items.sort((a, b) => a.n - b.n).forEach(m => { %><a href="<%= m.url %>"><%= m.label %></a><% }) %><%= ui.menu("main").length %><p><%= site().owner.name %></p>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
+  it("data for a function on the server: hidden, or shown anyway (ADR-070)", async () => {
+    const hidden = await answered(
+      `<% if (u.mail && icon(u.mail)) { %><img src="<%= icon(u.mail) %>"><% } %><%= list.map(x => icon(x.id)).join() %>`,
+    );
+    expect(hidden?.verified, JSON.stringify(hidden)).toBe(true);
+    const shown = await answered(`<b><%= u.mail %></b><%= icon(u.mail) %>`);
+    expect(shown?.verified, JSON.stringify(shown)).toBe(true);
+    const not = await answered(`<%= icon(u.mail + "!") %>`);
+    expect(not?.verified).toBe(false);
+    expect(JSON.stringify(not)).toContain("data the page doesn't show");
+  });
+
+  it("a Set in the data: only what the page asked it (ADR-070)", async () => {
+    const report = await answered(
+      `<% if (online.size > 0) { %><%= online.size %><% } %><% users.forEach(u => { %><p><%= u.name %><% if (online.has(u.name)) { %> on<% } %></p><% }) %>`,
+    );
+    expect(report?.verified, JSON.stringify(report)).toBe(true);
+  });
+
+  it("an object as an argument: not proven (the browser has only some of it)", async () => {
+    const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
+    expect(report?.verified).toBe(false);
+    expect(JSON.stringify(report)).toContain("it's given an object");
   });
 });

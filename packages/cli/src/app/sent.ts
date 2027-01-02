@@ -11,15 +11,18 @@ import {
   layoutName,
   layoutPath,
   shapeOfData,
+  type Frame,
   type HelperFunction,
   type Inferred,
   type SendPage,
   type Shape,
 } from "@ejs2react/core";
+import { answersFor, type Answered } from "./answers";
 import type { AppHelper } from "./helpers";
 import { runtimeDir } from "./runtime";
 
 type Reads = WeakMap<object, { got: ReadonlySet<string> }>;
+type Seen = { html: string; reads: Reads; calls: unknown };
 type ReadsModule = {
   readBy: (
     engine: unknown,
@@ -28,25 +31,77 @@ type ReadsModule = {
       load: (path: string) => string;
       resolve: (name: string, from: string) => string;
       layout?: (name: string) => string;
+      frame?: Frame;
     },
     data: object,
-  ) => { reads: Reads };
+  ) => Seen;
   pickFields: (
     data: object,
     props: Shape,
     reads: Reads,
   ) => Record<string, unknown>;
+  takeAnswers: (
+    data: object,
+    wanted: Record<string, Answered>,
+    seen: Seen,
+    seals: unknown,
+  ) => Answers;
+  sealFields: (
+    picked: Record<string, unknown>,
+    props: Shape,
+    seals: unknown,
+  ) => Record<string, unknown>;
+  Seals: new () => unknown;
+  toWire: (value: unknown) => unknown;
+  callsOf: (
+    data: object,
+    path: string,
+    calls: unknown,
+  ) => { objects: Map<string, { given: Set<object> }> } | undefined;
 };
+/** Function → arguments as JSON → [answer], or [] for undefined. */
+type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields } = require(
-  join(runtimeDir(), "server", "ejs2react-reads.cjs"),
-) as ReadsModule;
+const { readBy, pickFields, sealFields, Seals, takeAnswers, callsOf, toWire } =
+  require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
 
-export const sendPage: SendPage = ({ entry, files, data, props }) => {
-  const shape = props ?? shapeOfData([data]);
-  const { reads } = readBy(
+/** Sent as JSON, and read like parsePage does in the browser (answers.ts). */
+const overWire = (value: unknown): unknown =>
+  JSON.parse(JSON.stringify(toWire(value)), (_key, v: unknown) => {
+    if (typeof v !== "object" || v === null || !("ejs2react:value" in v))
+      return v;
+    const marked = String(v["ejs2react:value"]);
+    if (marked === "Invalid Date") return new Date(NaN);
+    return marked.endsWith("n") ? BigInt(marked.slice(0, -1)) : Number(marked);
+  });
+
+/** Every function is in the browser too: for a page a person or the AI wrote. */
+export const sendPage: SendPage = (page) =>
+  send(page, page.props ?? shapeOfData([page.data]), {});
+
+/**
+ * As the converted app does it: `helpers` are in the browser, the answers of
+ * other functions come from the server (ADR-062).
+ */
+export const sendPageOf =
+  (helpers: readonly AppHelper[]): SendPage =>
+  (page) => {
+    const { props, answers } = answersFor(
+      page.entry,
+      page.props ?? shapeOfData([page.data]),
+      helpers,
+    );
+    return send(page, props, answers);
+  };
+
+function send(
+  { entry, files, data, frame }: Parameters<SendPage>[0],
+  shape: Shape,
+  answered: Record<string, Answered>,
+): ReturnType<SendPage> {
+  const seen = readBy(
     ejs,
     entry,
     {
@@ -62,11 +117,14 @@ export const sendPage: SendPage = ({ entry, files, data, props }) => {
             layout: (name: string) =>
               layoutPath(entry, name, (p) => files[p] !== undefined) ?? name,
           }),
+      ...(frame ? { frame } : {}),
     },
     data,
   );
-  const picked = JSON.parse(
-    JSON.stringify(pickFields(data, shape, reads)),
+  const { reads, calls } = seen;
+  const seals = new Seals();
+  const picked = overWire(
+    sealFields(pickFields(data, shape, reads), shape, seals),
   ) as Record<string, unknown>;
   const sent = reviveFields(picked, shape);
   // helpers are in the browser already
@@ -76,11 +134,65 @@ export const sendPage: SendPage = ({ entry, files, data, props }) => {
       (shape[key] && isHelperGroup(shape[key].type))
     )
       sent[key] = value;
-  return { data: sent, unknown: unknownReads(data, shape, reads) };
-};
+  // the other functions aren't: only their answers
+  const answers = overWire(takeAnswers(data, answered, seen, seals)) as Answers;
+  for (const path of Object.keys(answered)) {
+    const table = answers[path];
+    put(sent, path.split("."), table && lookup(path, table));
+  }
+  const unknown = unknownReads(data, shape, reads);
+  // a list a function gave has fields too
+  for (const [path, type] of Object.entries(answered))
+    for (const { given } of callsOf(data, path, calls)?.objects.values() ?? [])
+      for (const value of given)
+        unknown.push(...unknownIn(value, type, `${path}()`, reads));
+  return { data: sent, unknown: [...new Set(unknown)] };
+}
+
+/** What the browser has instead of the function (answers.ts in its runtime). */
+function lookup(path: string, table: Record<string, unknown[]>) {
+  return (...args: unknown[]): unknown => {
+    const key = JSON.stringify(args);
+    // a new list each time, like in the browser
+    if (Object.hasOwn(table, key)) return structuredClone(table[key]?.[0]);
+    throw new Error(
+      `React calls ${path}(${key.slice(1, -1)}), and the EJS page didn't`,
+    );
+  };
+}
+
+/** Set `path` in a copy of each object on the way; undefined: not there. */
+function put(
+  object: Record<string, unknown>,
+  [key, ...rest]: readonly string[],
+  value: unknown,
+): void {
+  if (key === undefined) return;
+  if (rest.length === 0) {
+    object[key] = value;
+    return;
+  }
+  const inner = object[key];
+  if (typeof inner !== "object" || inner === null) {
+    if (value === undefined) return;
+    object[key] = {};
+  }
+  const copy = { ...(object[key] as Record<string, unknown>) }; // an object: see above
+  object[key] = copy;
+  put(copy, rest, value);
+}
 
 /** Fields something read that aren't in the inferred types: "task.due". */
 function unknownReads(data: object, shape: Shape, reads: Reads): string[] {
+  return unknownIn(data, { kind: "object", fields: shape }, "", reads);
+}
+
+function unknownIn(
+  root: object,
+  rootType: Inferred,
+  name: string,
+  reads: Reads,
+): string[] {
   const out = new Set<string>();
   const seen = new Set<object>();
   const visit = (value: unknown, type: Inferred, path: string): void => {
@@ -89,7 +201,8 @@ function unknownReads(data: object, shape: Shape, reads: Reads): string[] {
     if (type.kind === "array" && Array.isArray(value))
       for (const v of value) visit(v, type.of, `${path}[]`);
     if (type.kind !== "object") return;
-    fields(value, type.fields, `${path}.`, type.index ?? type.whole === true);
+    const prefix = path === "" ? "" : `${path}.`;
+    fields(value, type.fields, prefix, type.index ?? type.whole === true);
   };
   const fields = (
     value: object,
@@ -104,7 +217,7 @@ function unknownReads(data: object, shape: Shape, reads: Reads): string[] {
     for (const [key, field] of Object.entries(known))
       visit(Reflect.get(value, key), field.type, prefix + key);
   };
-  fields(data, shape, "", false);
+  visit(root, rootType, name);
   return [...out];
 }
 

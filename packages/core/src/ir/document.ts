@@ -45,7 +45,12 @@ export function unwrapDocument(
           const lost: string[] = [];
           for (const attr of n.attrs) {
             // onload has fired by the time a component could set it
-            if ((tag === "html" || tag === "body") && always && !isEvent(attr))
+            if (
+              (tag === "html" || tag === "body") &&
+              always &&
+              !isEvent(attr) &&
+              attr.spread === undefined
+            )
               attributes.push({ tag, attr });
             else lost.push(attr.name);
           }

@@ -102,6 +102,113 @@ _(running list for interview prep: add each new concept with the file where it f
 
 ---
 
+### 2027-01-01: quality first, no new apps
+
+- **Done:** ADR-070 to ADR-074. No new apps: the eight we have, converted and compared in Chrome again after each fix.
+
+| App            | Pages in React | Before |
+| -------------- | -------------- | ------ |
+| Skyport        | 42 of 42       | 35     |
+| UniFi Voucher  | 11 of 11       | 6      |
+| StreamFlow     | 12 of 12       | 11     |
+| commerce shop  | 8 of 8         | 8      |
+| DynamoDB Admin | 7 of 7         | 1      |
+| Airlink        | 84 of 87       | 66     |
+| TradeByte      | 12 of 13       | 10     |
+| DVinyl         | 6 of 33        | 6      |
+
+- **Found by the proof itself being checked:** spaces at the edges of links were lost, and the proof dropped them on both sides.
+- **Found in Chrome only:** the app's own build didn't run, a `BigInt` gave a 500, a menu used too early did nothing.
+- **Found by a wrong guess:** Skyport's logo box has another width. I thought the setting was `true`; it's missing (`src=""`, invisible in both). The case with `true` was a real bug too.
+- **Stays EJS:** DVinyl (whole objects go into server functions; partials chosen at runtime), two Airlink pages that include a file the app doesn't have, one with `Array.from(set)`, TradeByte's portfolio (prints `Math.random()`).
+- **Not verified:** fonts and CDNs were blocked; the Wi-Fi controller, DynamoDB, the stock prices and Skyport's node were stand-ins. DynamoDB Admin wasn't compared again after ADR-071.
+- **TS concepts learned:** type predicates that narrow to a union member (`t is Extract<Inferred, { kind: "string" | "printable" }>`), literal `true` as an optional flag (`text?: true`), `delete` on an optional property, `ReadonlySet<Hint>` for constants.
+- **Open questions:** none.
+- **Next task:** the user's yes for 0.1.4, then the walkthrough.
+
+### 2026-12-31: all eight real apps again in Chrome
+
+- **Done:** ADR-069. All eight apps converted again and compared, old and new, without outside internet.
+
+| App                             | Steps the same                    | Before     |
+| ------------------------------- | --------------------------------- | ---------- |
+| UniFi Voucher (desktop, phone)  | 38 of 38, 38 of 38                | first time |
+| DynamoDB Admin (desktop, phone) | 30 of 30, 30 of 30                | first time |
+| Skyport                         | 95 of 100                         | 95         |
+| TradeByte                       | 40 of 56 (39 in one run of three) | 40         |
+| Airlink                         | 77 of 86                          | 78 and 79  |
+| commerce shop                   | 14 of 18                          | 14         |
+| DVinyl                          | 26 of 28                          | 26         |
+| StreamFlow                      | 23 of 25                          | 24         |
+
+- **What differs:** Airlink's "online now" changes from run to run. StreamFlow's two are one pixel in a width. The others are as explained before.
+- **Bugs found and fixed in our tool:** DynamoDB Admin's `dev` and `start` didn't work; the README asked for too old a Node.js for UniFi Voucher. After the fix, the other apps' output is the same as before it, except that Node.js version.
+- **The TradeByte click that got lost once:** repeated 168 times. Lost only when the robot clicks without checking what's under the mouse, about 0.06 seconds after the page opens (6 of 56 such clicks in the new app, 0 of 56 in the old one). It hit the space next to the link. With normal clicks: 0 of 28.
+- **Not verified:** the Wi-Fi controller and the DynamoDB database were local stand-ins, the same for both apps. UniFi Voucher needs Node.js 24 and ran on 22.14, with one missing function added for the test. Fonts and Tailwind from outside servers were blocked. Only 6 of UniFi's 11 pages and 1 of DynamoDB Admin's 7 are React; the others are the old EJS pages.
+- **TS concepts:** a default parameter that uses another parameter (`startFile = entry`), `"node" in engines` narrows an object of unknown shape.
+- **Tests:** 704 (400 core, 304 CLI).
+- **Next task:** release 0.1.4 (the developer approves). Then another unseen app.
+
+### 2026-12-31: Skyport and TradeByte in Chrome
+
+- **Done:** ADR-068, on the local branch `typescript-servers`. Both apps ran old and new, side by side, without outside internet, on a desktop and a phone size.
+- **Skyport:** 95 of 100 steps the same. The other 5: a broken image on `/register` (2), the app's own request counter (2), and a panel name that the two test runs changed at the same time (1). Page visits are all counted: 30 of 30, one after another.
+- **TradeByte:** 40 of 56 the same. The other 16: the underline of one link on the login page is a space shorter (12), an invisible `<title>` element on `/done` (2), and folder names in the error page of `/search`, which has no template in the old app either (2).
+- **No page errors that the old apps don't have, and no secrets the old pages don't show.**
+- **Bugs found and fixed in our tool:** scripts that called themselves without end, a missing `<tbody>`, the wrong `<title>`.
+- **Again:** Airlink 78 of 86 (79 before; the "online now" number differs from run to run), the shop 14 of 18 (as before). All eight apps have at least as many React pages as before; DynamoDB Admin 1 of 7 (was 0).
+- **Not verified:** Tailwind and fonts from outside servers were blocked. Stock prices and Skyport's node were made up, the same for both. DVinyl, StreamFlow, UniFi Voucher and DynamoDB Admin were converted, not run in Chrome this time.
+- **TS concepts:** a union as an answer with three cases (`"rows" | "nothing" | "other"`), `filter(([d]) => …)` on `Object.entries`, `lib` decides which methods exist (`findLastIndex` needs `es2023`).
+- **Tests:** 698 (400 core, 298 CLI).
+- **Next task:** release 0.1.4 (the developer approves). Then another unseen app.
+- **Recap question:** the proof reads React's HTML with an HTML parser. Why did that hide the missing `<tbody>`?
+
+### 2026-12-31: four unseen apps, the first try
+
+- **Done:** ADR-067, on the local branch `typescript-servers`.
+- **The first try, without touching the tool:** 18 of 68 pages in three apps; the fourth wasn't recognised. 9 of those 18 were wrong (the layout was missing).
+- **After the fixes:** Skyport 35 of 42, UniFi Voucher 6 of 11, TradeByte 10 of 13, DynamoDB Admin 0 of 7. Our own test apps are the same in Chrome as before.
+- **Not verified then:** the four apps weren't started or compared in Chrome (two were later, see above).
+- **TS concepts:** `Readonly<Record<Taken, RegExp>>` (a table with exactly these keys), a type for a package without types (`declare module`, `vendor/express-ejs-layouts.d.ts`), `Parameters<typeof f>[1]`, a labelled tuple as a return type (`[taken: Node[], rest: Node[]]`).
+- **Tests:** 691 (394 core, 297 CLI), `npm run check`'s four parts green.
+- **Next task:** compare Skyport and TradeByte in Chrome, then release 0.1.4 (the developer approves). After that another unseen app: the first try is the score that counts.
+- **Recap question:** why did the proof say "equal" for TradeByte's pages while the app was broken?
+
+### 2026-12-31: Airlink Panel and a small shop
+
+- **Done:** ADR-064, 065 and 066, on the local branch `typescript-servers`. We fixed our tool, not the apps.
+- **Airlink Panel 2.0.0-rc1** (version 3 has no EJS any more): routes found 0 → 154, React pages 6 → 66 of 87. In Chrome 79 of 86 steps are the same, on desktop and on a phone size. The other 7: live CPU numbers, whether you count as online yourself right after a click, and `/credits` (the old page never finishes loading without internet).
+- **Still EJS in Airlink (21):** 7 call a function that Airlink itself doesn't have, 8 send page data into a server function, 2 use a `Set`, 2 include a file that's missing, 1 has code after its HTML in a loop, 1 has broken quotes in a `style`.
+- **A small shop (MongoDB):** 8 of 8 pages React, 14 of 18 steps the same. Three are 5 pixels off (ADR-020's spaces), one is a hover colour.
+- **Earlier apps again:** 13 of ours look the same in Chrome. StreamFlow 24 of 25 steps (23 before). DVinyl 25 of 28: a random id, a colour that fades in, and a scroll of 15 pixels when the robot clicks before the styles are there. Settled, every element of that page is in the same place.
+- **Not tested:** the "Commerce" app with 97 templates from the list. We couldn't find it; the shop above is another one. Moda needs SQL Server.
+- **TS concepts:** `obj.element ??= new Facts()` (make it once, and the type is no longer `undefined`), a function as a parameter with a default (`fields: (a: Shape, b: Shape) => Shape = mergeShapes`), an optional callback (`repair?: (issue: Issue) => void`), `ReturnType<typeof folderLoaders>`.
+- **Tests:** 673 (382 core, 291 CLI).
+- **Next task:** release as 0.1.4 (the developer approves). Later: `Set` in page data, code after HTML in a loop.
+- **Recap question:** the page reads `process.env.SITE_NAME`. Why doesn't the server simply send all of `process.env` to the browser?
+
+### 2026-12-31: `t()` and other functions that stay on the server
+
+- **Done:** ADR-062 and ADR-063, on the local branch `typescript-servers`.
+- **How it works:** the server notes what `t("login.title")` answered while it renders the EJS page, and sends those answers. The React page looks them up. The function and the language files stay on the server.
+- **Safety rule:** page data only goes into translation functions. `gravatar(user.email)` keeps its page EJS, because the browser would need the address.
+- **Results in Chrome:** an app with the real i18next (English and German): 12 of 12 steps the same on Vite and on Next.js. DVinyl: 6 of 33 pages are React (0 before), 26 of 28 steps the same.
+- **Found on the way:** a quick click on "Sign in" could put the password in the address, because the page's script wasn't ready. Clicks wait for the scripts now. 0.1.3 on npm still has this.
+- **TS concepts:** `declare global { interface Window }`, a function's own source with `toString()`, `Parameters<SendPage>[0]`.
+- **Tests:** 644, `npm run check` green.
+- **Next task:** release as 0.1.4 (the developer approves). Later: functions that give a list or an object (`registry.getAll()`), and `this.app = express()` in a class.
+
+### 2026-12-31: servers written in TypeScript, DVinyl
+
+- **Done:** 0.1.3 is on npm. ADR-061, on the local branch `typescript-servers`.
+- **Results in Chrome:** DVinyl (381 TypeScript files, SQLite, seven languages) converted and started with its own `npm start`: 23 of 24 steps the same as the original, including setup, login and settings. The other one has a random id made by DVinyl. `tsc` finds 0 errors with our line in it.
+- **But:** 0 of its 33 pages are React. They all call functions that only exist on the server, mostly `t()` for translations, so they stay EJS.
+- **A small TypeScript shop we wrote:** 3 of 3 pages React, the same in Chrome, also compiled with `tsc` and started with `node dist/app.js`.
+- **JavaScript apps:** eight converted again, the same page code as before.
+- **TS concepts:** `ts.createSourceFile` with a visitor for edits, type guards from the compiler (`ts.isExportAssignment`), `.d.cts` with `export =` and a merged namespace, a function type as a parameter (`textOf: (n: AnyNode) => string | undefined`).
+- **Tests:** 625, `npm run check` green.
+- **Next task:** `t()` and other server functions in React pages: send the answers the EJS page got, not the function.
+
 ### 2026-12-31: real apps we didn't write, StreamFlow first
 
 - **Done:** ADR-058, ADR-059 and ADR-060. 0.1.2 is on npm.

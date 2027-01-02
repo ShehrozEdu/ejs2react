@@ -5,24 +5,34 @@
 // renders it as before, and one bad page can't break the app's build. What
 // ejs2react made of it is still written, as a draft outside the app.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { opaqueFields } from "@ejs2react/core";
-import { typecheckFiles } from "../typecheck";
+import { relaxTypes } from "../relax-types";
 import { pageOutput } from "./generate";
-import { helperProps } from "./report";
+import { serverFunctions } from "./answers";
 import type { AppScan } from "./scan";
 import type { Kept, PageResult } from "./views";
 
-/** The same pages, with `keep` set on those that must stay EJS. */
-export function gatePages(
+/**
+ * The same pages, with `keep` set on those that must stay EJS. Type errors
+ * that are only about types are repaired in the pages' code (relax-types.ts).
+ */
+export async function gatePages(
   pages: readonly PageResult[],
   scan: AppScan,
-): PageResult[] {
-  const typeErrors = checkTypes(pages, scan);
-  return pages.map((page) => {
-    if (page.status !== "converted") return page;
+): Promise<PageResult[]> {
+  const { typeErrors, repaired } = await checkTypes(pages, scan);
+  return pages.map((before) => {
+    if (before.status !== "converted") return before;
+    const page = withCode(before, scan, repaired);
     const keep = keepReason(page, scan, typeErrors.get(page.template) ?? []);
     return keep ? { ...page, keep } : page;
   });
@@ -33,11 +43,23 @@ function keepReason(
   scan: AppScan,
   typeErrors: readonly string[],
 ): Kept | undefined {
-  const helpers = helperProps(page.result.props, scan.helpers);
-  if (helpers.length > 0)
+  const stuck = serverFunctions(
+    page.template,
+    page.result.props,
+    scan.helpers,
+  ).filter((f) => f.problem !== undefined);
+  const [first] = stuck;
+  if (first)
     return {
       why: "helpers",
-      detail: `it calls ${helpers.map((h) => `${h}()`).join(", ")}, which only exist${helpers.length === 1 ? "s" : ""} on the server`,
+      detail: `it calls ${first.path}(), ${first.problem ?? ""}${
+        stuck.length > 1
+          ? ` (also: ${stuck
+              .slice(1)
+              .map((f) => `${f.path}()`)
+              .join(", ")})`
+          : ""
+      }`,
     };
   const [opaque] = opaqueFields(page.result.props);
   if (opaque)
@@ -47,21 +69,53 @@ function keepReason(
     };
   if (page.result.report && !page.result.report.verified)
     return { why: "different", detail: "it isn't proven to render the same" };
-  const [first] = typeErrors;
-  if (first !== undefined)
+  const [typeError] = typeErrors;
+  if (typeError !== undefined)
     return {
       why: "types",
-      detail: `its code has ${typeErrors.length} type error${typeErrors.length === 1 ? "" : "s"}: ${first}`,
+      detail: `its code has ${typeErrors.length} type error${typeErrors.length === 1 ? "" : "s"}: ${typeError}`,
     };
   return undefined;
 }
 
+/** Repaired modules: their code, and how many values became `any`. */
+type Repaired = ReadonlyMap<string, { code: string; casts: number }>;
+
+/** The page with the repaired code in it, and a warning for each `any`. */
+function withCode(
+  page: Extract<PageResult, { status: "converted" }>,
+  scan: AppScan,
+  repaired: Repaired,
+): Extract<PageResult, { status: "converted" }> {
+  const modules = pageOutput(page, scan)?.files ?? [];
+  const warnings = [...page.result.warnings];
+  // the same files, in the same order (see pageOutput)
+  const files = page.result.files.map((f, i) => {
+    const fixed = repaired.get(modules[i]?.module ?? "");
+    if (!fixed) return f;
+    if (fixed.casts > 0)
+      warnings.push({
+        code: "LOOSE_TYPE",
+        message: `${fixed.casts === 1 ? "One value is" : `${fixed.casts} values are`} written \`as any\` in ${f.module}.tsx: the template uses them in a way strict TypeScript doesn't accept. What the page does is the same.`,
+        file: f.template,
+      });
+    return { ...f, component: { ...f.component, code: fixed.code } };
+  });
+  return { ...page, result: { ...page.result, files, warnings } };
+}
+
 /** Type-check every page at once; template → its errors (its partials' too). */
-function checkTypes(
+async function checkTypes(
   pages: readonly PageResult[],
   scan: AppScan,
-): Map<string, string[]> {
+): Promise<{ typeErrors: Map<string, string[]>; repaired: Repaired }> {
   const out = new Map<string, string[]>();
+  const repaired = new Map<string, { code: string; casts: number }>();
+  const moduleOf = (path: string): string =>
+    relative(dir, path)
+      .split(sep)
+      .join("/")
+      .replace(/\.tsx$/, "");
   const usedBy = new Map<string, string[]>(); // module → the pages it's in
   const dir = mkdtempSync(join(tmpdir(), "ejs2react-types-"));
   try {
@@ -77,13 +131,16 @@ function checkTypes(
         writeFileSync(path, code);
       }
     }
-    if (written.size === 0) return out;
-    for (const issue of typecheckFiles([...written])) {
+    if (written.size === 0) return { typeErrors: out, repaired };
+    const { issues, changed } = await relaxTypes([...written]);
+    for (const [path, casts] of changed)
+      repaired.set(moduleOf(path), {
+        code: readFileSync(path, "utf8"),
+        casts,
+      });
+    for (const issue of issues) {
       if (issue.file === undefined) continue; // no React types to check with
-      const module = relative(dir, issue.file)
-        .split(sep)
-        .join("/")
-        .replace(/\.tsx$/, "");
+      const module = moduleOf(issue.file);
       const text = `${module}.tsx:${issue.loc?.line ?? 0} ${issue.message}`;
       for (const template of usedBy.get(module) ?? [])
         out.set(template, [...(out.get(template) ?? []), text]);
@@ -91,5 +148,5 @@ function checkTypes(
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return out;
+  return { typeErrors: out, repaired };
 }

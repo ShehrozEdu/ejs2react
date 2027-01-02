@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseTemplate } from "../parsers/parse";
+import { makeDatasets } from "../testdata/make";
 import { inferProps } from "./infer";
 import {
   mergeInferred,
@@ -13,6 +14,13 @@ function props(source: string): string {
   const r = parseTemplate(source);
   if (!r.ok) throw new Error(r.error.message);
   return printShape(inferProps(r.value));
+}
+
+/** One set of the test data a page's types give. */
+function testData(source: string, name: string): unknown {
+  const r = parseTemplate(source);
+  if (!r.ok) throw new Error(r.error.message);
+  return makeDatasets(inferProps(r.value)).find((d) => d.name === name)?.data;
 }
 
 const lines = (...l: string[]): string =>
@@ -405,4 +413,138 @@ describe("mergeInferred", () => {
       kind: "unknown",
     });
   });
+});
+
+it("a key of an object the template wrote is text, also when it's tested", () => {
+  expect(
+    props(
+      "<% if (error) { const texts = { a: 'x' }; %><%= texts[error] || 'y' %><% } %>",
+    ),
+  ).toBe(lines("error?: string | number;"));
+});
+
+describe("the data's own functions (ADR-062)", () => {
+  const typeOf = (source: string, name = "t"): Inferred | undefined => {
+    const r = parseTemplate(source);
+    if (!r.ok) throw new Error(r.error.message);
+    return inferProps(r.value)[name]?.type;
+  };
+
+  it("only what the template says goes in", () => {
+    expect(
+      typeOf(
+        "<%= t('a') %><%= t(`b`, { n: 1, list: ['x', -2] }, undefined) %>",
+      ),
+    ).toEqual({ kind: "function", result: { kind: "printable" } });
+  });
+
+  it("something from the data goes in, directly or through a variable", () => {
+    for (const code of [
+      "t(user.email)",
+      "t('kind.' + x)",
+      "t('n', { count: list.length })",
+      "t(`a${x}`)",
+      "t(...xs)",
+      "t(other())",
+    ])
+      expect(typeOf(`<%= ${code} %>`), code).toMatchObject({
+        takesData: true,
+      });
+    expect(
+      typeOf("<% const e = 'x' + user.email; %><%= t(e) %>"),
+    ).toMatchObject({ takesData: true });
+  });
+
+  it("knows what the page does with the result", () => {
+    expect(typeOf("<% if (t('a')) { %>b<% } %>")).toEqual({
+      kind: "function",
+      result: { kind: "boolean" },
+    });
+    expect(
+      typeOf("<% t().forEach(x => { %><%= x.name %><% }) %>"),
+    ).toMatchObject({ result: { kind: "array" } });
+    expect(typeOf("<% const c = t('dark'); %><%= c.color %>")).toMatchObject({
+      result: { kind: "object" },
+    });
+    expect(typeOf("<%= i18n.t('a') %>", "i18n")).toMatchObject({
+      fields: {
+        t: { type: { kind: "function", result: { kind: "printable" } } },
+      },
+    });
+  });
+
+  it("a value inside { … } is given to the function as it is", () => {
+    expect(typeOf("<%= t('hi', { name: user.name }) %>", "user")).toMatchObject(
+      {
+        fields: {
+          name: { type: { kind: "printable", opaque: "t", used: true } },
+        },
+      },
+    );
+  });
+});
+
+it("a running total: what's added is a number", () => {
+  expect(
+    props(
+      "<% let total = 0; for (const i of cart) { %><%= i.price %><% total += i.price; } %><%= total %>",
+    ),
+  ).toBe(lines("cart: {", "  price: number;", "}[];"));
+});
+
+describe("text that looks like something else", () => {
+  it("slice next to charAt, or printed: text", () => {
+    expect(
+      props("<%= s.name.charAt(0).toUpperCase() + s.name.slice(1) %>"),
+    ).toBe(lines("s: {", "  name: string;", "};"));
+    expect(props("<%= title.slice(0, 10) %>")).toBe(lines("title: string;"));
+  });
+
+  it("slice of a list stays a list", () => {
+    expect(props("<% xs.slice(0, 3).forEach(x => { %><%= x.t %><% }) %>")).toBe(
+      lines("xs: {", "  t: string | number;", "}[];"),
+    );
+  });
+
+  it("encodeURIComponent takes text or a number", () => {
+    expect(props('<a href="/s?q=<%= encodeURIComponent(q) %>">x</a>')).toBe(
+      lines("q: string | number;"),
+    );
+  });
+
+  it("JSON.parse(x): text, and what it holds is known", () => {
+    const source =
+      "<% let xs = []; try { xs = JSON.parse(s.list); } catch {} %><% xs.forEach(x => { %><%= x.name.trim() %><% }) %>";
+    expect(props(source)).toContain("list: string;");
+    expect(testData(source, "single")).toEqual({
+      s: { list: '[{"name":"name"}]' },
+    });
+  });
+});
+
+it("one item of a list: at(), pop()", () => {
+  expect(props("<% const l = xs.at(-1); %><%= l.t %>")).toBe(
+    lines("xs: {", "  t: string | number;", "}[];"),
+  );
+  expect(props("<%= xs.pop().t %>")).toContain("t: string | number;");
+});
+
+it("a function's list: what the page reads of it is known", () => {
+  expect(
+    props("<% menu().filter(m => m.on).forEach(m => { %><%= m.t %><% }) %>"),
+  ).toContain("menu: (...args: any[]) => {");
+});
+
+it("a condition with one value from the data stands for it", () => {
+  expect(
+    props(
+      "<% const xs = ui ? ui.menu() : []; xs.filter(m => m.on).forEach(m => { %><%= m.t %><% }) %>",
+    ),
+  ).toMatch(/menu: \(\.\.\.args: any\[\]\) => \{\s+on: boolean;\s+t: string/);
+});
+
+it("sort((a, b) => …): both are items of the list", () => {
+  expect(props("<%= xs.sort((a, b) => a.n - b.n).length %>")).toBe(
+    lines("xs: {", "  n: number;", "}[];"),
+  );
 });

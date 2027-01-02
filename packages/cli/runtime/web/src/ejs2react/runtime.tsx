@@ -21,17 +21,18 @@ import {
   useLocation,
   useNavigate,
 } from "react-router";
+import { parsePage, readAnswers, withAnswers, type Answers } from "./answers";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
-  | { kind: "string"; oneOf?: readonly string[] }
+  | { kind: "string"; oneOf?: readonly string[]; text?: boolean }
   | { kind: "number" }
   | { kind: "boolean" }
-  | { kind: "printable"; opaque?: string; used?: boolean }
+  | { kind: "printable"; opaque?: string; used?: boolean; text?: boolean }
   | { kind: "date" }
-  | { kind: "function" }
+  | { kind: "function"; result?: Inferred; takesData?: boolean }
   | { kind: "array"; of: Inferred; whole?: boolean }
   // A copy of core's Inferred type. orString: may also be a plain string;
   // index: the values of any key (a lookup table, counts[c.slug]);
@@ -65,6 +66,8 @@ type Page =
       kind: "view";
       view: string;
       data: Record<string, unknown>;
+      /** What its server-only functions gave (answers.ts). */
+      answers: Answers | undefined;
       status: number;
     }
   /** Not a page: res.send(html), an error page, plain text. */
@@ -112,6 +115,7 @@ async function request(url: string, init?: RequestInit): Promise<Answer> {
       kind: "view",
       view: json.view,
       data: json.data,
+      answers: readAnswers(json.answers),
       status: res.status,
     };
   if (
@@ -150,6 +154,7 @@ function takeInlinePage(url: string): Page | undefined {
     kind: "view",
     view: json.view,
     data: json.data,
+    answers: readAnswers(json.answers),
     status: typeof json.status === "number" ? json.status : 200,
   };
 }
@@ -375,13 +380,8 @@ function CurrentPage({ views, helpers }: AppProps) {
   // and defaultChecked again. It's the key of the navigation that loaded
   // this data, not the current one: while the next page loads, the old one
   // stays as it is, and then the new data gets new inputs.
-  return (
-    <Component
-      key={shown.key}
-      {...helpers}
-      {...reviveFields(page.data, entry.props)}
-    />
-  );
+  const props = { ...helpers, ...reviveFields(page.data, entry.props) };
+  return <Component key={shown.key} {...withAnswers(props, page.answers)} />;
 }
 
 /**
@@ -512,7 +512,7 @@ function revive(
 
 function parseJson(text: string): unknown {
   try {
-    return JSON.parse(text);
+    return parsePage(text);
   } catch {
     return undefined;
   }

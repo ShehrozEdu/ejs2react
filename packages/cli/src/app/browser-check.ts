@@ -24,6 +24,7 @@ import {
   type Result,
 } from "@ejs2react/core";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { isTypeScript } from "./typescript";
 
 // ── comparing (pure) ─────────────────────────────────────────────────────────
 
@@ -291,11 +292,20 @@ export async function startServer(o: {
   const env: NodeJS.ProcessEnv = { ...process.env, EJS2REACT_PORT: `${port}` };
   if (o.mode === "original") env.EJS2REACT_MODE = "original";
   else delete env.EJS2REACT_MODE;
-  const child = spawn(process.execPath, ["--require", o.hook, o.entry], {
-    cwd: o.cwd,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = spawn(
+    process.execPath,
+    [
+      "--require",
+      o.hook,
+      ...(isTypeScript(o.entry) ? ["--import", "tsx"] : []),
+      o.entry,
+    ],
+    {
+      cwd: o.cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   let output = "";
   const collect = (chunk: Buffer) => {
     output += chunk.toString();

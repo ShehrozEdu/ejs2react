@@ -6,7 +6,7 @@
 // one chunk to the next. Each control-flow branch gets its own element stack:
 // an element must open and close inside the same branch (UNBALANCED_HTML).
 
-import { parseExpressionAt } from "acorn";
+import { parseExpressionAt, type AnyNode } from "acorn";
 import { decodeHTMLAttribute } from "entities";
 import { allOf, asTest, templateLiteral } from "../../ir/expressions";
 import type { Attr, AttrPart, Loc, Node } from "../../ir/types";
@@ -17,6 +17,7 @@ import type { Flow } from "../ejs/blocks";
 import type { EjsToken } from "../ejs/tokenize";
 import { parseIncludeCall } from "../include";
 import type { Locator } from "../locate";
+import { mergeShapes } from "./shapes";
 
 const VOID = new Set([
   "area",
@@ -101,6 +102,47 @@ const CLOSES_P = new Set([
   "ul",
 ]);
 
+/** Their closing tag does nothing either when none of them is open. */
+const IGNORED_ENDS: ReadonlySet<string> = new Set([
+  "a",
+  "b",
+  "button",
+  "em",
+  "i",
+  "label",
+  "li",
+  "small",
+  "span",
+  "strong",
+]);
+
+/**
+ * Block elements browsers treat alike when one is closed too often (ignored)
+ * or not at all (closed with the element around it). Others have rules of
+ * their own (`</p>` alone makes a paragraph, a `<b>` goes on in the next
+ * element): those stay an error.
+ */
+const PLAIN_BLOCKS: ReadonlySet<string> = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "center",
+  "details",
+  "div",
+  "dl",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "header",
+  "main",
+  "nav",
+  "ol",
+  "section",
+  "ul",
+]);
+
 type State =
   | "data"
   | "tagName"
@@ -121,16 +163,106 @@ type State =
 type Element = NodeOf<"element">;
 type OutputToken = Extract<EjsToken, { kind: "output" }>;
 type IfFlow = Extract<Flow, { kind: "if" }>;
+type LoopFlow = Extract<Flow, { kind: "loop" }>;
+/** Stands for output number n in an attribute's name while it's read. */
+const nameMark = (n: number): string => `\uE000${n}\uE001`;
+const NAME_MARK = /\uE000(\d+)\uE001/;
+/** The names React takes as they are; `class` and others it renames. */
+const PLAIN_NAME = /^(data|aria)-/i;
 const isLetter = (c: string | undefined): boolean =>
   c !== undefined && /[A-Za-z]/.test(c);
 const isSpace = (c: string): boolean => /\s/.test(c);
+
+/** Told about each mistake that was read as a browser reads it. */
+type Repair = (issue: Issue) => void;
 
 export function buildTree(
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
   locate: Locator,
+  repair?: Repair,
 ): Result<Node[], Issue> {
-  return buildSequence(flows, tokens, locate, false, true);
+  if (!repair) return buildSequence(flows, tokens, locate, false, true);
+  const read = (answers: Answers): Attempt => {
+    const repairs: Issue[] = [];
+    const tree = buildSequence(
+      flows,
+      tokens,
+      locate,
+      false,
+      true,
+      (issue) => repairs.push(issue),
+      answers,
+    );
+    return { tree, repairs };
+  };
+  let result = read(new Map());
+  if (!result.tree.ok && result.tree.error.code === "UNBALANCED_HTML") {
+    const open = openIfs(flows, tokens, locate);
+    if (open.length > 0 && open.length <= MAX_OPEN_IFS) {
+      const both = bothShapes(open, new Map(), read);
+      // another mistake, in a shape that's fine itself: that one says more
+      if (both.tree.ok || both.tree.error.code !== "UNBALANCED_HTML")
+        result = both;
+    }
+  }
+  const said = new Set<string>();
+  for (const issue of result.repairs) {
+    const text = `${issue.message} ${issue.loc?.start ?? ""}`;
+    if (!said.has(text)) repair(issue);
+    said.add(text);
+  }
+  return result.tree;
+}
+
+/** An `if` read as if we knew which way it goes (see shapes.ts). */
+type Answers = ReadonlyMap<Flow, boolean>;
+type Attempt = { tree: Result<Node[], Issue>; repairs: Issue[] };
+/** Each one doubles the number of times the page is read. */
+const MAX_OPEN_IFS = 3;
+
+/** The page's own ifs that open an element for others to close, or close one. */
+function openIfs(
+  flows: readonly Flow[],
+  tokens: readonly EjsToken[],
+  locate: Locator,
+): { flow: IfFlow; issue: Issue }[] {
+  return flows.flatMap((flow) => {
+    if (flow.kind !== "if") return [];
+    for (const branch of [flow.then, flow.else ?? []]) {
+      const alone = buildSequence(branch, tokens, locate, false, false);
+      if (!alone.ok && alone.error.code === "UNBALANCED_HTML")
+        return [{ flow, issue: alone.error }];
+    }
+    return [];
+  });
+}
+
+/** Read the page for each way these ifs can go, and put the trees together. */
+function bothShapes(
+  open: readonly { flow: IfFlow; issue: Issue }[],
+  answers: Answers,
+  read: (answers: Answers) => Attempt,
+): Attempt {
+  const [first, ...rest] = open;
+  if (!first) return read(answers);
+  const { flow, issue } = first;
+  const yes = bothShapes(rest, new Map(answers).set(flow, true), read);
+  if (!yes.tree.ok) return yes;
+  const no = bothShapes(rest, new Map(answers).set(flow, false), read);
+  if (!no.tree.ok) return no;
+  return {
+    tree: ok(mergeShapes(flow.test, yes.tree.value, no.tree.value)),
+    repairs: [
+      {
+        code: "REPAIRED_HTML",
+        message: `An element opens or closes in \`if (${flow.test})\` and not outside it. The page has two shapes, and the React page has both. Check whether a closing tag is missing here.`,
+        loc: issue.loc ?? flow.loc,
+      },
+      ...yes.repairs,
+      ...no.repairs,
+    ],
+  };
 }
 
 function buildSequence(
@@ -139,9 +271,12 @@ function buildSequence(
   locate: Locator,
   inSvg: boolean,
   isRoot: boolean,
+  /** Only for the top level: elsewhere the end tag may belong outside. */
+  repair?: Repair,
+  answers?: Answers,
 ): Result<Node[], Issue> {
-  const b = new SequenceBuilder(tokens, locate, inSvg);
-  const fed = feed(b, flows, tokens);
+  const b = new SequenceBuilder(tokens, locate, inSvg, repair);
+  const fed = feed(b, flows, tokens, answers);
   return fed.ok ? b.finish(isRoot) : fed;
 }
 
@@ -150,6 +285,7 @@ function feed(
   b: SequenceBuilder,
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
+  answers?: Answers,
 ): Result<undefined, Issue> {
   for (const f of flows) {
     switch (f.kind) {
@@ -171,6 +307,12 @@ function feed(
           break;
         }
         if (!b.beforeBlock(f.loc)) break;
+        const answer = answers?.get(f);
+        if (answer !== undefined) {
+          const fed = feed(b, answer ? f.then : (f.else ?? []), tokens);
+          if (!fed.ok) return fed;
+          break;
+        }
         const then = b.block(f.then);
         if (!then.ok) return then;
         const node: Node = {
@@ -188,6 +330,10 @@ function feed(
         break;
       }
       case "loop": {
+        if (b.isBetweenAttrs()) {
+          b.loopAttrs(f);
+          break;
+        }
         if (!b.beforeBlock(f.loc)) break;
         const body = b.block(f.body);
         if (!body.ok) return body;
@@ -233,14 +379,22 @@ class SequenceBuilder {
   private attrStart = 0;
   private attrParts: AttrPart[] | null = null; // null = no `=` (boolean attr)
   private attrText = "";
+  /** Output in the name of the attribute being read. */
+  private nameParts: string[] = [];
+  /** Attributes with output in their name → `[name]: value`. */
+  private readonly entries = new Map<Attr, string>();
   private rawTag = "";
   /** An if just wrote attributes: what follows must not continue the last one. */
   private afterIf = false;
+
+  /** Open when </body> came: closed at the end, and reported already. */
+  private readonly ended = new Set<Node>();
 
   constructor(
     private readonly tokens: readonly EjsToken[],
     private readonly locate: Locator,
     private readonly svgBase: boolean,
+    private readonly repair?: Repair,
   ) {}
 
   inSvg(): boolean {
@@ -304,6 +458,57 @@ class SequenceBuilder {
     }
     this.addConditionalAttrs(attrs, f.loc.start);
     this.afterIf = open;
+  }
+
+  isBetweenAttrs(): boolean {
+    return this.state === "beforeAttrName" || this.state === "afterAttrName";
+  }
+
+  /**
+   * A loop between the attributes of a tag, that writes data-… attributes:
+   * `<% keys.forEach(k => { %> data-<%= k.id %>="<%= k.name %>" <% }) %>`.
+   */
+  loopAttrs(f: LoopFlow): void {
+    const inner = new SequenceBuilder(this.tokens, this.locate, this.inSvg());
+    inner.state = "beforeAttrName";
+    const fed = feed(inner, f.body, this.tokens);
+    if (!fed.ok) {
+      this.error ??= fed.error;
+      return;
+    }
+    const read = inner.attributesOnly();
+    const entries = read?.attrs.map((a) =>
+      a.when === undefined ? inner.entryOf(a) : undefined,
+    );
+    if (!read || read.open || !entries?.length || entries.includes(undefined)) {
+      this.fail(
+        "UNSUPPORTED_EJS_POSITION",
+        'A loop inside an HTML tag can only write whole data-… or aria-… attributes, like `data-<%= key %>="<%= value %>"`. Other loops there can\'t become JSX yet.',
+        f.loc,
+      );
+      return;
+    }
+    const list = f.iterates ? `Array.from(${f.list})` : `(${f.list})`;
+    const item = f.index === undefined ? f.item : `${f.item}, ${f.index}`;
+    const each = `map((${item}) => ({ ${entries.join(", ")} }))`;
+    if (this.state === "afterAttrName") this.endAttr(f.loc.start);
+    this.state = "beforeAttrName";
+    this.attrs.push({
+      name: read.attrs.map((a) => a.name).join(" "),
+      value: null,
+      // HTML keeps the first of two with one name, an object the last
+      spread: `Object.assign({}, ...${list}.${each}.reverse())`,
+      loc: f.loc,
+    });
+  }
+
+  /** An attribute as `name: value` in an object, if React renames nothing. */
+  private entryOf(a: Attr): string | undefined {
+    const known = this.entries.get(a);
+    if (known !== undefined) return known;
+    return PLAIN_NAME.test(a.name) && a.spread === undefined
+      ? `${JSON.stringify(a.name)}: ${templateLiteral(a.value ?? [])}`
+      : undefined;
   }
 
   /** What a branch inside a tag held, if that was only whole attributes. */
@@ -616,7 +821,7 @@ class SequenceBuilder {
       case "beforeAttrName":
       case "afterAttrName": {
         // `<option <%= sel ? "selected" : "" %>>`
-        const attrs = ternaryAttrs(t);
+        const attrs = ternaryAttrs(written(t, this.tokens));
         if (attrs) {
           this.addConditionalAttrs(attrs, t.loc.start);
           return;
@@ -628,10 +833,22 @@ class SequenceBuilder {
         );
         return;
       }
+      case "attrName":
+        // `data-<%= key %>="…"`
+        if (PLAIN_NAME.test(this.attrName)) {
+          this.attrName += nameMark(this.nameParts.length);
+          this.nameParts.push(expr.code);
+          return;
+        }
+        this.fail(
+          "UNSUPPORTED_EJS_POSITION",
+          "An attribute's name can only come from EJS after data- or aria-, like `data-<%= key %>=\"x\"`. Others can't become JSX yet.",
+          t.loc,
+        );
+        return;
       case "tagName":
       case "endTagName":
       case "afterEndTagName":
-      case "attrName":
       case "selfClosing":
         this.fail(
           "UNSUPPORTED_EJS_POSITION",
@@ -722,7 +939,15 @@ class SequenceBuilder {
     this.flushText(this.textStart + this.text_.length);
     while (this.stack.length > 0) {
       const top = this.stack.pop();
-      if (top && !OPTIONAL_END.has(top.tag)) {
+      if (top && !OPTIONAL_END.has(top.tag) && !this.ended.has(top)) {
+        if (
+          this.repaired(
+            top.tag,
+            `<${top.tag}> is never closed: browsers close it at the end of the page.`,
+            top.loc,
+          )
+        )
+          continue;
         return err({
           code: "UNBALANCED_HTML",
           message: isRoot
@@ -792,7 +1017,18 @@ class SequenceBuilder {
 
     let i = this.stack.length - 1;
     while (i >= 0 && this.stack[i]?.tag !== tag) i--;
+    // </body> came already, with elements in it still open
+    if (tag === "html" && this.ended.size > 0) return;
     if (i < 0) {
+      if (
+        this.repaired(
+          tag,
+          `</${tag}> closes nothing: there is one too many, or an opening <${tag}> is missing. Browsers ignore it, and so does the React page.`,
+          loc,
+          IGNORED_ENDS,
+        )
+      )
+        return;
       this.fail(
         "UNBALANCED_HTML",
         `</${tag}> has no matching <${tag}> in the same block. JSX needs each element to open and close in the same if/loop block (or the same file).`,
@@ -802,16 +1038,61 @@ class SequenceBuilder {
     }
     const stillOpen = this.stack
       .slice(i + 1)
-      .find((e) => !OPTIONAL_END.has(e.tag));
-    if (stillOpen) {
+      .filter((e) => !OPTIONAL_END.has(e.tag));
+    const [first] = stillOpen;
+    // `<div> </body> <script>`: the div stays open until the page's very end,
+    // so what comes after </body> goes in it
+    if (
+      first &&
+      tag === "body" &&
+      stillOpen.every(
+        (e) =>
+          PLAIN_BLOCKS.has(e.tag) &&
+          this.repaired(
+            e.tag,
+            `<${e.tag}> is never closed: browsers close it at the end of the page, and so does the React page.`,
+            e.loc,
+          ),
+      )
+    ) {
+      for (const e of this.stack) this.ended.add(e);
+      return;
+    }
+    if (
+      first &&
+      PLAIN_BLOCKS.has(tag) &&
+      stillOpen.every((e) => PLAIN_BLOCKS.has(e.tag)) &&
+      this.repaired(
+        first.tag,
+        `<${first.tag}> is never closed: browsers close it at the </${tag}> on line ${loc.line}, and so does the React page.`,
+        first.loc,
+      )
+    ) {
+      this.stack.length = i;
+      return;
+    }
+    if (first) {
       this.fail(
         "UNBALANCED_HTML",
-        `</${tag}> closes <${tag}>, but <${stillOpen.tag}> (line ${stillOpen.loc.line}) is still open.`,
+        `</${tag}> closes <${tag}>, but <${first.tag}> (line ${first.loc.line}) is still open.`,
         loc,
       );
       return;
     }
     this.stack.length = i;
+  }
+
+  /** Whether this mistake is one browsers have a simple rule for. */
+  private repaired(
+    tag: string,
+    message: string,
+    loc: Loc,
+    also?: ReadonlySet<string>,
+  ): boolean {
+    if (!this.repair || !(PLAIN_BLOCKS.has(tag) || also?.has(tag)))
+      return false;
+    this.repair({ code: "REPAIRED_HTML", message, loc });
+    return true;
   }
 
   // ── attributes ───────────────────────────────────────────────────────────
@@ -842,11 +1123,31 @@ class SequenceBuilder {
     if (this.attrParts !== null && this.attrText !== "") {
       this.attrParts.push({ kind: "text", value: this.attrText });
     }
-    this.attrs.push({
-      name: this.attrName,
-      value: this.attrParts,
-      loc: this.locate(this.attrStart, end),
-    });
+    const loc = this.locate(this.attrStart, end);
+    if (this.nameParts.length === 0)
+      this.attrs.push({ name: this.attrName, value: this.attrParts, loc });
+    else {
+      const name = this.attrName.split(NAME_MARK).map((x, i): AttrPart =>
+        i % 2 === 0
+          ? { kind: "text", value: x }
+          : {
+              kind: "expr",
+              code: this.nameParts[Number(x)] ?? "",
+              escaped: true,
+            },
+      );
+      const [key, value] = [name, this.attrParts ?? []].map(templateLiteral);
+      const entry = `[${key ?? ""}]: ${value ?? ""}`;
+      const attr: Attr = {
+        name: this.attrName.replace(new RegExp(NAME_MARK, "g"), "…"),
+        value: null,
+        spread: `{ ${entry} }`,
+        loc,
+      };
+      this.entries.set(attr, entry);
+      this.attrs.push(attr);
+      this.nameParts = [];
+    }
     this.attrText = "";
     this.attrParts = null;
   }
@@ -890,8 +1191,30 @@ function startsWithSpace(
 }
 
 /**
+ * `<% let checked = on ? "checked" : "" %> <input <%= checked %>>`: the tag as
+ * if it said what the variable is. Only when it's set once.
+ */
+function written(t: OutputToken, tokens: readonly EjsToken[]): OutputToken {
+  const name = t.code.trim();
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return t;
+  const set = new RegExp(
+    `(?<![\\w$.])${name.replaceAll("$", "\\$")}\\s*=(?!=)`,
+  );
+  const code = tokens.flatMap((x) =>
+    x.kind === "scriptlet" && set.test(x.code) ? [x.code] : [],
+  );
+  const [only] = code;
+  if (only === undefined || code.length > 1) return t;
+  const value = /^\s*(?:let|const|var)\s+[\w$]+\s*=\s*([^;]+?);?\s*$/.exec(
+    only,
+  );
+  return value?.[1] === undefined ? t : { ...t, code: value[1] };
+}
+
+/**
  * `<%= c ? "checked" : "" %>` between attributes → [checked when c].
- * Both branches must be string literals holding fixed attributes (or "").
+ * Both branches must be text with attributes in it (or ""). The values may come
+ * from the data: `<%- url ? `href="${url}"` : "" %>`.
  */
 function ternaryAttrs(t: OutputToken): Attr[] | undefined {
   const code = t.code.trim();
@@ -901,6 +1224,11 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
   } catch {
     return undefined;
   }
+  // <%= "readonly" %>
+  if (ast.end === code.length && ast.type === "Literal")
+    return typeof ast.value === "string" && !/[&<>"']/.test(ast.value)
+      ? staticAttrs(ast.value)?.map((a) => ({ ...a, loc: t.loc }))
+      : undefined;
   if (ast.end !== code.length || ast.type !== "ConditionalExpression")
     return undefined;
   const test = code.slice(ast.test.start, ast.test.end);
@@ -910,11 +1238,15 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
     [ast.alternate, `!(${test})`],
   ] as const;
   for (const [branch, when] of branches) {
-    if (branch.type !== "Literal" || typeof branch.value !== "string")
-      return undefined;
+    const parts = textParts(branch, code);
+    if (!parts) return undefined;
     // <%= escapes its output: a quote in it would reach the page as &#34;
-    if (t.escaped && /[&<>"']/.test(branch.value)) return undefined;
-    const attrs = staticAttrs(branch.value);
+    if (
+      t.escaped &&
+      parts.some((p) => p.kind === "expr" || /[&<>"']/.test(p.value))
+    )
+      return undefined;
+    const attrs = fixedAttrs(parts);
     if (!attrs) return undefined;
     for (const a of attrs) out.push({ ...a, when, loc: t.loc });
   }
@@ -938,6 +1270,58 @@ function ternaryTexts(t: OutputToken): string[] | undefined {
 /** One attribute with an optional double-, single- or unquoted value. */
 const STATIC_ATTR =
   /^\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/;
+
+/** A string, or a template literal: its text and its values. */
+function textParts(n: AnyNode, code: string): AttrPart[] | undefined {
+  if (n.type === "Literal" && typeof n.value === "string")
+    return [{ kind: "text", value: n.value }];
+  if (n.type !== "TemplateLiteral") return undefined;
+  return n.quasis.flatMap((q, i): AttrPart[] => {
+    const e = n.expressions[i];
+    return [
+      { kind: "text", value: q.value.cooked ?? "" },
+      ...(e
+        ? [
+            {
+              kind: "expr" as const,
+              code: code.slice(e.start, e.end),
+              escaped: false,
+            },
+          ]
+        : []),
+    ];
+  });
+}
+
+/** `href="${url}" checked` → attributes; undefined when a name isn't fixed. */
+function fixedAttrs(
+  parts: readonly AttrPart[],
+): Omit<Attr, "loc">[] | undefined {
+  // a value stands in the text as one character no page uses
+  const HOLE = "\uE000";
+  const values = parts.filter((p) => p.kind === "expr");
+  const text = parts.map((p) => (p.kind === "text" ? p.value : HOLE)).join("");
+  const attrs = staticAttrs(text);
+  if (values.length === 0) return attrs;
+  let next = 0;
+  return attrs?.some((a) => a.name.includes(HOLE))
+    ? undefined
+    : attrs?.map((a) => ({
+        ...a,
+        value:
+          a.value?.flatMap((p): AttrPart[] =>
+            p.kind === "expr"
+              ? [p]
+              : p.value.split(HOLE).flatMap((value, i): AttrPart[] => {
+                  const hole = i > 0 ? values[next++] : undefined;
+                  return [
+                    ...(hole ? [hole] : []),
+                    ...(value === "" ? [] : [{ kind: "text" as const, value }]),
+                  ];
+                }),
+          ) ?? null,
+      }));
+}
 
 /** `checked title="x"` → attributes without EJS in them, or undefined. */
 function staticAttrs(text: string): Omit<Attr, "loc">[] | undefined {

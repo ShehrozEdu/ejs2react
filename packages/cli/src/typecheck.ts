@@ -1,7 +1,13 @@
 // Type-check generated TSX with the TypeScript compiler API (ts.createProgram).
 // A second layer of proof next to the verifier: the code must also compile.
 
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Issue } from "@ejs2react/core";
@@ -49,8 +55,37 @@ function findPackageFile(name: string, file: string): string | undefined {
   return undefined;
 }
 
-/** Type-check .tsx files already written to disk. Returns one issue per error. */
-export function typecheckFiles(paths: readonly string[]): Issue[] {
+/** Read before, and still the same: React's and the DOM's types are large. */
+const PARSED = new Map<string, { text: string; file: ts.SourceFile }>();
+
+function hostOf(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options, true);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, ...rest) => {
+    let text: string;
+    try {
+      text = readFileSync(name, "utf8");
+    } catch {
+      return undefined;
+    }
+    const known = PARSED.get(name);
+    if (known?.text === text) return known.file;
+    const file = read(name, ...rest);
+    // only libraries: a project's own files change, and their folders go
+    if (file && name.endsWith(".d.ts")) PARSED.set(name, { text, file });
+    return file;
+  };
+  return host;
+}
+
+/**
+ * Type-check .tsx files already written to disk. Returns one issue per error.
+ * `only`: look for errors in these alone (the others are still read).
+ */
+export function typecheckFiles(
+  paths: readonly string[],
+  only?: readonly string[],
+): Issue[] {
   const reactTypes = findReactTypes();
   const purifyTypes = findPackageFile("dompurify", "dist/purify.es.d.mts");
   if (!reactTypes) {
@@ -80,9 +115,14 @@ export function typecheckFiles(paths: readonly string[]): Issue[] {
       ...(purifyTypes ? { dompurify: [purifyTypes] } : {}),
     },
   };
-  const program = ts.createProgram(paths, options);
+  const program = ts.createProgram(paths, options, hostOf(options));
   const issues: Issue[] = [];
-  for (const d of ts.getPreEmitDiagnostics(program)) {
+  const diagnostics = only
+    ? only.flatMap((path) => [
+        ...ts.getPreEmitDiagnostics(program, program.getSourceFile(path)),
+      ])
+    : ts.getPreEmitDiagnostics(program);
+  for (const d of ts.sortAndDeduplicateDiagnostics(diagnostics)) {
     const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
     if (!d.file || d.start === undefined) {
       issues.push({ code: "TYPE_ERROR", message });

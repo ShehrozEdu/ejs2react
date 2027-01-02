@@ -18,8 +18,9 @@ const FILES: Record<string, string> = {
   "/late.js": `log("defer " + !!document.getElementById("end"));`,
   "/slow.js": `log("slow");`,
   "/ready.js": `
-document.addEventListener("DOMContentLoaded", function () { log("ready"); });
-window.addEventListener("load", { handleEvent: function () { log("load"); } });
+log(document.readyState);
+document.addEventListener("DOMContentLoaded", function () { log("ready " + document.readyState); });
+window.addEventListener("load", { handleEvent: function () { log("load " + document.readyState); } });
 window.onload = function () { log("onload"); };
 document.addEventListener("click", function () { log("click"); });
 var b = document.getElementById("button");
@@ -77,13 +78,21 @@ const Styled = () => <>
   <h1 className="box">styled</h1>
   <style id="later" dangerouslySetInnerHTML={{ __html: ".x {}" }} />
 </>;
-const VIEWS = { styled: { component: Styled, props: {} }, scripted: { component: Scripted, props: {} }, plain: { component: Plain, props: {} } };
+const Login = () => <>
+  <h1>login</h1>
+  <form action="/plain"><input name="password" /><select><option>en</option><option>de</option></select><button id="send">send</button></form>
+  <script src="/held.js" />
+  {inline("document.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); log('sent ' + e.target.password.value); }); for (const type of ['input', 'change']) document.addEventListener(type, (e) => log(type + ' ' + e.target.value))")}
+</>;
+const VIEWS = { login: { component: Login, props: {} }, styled: { component: Styled, props: {} }, scripted: { component: Scripted, props: {} }, plain: { component: Plain, props: {} } };
 createRoot(document.getElementById("root")).render(<StrictMode><Ejs2ReactApp views={VIEWS} helpers={{}} /></StrictMode>);`;
 
 let server: Server;
 let base: string;
 let browser: Browser | undefined;
 let skipped = "";
+/** Sends /held.js: it's kept back until a test calls this. */
+let sendHeld: (() => void) | undefined;
 const posts: string[] = [];
 
 beforeAll(async () => {
@@ -100,8 +109,8 @@ beforeAll(async () => {
   const page = (url: string) => ({
     view: /scripted|save/.test(url)
       ? "scripted"
-      : url === "/styled"
-        ? "styled"
+      : /styled|login/.test(url)
+        ? url.slice(1)
         : "plain",
     data: { n: url },
   });
@@ -111,10 +120,16 @@ beforeAll(async () => {
     if (file !== undefined) {
       res.setHeader("Content-Type", "text/javascript");
       setTimeout(() => res.end(file), url === "/slow.js" ? 150 : 0);
+    } else if (url === "/held.js") {
+      res.setHeader("Content-Type", "text/javascript");
+      sendHeld = () => res.end('log("held")');
     } else if (url === "/page.css") {
       res.setHeader("Content-Type", "text/css");
       setTimeout(
-        () => res.end(".box { color: rgb(9, 9, 9); margin-left: 7px; }"),
+        () =>
+          res.end(
+            ".box { color: rgb(9, 9, 9); margin-left: 7px; transition: margin-left 9s; }",
+          ),
         100,
       );
     } else if (url.startsWith("/api/") && req.headers["x-ejs2react"] === "1") {
@@ -150,9 +165,10 @@ const ORDER = [
   "slow",
   "sync",
   "inline 1",
+  "loading",
   "defer true",
-  "ready",
-  "load",
+  "ready interactive",
+  "load complete",
   "onload",
 ];
 const logged = (p: Page) => p.evaluate("window.logged");
@@ -253,6 +269,32 @@ describe("a page's own scripts", () => {
         "getComputedStyle(document.querySelector('.box')).color",
       ),
     ).toBe("rgb(1, 2, 3)");
+    await page.close();
+  });
+
+  it("a click before the scripts have run waits for them (a password in the URL)", async (ctx) => {
+    await open("/login", ctx.skip);
+    await page.fill("input", "secret");
+    await page.press("input", "Enter");
+    await page.press("select", "ArrowDown"); // a language is chosen
+    await page.click("#send");
+    await page.click("#send");
+    expect(await logged(page)).toEqual(["lib"]);
+    await expect.poll(() => sendHeld).toBeDefined();
+    sendHeld?.();
+    await page.waitForFunction("window.logged.length > 5");
+    await page.waitForTimeout(100);
+    // the scripts also hear what was typed and chosen, before the button
+    expect(await logged(page)).toEqual([
+      "lib",
+      "held",
+      "input secret",
+      "input de",
+      "change secret",
+      "change de",
+      "sent secret",
+    ]);
+    expect(page.url()).toBe(`${base}/login`);
     await page.close();
   });
 

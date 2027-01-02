@@ -385,8 +385,9 @@ function exportsOf(file: ParsedFile): Map<string, AnyNode> {
   return out;
 }
 
-/** `module.exports` → "", `exports.x` / `module.exports.x` → "x". */
+/** `module.exports` → "" (also TypeScript's `export = x`), `exports.x` / `module.exports.x` → "x". */
 function exportName(n: AnyNode): string | undefined {
+  if (n.type === "Identifier" && n.name === "exports") return "";
   if (
     n.type !== "MemberExpression" ||
     n.computed ||

@@ -6,7 +6,11 @@
 // next page is a real page load (see runtime.tsx): nothing runs twice, and
 // no listener or timer of one page is left behind on another.
 
+import { holdClicks } from "./hold";
+
 let started = false;
+/** They haven't all run yet. */
+let running = false;
 
 /** Has a page's own script run here? Then links and forms load pages for real. */
 export function scriptsHaveRun(): boolean {
@@ -32,21 +36,30 @@ export function runPageScripts(rendered: HTMLScriptElement[]): void {
   const scripts = rendered.filter(
     (s) => !seen.has(s) && isJavaScript(s) && isReacts(s) && !isLoaded(s),
   );
-  if (scripts.length === 0) return;
+  if (scripts.length === 0) {
+    if (!running) window.ejs2reactReady?.(); // Next.js: nothing to wait for
+    return;
+  }
   for (const s of scripts) seen.add(s);
   started = true;
   // defer and type="module" wait for the whole page; the others don't
   const waits = (s: HTMLScriptElement) =>
     typeOf(s) === "module" || (s.defer && s.src !== "");
+  running = true;
+  holdClicks("");
   void run([
     ...scripts.filter((s) => !waits(s)),
     ...scripts.filter((s) => waits(s)),
-  ]);
+  ]).finally(() => {
+    running = false;
+    window.ejs2reactReady?.();
+  });
 }
 
 async function run(scripts: HTMLScriptElement[]): Promise<void> {
   const release = holdLoadEvents();
   await stylesToHead();
+  finishTransitions();
   const write = document.write.bind(document);
   for (const script of scripts) {
     const copy = document.createElement("script");
@@ -124,6 +137,16 @@ async function stylesToHead(): Promise<void> {
   );
 }
 
+/**
+ * The page was drawn before its stylesheets came, so everything with a CSS
+ * `transition` now slides to its place, and a script that measures it gets a
+ * size from halfway. An EJS page has its styles first and doesn't move.
+ */
+function finishTransitions(): void {
+  for (const animation of document.getAnimations())
+    if (animation instanceof CSSTransition) animation.finish();
+}
+
 const atMost = (ms: number, wait: Promise<unknown>) =>
   Promise.race([wait, new Promise((resolve) => setTimeout(resolve, ms))]);
 
@@ -169,9 +192,12 @@ async function nextStyle(): Promise<void> {
 /**
  * A script that waits for DOMContentLoaded or load would wait forever: they
  * have fired. Keep those listeners, and call them when the scripts have run.
+ * Until then document.readyState says "loading", as it did on the EJS page:
+ * `if (document.readyState === "loading") … else start()` starts at the end.
  */
 function holdLoadEvents(): () => void {
   let released = false;
+  const mine = pretendState("loading");
   const held: { type: string; call: () => void }[] = [];
   const onload = window.onload;
   for (const target of [document, window]) {
@@ -181,7 +207,7 @@ function holdLoadEvents(): () => void {
       listener: EventListenerOrEventListenerObject | null,
       options?: boolean | AddEventListenerOptions,
     ) => {
-      if ((type !== "DOMContentLoaded" && type !== "load") || !listener) {
+      if (!LOAD_EVENTS.has(type) || !listener) {
         if (listener) add(type, listener, options);
         return;
       }
@@ -200,12 +226,40 @@ function holdLoadEvents(): () => void {
   }
   return () => {
     released = true;
-    for (const h of held) if (h.type === "DOMContentLoaded") h.call();
-    for (const h of held) if (h.type === "load") h.call();
+    const fire = (type: string): void => {
+      for (const h of held) if (h.type === type) h.call();
+    };
+    mine("interactive");
+    fire("readystatechange");
+    fire("DOMContentLoaded");
+    mine(undefined); // the browser's own answer again
+    fire("readystatechange");
+    fire("load");
     // window.onload = …, set when the browser had already fired it
     if (window.onload !== onload && document.readyState === "complete")
       window.onload?.call(window, new Event("load"));
   };
+}
+
+const LOAD_EVENTS = new Set(["DOMContentLoaded", "load", "readystatechange"]);
+
+let newest = 0;
+/** What document.readyState says; the next page's scripts may have begun. */
+function pretendState(
+  state: DocumentReadyState,
+): (state: DocumentReadyState | undefined) => void {
+  const id = ++newest;
+  const say = (state: DocumentReadyState | undefined): void => {
+    if (id !== newest) return;
+    if (state === undefined) Reflect.deleteProperty(document, "readyState");
+    else
+      Object.defineProperty(document, "readyState", {
+        configurable: true,
+        get: () => state,
+      });
+  };
+  say(state);
+  return say;
 }
 
 /** Not data in a <script type="application/json">, nor a template. */

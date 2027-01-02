@@ -220,6 +220,24 @@ describe("convert --handoff, then verify --app", () => {
     },
   );
 
+  it("a page that calls a function the browser doesn't have isn't added", async () => {
+    write("apps/server/views/stock.ejs", "<p><%= stockOf('lamp') %></p>");
+    write(
+      "apps/web/src/pages/Stock.tsx",
+      "export default function Stock({ stockOf }: { stockOf: (name: string) => string }) {\n  return <p>{stockOf('lamp')}</p>;\n}\n",
+    );
+    const lines: string[] = [];
+    const code = await runVerify(
+      "apps/server/views/stock.ejs",
+      "apps/web/src/pages/Stock.tsx",
+      { typecheck: false, app: true },
+      { cwd: out, print: (l) => lines.push(l) },
+    );
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("Not added: the page calls stockOf()");
+    expect(read("apps/web/src/views.ts")).not.toContain("Stock");
+  });
+
   it("--app outside a converted app, or a component outside pages/, is a usage error", async () => {
     const elsewhere = mkdtempSync(join(tmpdir(), "ejs2react-plain-"));
     writeFileSync(join(elsewhere, "p.ejs"), "<p>x</p>");

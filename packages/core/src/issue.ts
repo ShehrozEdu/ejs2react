@@ -23,10 +23,16 @@ export type IssueCode =
   | "RAW_HTML"
   /** An inline `onclick="…"` handler was dropped (React can't take strings). */
   | "INLINE_EVENT_HANDLER"
+  /** An element closed once too often, or not at all: done as a browser does it. */
+  | "REPAIRED_HTML"
+  /** `href="<%- x %>"`: a quote in x isn't escaped in the old page. */
+  | "RAW_ATTRIBUTE"
   /** A `key` or `ref` attribute: React uses those names itself and never renders them. */
   | "RESERVED_ATTRIBUTE"
   /** A scriptlet with no HTML inside was kept as plain code. */
   | "KEPT_CODE"
+  /** A value got the type `any`: strict TypeScript doesn't accept how it's used. */
+  | "LOOSE_TYPE"
   /** App mode: attributes on <html>/<body> can't be rendered by a component. */
   | "DOCUMENT_ATTRIBUTES"
   /** App mode: an inline <script> won't run when React renders it in the browser. */

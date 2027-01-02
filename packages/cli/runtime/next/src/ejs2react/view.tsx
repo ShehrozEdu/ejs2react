@@ -7,17 +7,18 @@
 import { useEffect, type ComponentType } from "react";
 import { HELPERS } from "../helpers";
 import { VIEWS } from "../views";
+import { withAnswers, type Answers } from "./answers";
 import { runPageScripts, TYPE } from "./scripts-run";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
 export type Inferred =
   | { kind: "unknown"; whole?: boolean }
-  | { kind: "string"; oneOf?: readonly string[] }
+  | { kind: "string"; oneOf?: readonly string[]; text?: boolean }
   | { kind: "number" }
   | { kind: "boolean" }
-  | { kind: "printable"; opaque?: string; used?: boolean }
+  | { kind: "printable"; opaque?: string; used?: boolean; text?: boolean }
   | { kind: "date" }
-  | { kind: "function" }
+  | { kind: "function"; result?: Inferred; takesData?: boolean }
   | { kind: "array"; of: Inferred; whole?: boolean }
   // A copy of core's Inferred type. orString: may also be a plain string;
   // index: the values of any key (a lookup table, counts[c.slug]);
@@ -49,9 +50,12 @@ export type ViewEntry = {
 export function View({
   view,
   data,
+  answers,
 }: {
   view: string;
   data: Record<string, unknown>;
+  /** What its server-only functions gave (answers.ts). */
+  answers?: Answers | undefined;
 }) {
   // React is ready: run the page's own <script>s (page-script.tsx)
   useEffect(() => {
@@ -68,7 +72,8 @@ export function View({
     );
   const Component = entry.component;
   // like Express: app.locals (here: its helpers) < the route's data
-  return <Component {...HELPERS} {...reviveFields(data, entry.props)} />;
+  const props = { ...HELPERS, ...reviveFields(data, entry.props) };
+  return <Component {...withAnswers(props, answers)} />;
 }
 
 /** Dates arrive as ISO strings; the props type says which fields are dates. */

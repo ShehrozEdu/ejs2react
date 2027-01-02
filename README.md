@@ -94,13 +94,13 @@ npx ejs2react convert path/to/express-app --out converted   # or --out app.zip
 cd converted && npm install && npm run dev
 ```
 
-`convert` finds the Express app, converts and verifies every view, and writes a React + Express project with `MIGRATION_REPORT.html`. It uses the project's package manager (npm, pnpm or yarn, from its lockfile). Your server code is copied unchanged plus one line: a middleware that answers `/api/<path>` with the data your route would have rendered (only the fields the template reads) and serves the React build. The React app asks `/api` for each URL and renders the converted page, so routes, sessions, middleware and error handlers keep working (ADR-025). A page ejs2react couldn't convert stays an EJS page in the new app: the server renders it as before, and links to and from it work, so you can move to React one page at a time (ADR-039).
+`convert` finds the Express app (JavaScript or TypeScript), converts and verifies every view, and writes a React + Express project with `MIGRATION_REPORT.html`. It uses the project's package manager (npm, pnpm or yarn, from its lockfile). Your server code is copied unchanged plus one line: a middleware that answers `/api/<path>` with the data your route would have rendered (only the fields the template reads) and serves the React build. The React app asks `/api` for each URL and renders the converted page, so routes, sessions, middleware and error handlers keep working (ADR-025). A page ejs2react couldn't convert stays an EJS page in the new app: the server renders it as before, and links to and from it work, so you can move to React one page at a time (ADR-039).
 
 Add `--check` (or run `ejs2react check` in the new folder) to install, type-check and build it, then run the old and the new app side by side and compare every page in Chrome or Edge: content, title, stylesheets, redirects, browser errors and a pixel-exact screenshot (ADR-027). The apps we test with pass: five Express examples and a small blog (29 pages), and four larger apps we wrote to be difficult. Results per run are in [docs/PROGRESS.md](https://github.com/ShehrozEdu/ejs2react/blob/main/docs/PROGRESS.md).
 
 Only pages that are proven and type-check go into the React app; the others stay EJS, with the reason and a draft in `ejs2react-drafts/` (ADR-049).
 
-Helper functions in `app.locals` (like `formatDate`) are copied to the browser when they only use what a browser has (ADR-028).
+Helper functions in `app.locals` (like `formatDate`) are copied to the browser when they only use what a browser has (ADR-028). A function that only works on the server, like i18next's `t("login.title")`, stays there: the server sends each page the answers it needs (ADR-062).
 
 Front-end libraries are recognized from the templates' script and link tags: jQuery, Bootstrap's bundle and others that work on the whole page load once in the new app's `index.html` (React doesn't run a `<script src>` it renders), and plugins a page has to start itself (Chart.js, Select2, DataTables…) are listed in the report with their React alternatives (ADR-041).
 
@@ -156,7 +156,7 @@ The fixtures include 15 pages from the official Express examples (MIT). All of t
 - Whitespace is compared the way a browser shows it: a space next to a block element, or at an element's edge, doesn't count.
 - A page's own scripts (`<script src="/js/app.js">`, inline `<script>`) run once React has the page on screen, in the same order as before. From then on, links and forms on that page are real page loads, like in the old app; pages without scripts keep React's in-app links. If React draws part of a page again (after you add state to it), it doesn't know about changes a script made there. A `<script>` inside raw HTML (`<%- html %>`) doesn't run in the Vite app (ADR-054).
 - A CSS rule like `body > main` doesn't match in the React app: `<div id="root">` is in between (ADR-051).
-- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) aren't moved, and the report lists them.
+- App mode (`convert`) is new. The browser check visits GET pages only; forms aren't submitted (form flows were checked by hand on the blog app). Helpers that are npm packages (`require('pluralize')`) are imported in the React app; helpers that need server code (a config object, `fs`) stay on the server, which sends their answers. That works for text, numbers and booleans. Their page stays EJS when they give a list or an object, or when page data goes into anything but a translation function: `gravatar(user.email)` shows a hash, and React in the browser would need the address (ADR-062).
 
 ## Security
 

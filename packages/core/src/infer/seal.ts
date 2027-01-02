@@ -1,0 +1,166 @@
+// Values the page only hands to a function that stays on the server (ADR-070):
+//   <%= duration(voucher.minutes) %>
+// The old page shows "2 hours", never the minutes. In React the browser makes
+// that call, and looks the answer up. It needs something to look it up with,
+// and that needn't be the value: a placeholder does. This decides for which
+// values that's enough.
+
+import { assertNever } from "../ir/types";
+import {
+  withoutEvidence,
+  type Calls,
+  type Inferred,
+  type Shape,
+} from "./types";
+
+/** A function's arguments, by position. */
+export type SealedCalls = {
+  /** Always a placeholder. */
+  sealedAt: number[];
+  /** Data the browser gets as it is, so the old page must have shown it. */
+  shownAt: number[];
+};
+
+export type Sealed = {
+  /** The props, with `sealed` on the values that get a placeholder. */
+  props: Shape;
+  functions: Map<string, SealedCalls>;
+};
+
+/**
+ * `answered`: the paths of the functions whose answers the server sends.
+ * Any other function runs in the browser and needs the value itself.
+ */
+export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
+  const functions = new Map<string, Calls>();
+  const values: { given: readonly string[]; open: boolean }[] = [];
+  const visit = (t: Inferred, path: string, open: boolean): void => {
+    const all = open || t.open === true || isWhole(t);
+    if (t.given) values.push({ given: t.given, open: all || !isScalar(t) });
+    switch (t.kind) {
+      case "function":
+        if (t.calls) functions.set(path, t.calls);
+        // what it gives is sent as it is
+        if (t.result) visit(t.result, `${path}()`, true);
+        return;
+      case "array":
+        visit(t.of, `${path}[]`, all);
+        return;
+      case "object":
+        // read with a computed key: any field may be the one
+        for (const [key, f] of Object.entries(t.fields))
+          visit(f.type, `${path}.${key}`, all || t.index !== undefined);
+        if (t.index) visit(t.index, `${path}[key]`, true);
+        return;
+      case "unknown":
+      case "string":
+      case "number":
+      case "boolean":
+      case "printable":
+      case "date":
+      case "self":
+        return;
+      default:
+        assertNever(t);
+    }
+  };
+  for (const [key, f] of Object.entries(props)) visit(f.type, key, false);
+
+  // A position is sealed only if every call gives it a sealed value, and a
+  // value only if every position it goes to is sealed.
+  const seen = new Set(values.flatMap((v) => v.given));
+  const possible = new Set<string>();
+  for (const [path, calls] of functions) {
+    const refs = calls.refs.map(parseRef);
+    // under another name in a partial: its calls aren't all known here
+    const own = refs.every((ref) => ref.path === path);
+    if (!own || calls.spread || !answered.has(path)) continue;
+    for (const { at, text } of refs)
+      if (
+        !calls.constant.includes(at) &&
+        !calls.data.includes(at) &&
+        // (one that isn't in the props: made by the template)
+        refs.every((other) => other.at !== at || seen.has(other.text))
+      )
+        possible.add(text);
+  }
+  const fits = (v: (typeof values)[number]): boolean =>
+    !v.open && v.given.every((ref) => possible.has(ref));
+  // one that doesn't fit takes the others at its position with it
+  const all = [...functions.values()].flatMap((c) => c.refs.map(parseRef));
+  const samePlace = (text: string): string[] => {
+    const { path, at } = parseRef(text);
+    return all.flatMap((r) => (r.path === path && r.at === at ? [r.text] : []));
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const v of values)
+      if (!fits(v))
+        for (const ref of v.given.flatMap(samePlace))
+          if (possible.delete(ref)) changed = true;
+  }
+
+  const out = new Map<string, SealedCalls>();
+  for (const [path, calls] of functions) {
+    const at = calls.refs.map((ref) => ({
+      i: parseRef(ref).at,
+      sealed: possible.has(ref),
+    }));
+    const positions = (sealed: boolean, more: readonly number[]): number[] =>
+      [
+        ...new Set([
+          ...more,
+          ...at.filter((a) => a.sealed === sealed).map((a) => a.i),
+        ]),
+      ].sort((a, b) => a - b);
+    out.set(path, {
+      sealedAt: positions(true, []),
+      shownAt: positions(false, calls.data),
+    });
+  }
+  return {
+    props: mapShape(props, (t) => {
+      const type = withoutEvidence(t);
+      return t.given?.every((ref) => possible.has(ref))
+        ? { ...type, sealed: true }
+        : type;
+    }),
+    functions: out,
+  };
+}
+
+/** "i18n.t:0#7" → { path: "i18n.t", at: 0 } */
+function parseRef(text: string): { path: string; at: number; text: string } {
+  const [ref = ""] = text.split("#");
+  const colon = ref.lastIndexOf(":");
+  return { path: ref.slice(0, colon), at: Number(ref.slice(colon + 1)), text };
+}
+
+const isWhole = (t: Inferred): boolean => "whole" in t && t.whole === true;
+
+/** One value, that JSON holds as one. */
+function isScalar(t: Inferred): boolean {
+  return ["string", "number", "boolean", "printable"].includes(t.kind);
+}
+
+/** The same shape, each type in it changed by `f` (the outer ones last). */
+function mapShape(shape: Shape, f: (t: Inferred) => Inferred): Shape {
+  const map = (t: Inferred): Inferred => {
+    if (t.kind === "array") return f({ ...t, of: map(t.of) });
+    if (t.kind === "object")
+      return f({
+        ...t,
+        fields: mapShape(t.fields, f),
+        ...(t.index ? { index: map(t.index) } : {}),
+      });
+    if (t.kind === "function") {
+      const out = { ...t };
+      delete out.calls;
+      return f(t.result ? { ...out, result: map(t.result) } : out);
+    }
+    return f(t);
+  };
+  return Object.fromEntries(
+    Object.entries(shape).map(([key, x]) => [key, { ...x, type: map(x.type) }]),
+  );
+}

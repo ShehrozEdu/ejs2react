@@ -19,6 +19,7 @@ import {
   STYLE_TO_OBJECT_SOURCE,
 } from "./attributes";
 import { componentName } from "./naming";
+import { assignedNames } from "./order";
 import { satisfyStrict } from "./non-null";
 
 export { componentName };
@@ -46,6 +47,8 @@ export type ComponentParts = {
   statements: readonly string[];
   jsx: string;
   usesLocals: boolean;
+  /** Props the template gives another value: `title = title || "Home"`. */
+  changedNames: ReadonlySet<string>;
   /** The template changes its data: work on a copy (see changes.ts). */
   changesData: boolean;
 };
@@ -54,10 +57,16 @@ export type ComponentParts = {
 export type Emitter = (parts: ComponentParts) => string;
 
 const react19: Emitter = (p) => {
-  const destructure =
-    p.propNames.length > 0
-      ? `const { ${p.propNames.join(", ")} } = props;`
-      : "";
+  const take = (keyword: string, names: readonly string[]): string =>
+    names.length > 0 ? `${keyword} { ${names.join(", ")} } = props;` : "";
+  const isChanged = (name: string): boolean => p.changedNames.has(name);
+  const destructure = [
+    take(
+      "const",
+      p.propNames.filter((n) => !isChanged(n)),
+    ),
+    take("let", p.propNames.filter(isChanged)),
+  ].join("\n");
   return [
     ...p.imports,
     "",
@@ -171,6 +180,7 @@ export async function generateComponent(
     statements,
     jsx,
     changesData,
+    changedNames: assignedNames(nodes),
     usesLocals: usesLocals(nodes) || /\blocals\b/.test(shell),
   });
 

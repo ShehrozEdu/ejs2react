@@ -20,7 +20,8 @@ import {
 } from "node:path";
 import { shapeOfData, verifyComponent, type Shape } from "@ejs2react/core";
 import { REACT_18 } from "@ejs2react/react18";
-import { addView, untypedFields } from "../app/register";
+import { serverFunctions } from "../app/answers";
+import { addView, forApp, untypedFields } from "../app/register";
 import { withoutPageScripts, withPageScripts } from "../app/page-script";
 import { sendPage } from "../app/sent";
 import { loadConfig, type ResolvedConfig } from "../config";
@@ -50,6 +51,7 @@ const APP = {
   pages: ["apps/web/src/pages", "apps/web/src/views"],
   viewsJson: "apps/server/ejs2react/views.json",
   views: ["apps/web/src/views.ts", "apps/web/src/views.js"],
+  helpers: ["apps/web/src/helpers.ts", "apps/web/src/helpers.js"],
 } as const;
 
 /** Runs the command and returns the process exit code. */
@@ -197,6 +199,21 @@ function addToApp(
     io.print(`✔ ${page.template} is already a page of the app.`);
     return 0;
   }
+  // Functions reach the page from helpers.ts, or as answers `convert` set up
+  const helpers = APP.helpers
+    .map((p) => resolve(cwd, p))
+    .filter((p) => existsSync(p))
+    .map((p) => readFileSync(p, "utf8"))
+    .join("\n");
+  const missing = serverFunctions(page.template, page.props, [])
+    .map((f) => f.path)
+    .filter((path) => !helpers.includes(JSON.stringify(path.split(".")[0])));
+  if (missing.length > 0) {
+    io.print(
+      `✘ Not added: the page calls ${missing.map((m) => `${m}()`).join(", ")}, which the browser doesn't have. Add ${missing.length === 1 ? "it" : "them"} to apps/web/src/helpers.ts, or keep the page EJS.`,
+    );
+    return 1;
+  }
   const viewsFile = APP.views.find((p) => existsSync(resolve(cwd, p)));
   const added = viewsFile
     ? addView(readFileSync(resolve(cwd, viewsFile), "utf8"), page)
@@ -209,7 +226,7 @@ function addToApp(
   }
   config.views[page.template] = { props: page.props };
   writeFileSync(resolve(cwd, viewsFile), added.source);
-  writeFileSync(jsonPath, `${JSON.stringify(config, null, 2)}\n`);
+  writeFileSync(jsonPath, `${JSON.stringify(config, forApp, 2)}\n`);
   io.print("");
   io.print(
     `✔ Added to the app: ${viewsFile} renders ${added.name} for ${page.template}, and the server sends it these fields: ${Object.keys(page.props).sort().join(", ") || "(none)"}.`,
