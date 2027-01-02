@@ -298,6 +298,24 @@ describe("a page's own scripts", () => {
     await page.close();
   });
 
+  it("clicks wait from the moment the page is there, before it's drawn", async (ctx) => {
+    if (!browser) {
+      ctx.skip(`no browser: ${skipped}`);
+      return;
+    }
+    page = await browser.newPage();
+    // told right after React put the page in, before the browser draws it
+    await page.addInitScript(`new MutationObserver((_, me) => {
+      if (!document.querySelector("#send")) return;
+      me.disconnect();
+      window.waiting = typeof window.ejs2reactReady;
+    }).observe(document, { childList: true, subtree: true })`);
+    await page.goto(`${base}/login`);
+    await page.waitForSelector("h1");
+    expect(await page.evaluate("window.waiting")).toBe("function");
+    await page.close();
+  });
+
   it("a form is posted for real, and its answer's scripts run", async (ctx) => {
     await open("/scripted", ctx.skip);
     await settled(page);

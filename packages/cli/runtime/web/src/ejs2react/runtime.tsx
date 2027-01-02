@@ -22,6 +22,7 @@ import {
   useNavigate,
 } from "react-router";
 import { parsePage, readAnswers, withAnswers, type Answers } from "./answers";
+import { holdClicks } from "./hold";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
 /** The inferred type of a value (the same data ejs2react's core produces). */
@@ -280,6 +281,16 @@ function CurrentPage({ views, helpers }: AppProps) {
     if (HOISTS_TITLE) return;
     document.title = document.querySelector("#root title")?.textContent ?? "";
   });
+
+  // Clicks wait for the page's scripts from before it's on screen: a layout
+  // effect runs before the browser draws, the effect below some time after.
+  useLayoutEffect(() => {
+    if (
+      shown?.page.kind === "view" &&
+      document.querySelector("#root script") !== null
+    )
+      holdClicks("");
+  }, [shown]);
 
   // The page is on screen: run its own <script>s, once (scripts.ts)
   useEffect(() => {

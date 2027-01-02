@@ -597,6 +597,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Context:** on a busy computer, a test clicked "Sign In" on DVinyl's converted login page before the page's script had started. That script sends the form; without it the browser did, as a GET, and the password was in the address (and so in the history and the server's log). An EJS page runs its scripts while it loads. A converted one shows first and runs them a moment later (ADR-054, ADR-060), so the gap is ours. 0.1.3 has it too.
 - **Decision:** until the page's scripts have run, a click on a button and a form sent with Enter are kept, and done again afterwards. Twice on the same button counts once. Links to other pages and fields work at once.
 - **Decision (Next.js):** its HTML is there even before React, so the code that keeps the clicks is a small script in `<head>`, with the nonce when the app has a strict policy. A page without scripts of its own isn't held.
+- **Fixed later (2027-01-02):** holding started in an effect after the page was drawn: up to 10 ms in Firefox, 25 ms in Safari's engine, more on a slow phone. It starts before the page is drawn now. Chrome never showed it; WebKit did.
 - **Alternatives:** hide the page until its scripts have run (every page appears later); run the scripts before the stylesheets (the bugs of ADR-060 again); keep forms only (a button whose script opens a dialog would do nothing).
 - **Limit:** a script that never finishes loading keeps the buttons waiting too.
 
