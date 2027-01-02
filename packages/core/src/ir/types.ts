@@ -20,7 +20,8 @@ export type Loc = {
 /** One piece of an attribute value: literal text or an EJS output tag. */
 export type AttrPart =
   | { kind: "text"; value: string }
-  | { kind: "expr"; code: string; escaped: boolean };
+  /** `unquoted`: `value=<%= id %>`, which ends at the first space. */
+  | { kind: "expr"; code: string; escaped: boolean; unquoted?: true };
 
 /**
  * An HTML attribute.

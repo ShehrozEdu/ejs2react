@@ -19,7 +19,7 @@ import {
 import { inferProps, type HelperSource } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
 import { unwrapDocument, type ShellAttribute } from "./ir/document";
-import { assertNever, type Node } from "./ir/types";
+import { assertNever, type AttrPart, type Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
@@ -346,6 +346,7 @@ export async function convertTemplate(
       targets.set(includePath, {
         name,
         importPath: rel.startsWith(".") ? rel : `./${rel}`,
+        takes: new Set(Object.keys(propsOf(template, new Set()))),
         ...edgesOf(template),
       });
     }
@@ -387,9 +388,14 @@ export async function convertTemplate(
   // 4. Verify: same data through the old EJS and the new React.
   const props = propsOf(entry, new Set());
   const raw = [...parsed.values()].flatMap((f) => rawAttributes(f));
-  warnings.push(...raw);
+  const unquoted = [...parsed.values()].flatMap((f) => unquotedAttributes(f));
+  warnings.push(...raw, ...unquoted);
   const datasets =
-    input.datasets ?? makeDatasets(props, { quotes: raw.length === 0 });
+    input.datasets ??
+    makeDatasets(props, {
+      quotes: raw.length === 0,
+      spaces: unquoted.length === 0,
+    });
   const report =
     input.verify === false
       ? undefined
@@ -494,15 +500,36 @@ function spliceBody(
  * `href="/view/<%- id %>"`: a quote in `id` ends the attribute in the old page.
  * React keeps it inside, which is what was meant, so the proof leaves it out.
  */
-function rawAttributes({ path, nodes }: Parsed): Issue[] {
+const rawAttributes = (file: Parsed): Issue[] =>
+  attributesWith(
+    file,
+    (p) => !p.escaped,
+    (name) =>
+      `${name} is printed with <%- %>: in the old page a quote in the data ends the attribute (and can add others). React keeps it inside the attribute.`,
+  );
+
+/** The same for `value=<%= id %>`: there, a space ends it. */
+const unquotedAttributes = (file: Parsed): Issue[] =>
+  attributesWith(
+    file,
+    (p) => p.unquoted === true,
+    (name) =>
+      `The value of ${name} has no quotes around it: in the old page it ends at the first space in the data. React keeps all of it. Put quotes around it in the template to have the same there.`,
+  );
+
+function attributesWith(
+  { path, nodes }: Parsed,
+  which: (part: Extract<AttrPart, { kind: "expr" }>) => boolean,
+  message: (name: string) => string,
+): Issue[] {
   const out: Issue[] = [];
   walk(nodes, (n) => {
     if (n.kind !== "element") return;
     for (const a of n.attrs)
-      if (a.value?.some((p) => p.kind === "expr" && !p.escaped))
+      if (a.value?.some((p) => p.kind === "expr" && which(p)))
         out.push({
           code: "RAW_ATTRIBUTE",
-          message: `${a.name} is printed with <%- %>: in the old page a quote in the data ends the attribute (and can add others). React keeps it inside the attribute.`,
+          message: message(a.name),
           loc: a.loc,
           file: path,
         });
@@ -611,7 +638,7 @@ function parseGraph(
       if (n.kind !== "include" || includes.has(n.path)) return;
       const target = isHandlebars(path)
         ? (resolvePartialPath(path, n.path, (p) => load(p) !== undefined) ??
-          resolveIncludePath(path, n.path).replace(/.ejs$/, ".hbs"))
+          resolveIncludePath(path, n.path).replace(/\.ejs$/, ".hbs"))
         : resolveIncludePath(path, n.path);
       if (load(target) === undefined) {
         missing ??= {

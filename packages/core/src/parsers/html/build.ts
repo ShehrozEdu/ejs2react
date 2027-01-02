@@ -108,6 +108,7 @@ const IGNORED_ENDS: ReadonlySet<string> = new Set([
   "b",
   "button",
   "em",
+  "form",
   "i",
   "label",
   "li",
@@ -141,6 +142,31 @@ const PLAIN_BLOCKS: ReadonlySet<string> = new Set([
   "ol",
   "section",
   "ul",
+]);
+
+/** Like those, when what closes is one of them: these don't go on after it. */
+const CLOSED_WITH: ReadonlySet<string> = new Set([
+  ...PLAIN_BLOCKS,
+  "button",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "label",
+  "span",
+]);
+const FORM: ReadonlySet<string> = new Set(["form"]);
+/** A `</form>` in one of these doesn't see the form around it. */
+const FORM_ENDS_AT: ReadonlySet<string> = new Set([
+  "caption",
+  "foreignObject",
+  "table",
+  "td",
+  "template",
+  "th",
 ]);
 
 type State =
@@ -638,6 +664,10 @@ class SequenceBuilder {
               i += 1;
               continue;
             }
+            if (value.startsWith("</>", i)) {
+              i += 2; // a browser drops it
+              break;
+            }
             if (isLetter(next)) {
               this.flushText(at);
               this.startTag(at, "tagName");
@@ -807,12 +837,12 @@ class SequenceBuilder {
         });
         return;
       case "beforeAttrValue":
+      case "attrValueUnquoted":
         this.state = "attrValueUnquoted";
-        this.pushPart(expr);
+        this.pushPart({ ...expr, unquoted: true });
         return;
       case "attrValueDouble":
       case "attrValueSingle":
-      case "attrValueUnquoted":
         this.pushPart(expr);
         return;
       case "comment":
@@ -1040,6 +1070,25 @@ class SequenceBuilder {
       .slice(i + 1)
       .filter((e) => !OPTIONAL_END.has(e.tag));
     const [first] = stillOpen;
+    // `<form><div></form></div>`: </form> says that the form ends, but what's
+    // open stays open, and in the form
+    const form = this.stack[i];
+    if (
+      first &&
+      form &&
+      tag === "form" &&
+      !this.stack.slice(i + 1).some((e) => FORM_ENDS_AT.has(e.tag)) &&
+      this.repaired(
+        tag,
+        `</form> comes before the </${first.tag}> of the <${first.tag}> on line ${first.loc.line}, which opened in the form. In a browser the <${first.tag}> stays in the form, and so it does on the React page.`,
+        loc,
+        FORM,
+      )
+    ) {
+      while (OPTIONAL_END.has(this.stack.at(-1)?.tag ?? "")) this.stack.pop();
+      this.stack.splice(i, 1);
+      return;
+    }
     // `<div> </body> <script>`: the div stays open until the page's very end,
     // so what comes after </body> goes in it
     if (
@@ -1061,11 +1110,12 @@ class SequenceBuilder {
     if (
       first &&
       PLAIN_BLOCKS.has(tag) &&
-      stillOpen.every((e) => PLAIN_BLOCKS.has(e.tag)) &&
+      stillOpen.every((e) => CLOSED_WITH.has(e.tag)) &&
       this.repaired(
         first.tag,
         `<${first.tag}> is never closed: browsers close it at the </${tag}> on line ${loc.line}, and so does the React page.`,
         first.loc,
+        CLOSED_WITH,
       )
     ) {
       this.stack.length = i;
@@ -1074,12 +1124,23 @@ class SequenceBuilder {
     if (first) {
       this.fail(
         "UNBALANCED_HTML",
-        `</${tag}> closes <${tag}>, but <${first.tag}> (line ${first.loc.line}) is still open.`,
+        `</${tag}> closes <${tag}>, but <${first.tag}> (line ${first.loc.line}) is still open.${this.typo(tag)}`,
         loc,
       );
       return;
     }
     this.stack.length = i;
+  }
+
+  /** `<a href="/">Home<a></li>`: the slash is missing. */
+  private typo(closing: string): string {
+    const last = this.stack.at(-1);
+    return last &&
+      last.tag !== closing &&
+      last.attrs.length === 0 &&
+      this.stack.at(-2)?.tag === last.tag
+      ? ` Line ${last.loc.line} has \`<${last.tag}>\` where \`</${last.tag}>\` was most likely meant: with that one character in the template, this page converts.`
+      : "";
   }
 
   /** Whether this mistake is one browsers have a simple rule for. */

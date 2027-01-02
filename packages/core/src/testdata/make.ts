@@ -69,11 +69,11 @@ export const TRICKY_STRING = `Tom & "Jerry" <b>'s</b>`;
 /**
  * One dataset per mode; one that says nothing new is left out.
  * `quotes: false`: no quotes in the texts, for a page that prints one raw
- * inside an attribute.
+ * inside an attribute. `spaces: false`: for one with no quotes around it.
  */
 export function makeDatasets(
   shape: Shape,
-  { quotes = true }: { quotes?: boolean } = {},
+  { quotes = true, spaces = true }: { quotes?: boolean; spaces?: boolean } = {},
 ): Dataset[] {
   const seen = new Set<string>();
   const words = Math.max(
@@ -90,7 +90,10 @@ export function makeDatasets(
   ];
   return sets.flatMap(({ name, mode, around }, i) => {
     const made = makeShape(shape, mode, around);
-    const data = quotes ? made : (withoutQuotes(made) as typeof made); // the same shape
+    const without = [...(quotes ? [] : [/['"]/g]), ...(spaces ? [] : [/ /g])];
+    const data = without.length
+      ? (simpler(made, without) as typeof made) // the same shape
+      : made;
     const text = JSON.stringify(data, (_, v: unknown) =>
       v === undefined ? "(undefined)" : typeof v === "function" ? "(f)" : v,
     );
@@ -131,15 +134,19 @@ function mostWords(shape: Shape, partials = false): number {
   return Math.max(0, ...Object.values(shape).map((f) => of(f.type)));
 }
 
-function withoutQuotes(value: unknown): unknown {
+/** The made-up texts without these characters. */
+function simpler(value: unknown, without: readonly RegExp[]): unknown {
   if (typeof value === "string")
     return value.includes(TRICKY_STRING)
-      ? value.replace(TRICKY_STRING, TRICKY_STRING.replace(/['"]/g, ""))
+      ? without.reduce(
+          (text, characters) => text.replace(characters, ""),
+          value,
+        )
       : value;
-  if (Array.isArray(value)) return value.map(withoutQuotes);
+  if (Array.isArray(value)) return value.map((v) => simpler(v, without));
   if (value && Object.getPrototypeOf(value) === Object.prototype)
     return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, withoutQuotes(v)]),
+      Object.entries(value).map(([k, v]) => [k, simpler(v, without)]),
     );
   return value;
 }

@@ -8,7 +8,11 @@ import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
-import { BOOLEAN_ATTRIBUTES, isAttributeName } from "../html/elements";
+import {
+  BOOLEAN_ATTRIBUTES,
+  isAttributeName,
+  isScriptUrl,
+} from "../html/elements";
 import {
   isTypedAttribute,
   isTypedSvgAttribute,
@@ -95,7 +99,6 @@ const RENAMED: Readonly<Record<string, string>> = {
 const UNCONTROLLED: Readonly<Record<string, Readonly<Record<string, string>>>> =
   {
     input: { value: "defaultValue", checked: "defaultChecked" },
-    select: { value: "defaultValue" },
   };
 
 // no dot: `x-show.transition="…"` isn't JSX
@@ -149,6 +152,16 @@ function firstThere(
   return `${asTest(a.when)} ? ${value} : ${others}`;
 }
 
+/** A whole value as a JS expression: a string. */
+function attributeText({ value }: Attr): string {
+  const [only, ...more] = value ?? [];
+  if (!only) return '""';
+  if (more.length > 0) return templateLiteral([only, ...more]);
+  return only.kind === "text"
+    ? JSON.stringify(decodeHTMLAttribute(only.value))
+    : `String(${only.code})`;
+}
+
 /** Attributes with one name → JSX attribute source (or "" when dropped). */
 export function printAttribute(
   group: readonly [Attr, ...Attr[]],
@@ -167,15 +180,27 @@ export function printAttribute(
       message: `Kept the inline handler ${a.name}="${a.value ? partsText(a.value) : ""}": a ref puts it back on the element, and the browser runs it as before. Consider rewriting it as a React prop (onClick={…}).`,
       loc: a.loc,
     });
-    const code = ({ value }: Attr): string => {
-      const [only, ...more] = value ?? [];
-      if (!only) return '""';
-      if (more.length > 0) return templateLiteral([only, ...more]);
-      return only.kind === "text"
-        ? JSON.stringify(decodeHTMLAttribute(only.value))
-        : `String(${only.code})`;
-    };
-    ctx.inlineHandler(lower, firstThere(group, code));
+    ctx.inlineHandler(lower, firstThere(group, attributeText));
+    return "";
+  }
+
+  // kept the same way: what React would do with it isn't what a browser does
+  const scriptUrl = group.every(({ value }) => {
+    const [first] = value ?? [];
+    return (
+      first?.kind === "text" &&
+      isScriptUrl(lower, decodeHTMLAttribute(first.value))
+    );
+  });
+  if (scriptUrl || (lower === "value" && ctx.tag === "select")) {
+    ctx.warn({
+      code: "INLINE_EVENT_HANDLER",
+      message: scriptUrl
+        ? `Kept ${a.name}="${partsText(a.value ?? [])}": React refuses such a link, so a ref puts it back on the element, and the browser runs it as before. Consider a <button> with an onClick.`
+        : `Kept value="${partsText(a.value ?? [])}" on a <select>: in HTML it does nothing, so the first option stays chosen, as on the old page. To choose the right one, use defaultValue.`,
+      loc: a.loc,
+    });
+    ctx.inlineHandler(lower, firstThere(group, attributeText));
     return "";
   }
 

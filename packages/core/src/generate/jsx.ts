@@ -20,6 +20,8 @@ export type Helper =
 export type IncludeTarget = {
   name: string;
   importPath: string;
+  /** The names of its props, when known. */
+  takes?: ReadonlySet<string>;
   /**
    * Whether the partial starts / ends with layout (a block element). An
    * inline partial (`<span>…</span>`) keeps the space after it; unknown
@@ -518,12 +520,15 @@ export class JsxPrinter {
       target = this.resolveInclude(n.path);
       this.includes.set(n.path, target);
     }
-    return `<${target.name} {...props}${n.args ? ` ${includeArgs(n.args)}` : ""} />`;
+    return `<${target.name} {...props}${n.args ? ` ${includeArgs(n.args, target.takes)}` : ""} />`;
   }
 }
 
-/** `{ title: "Home", user }` → `title="Home" user={user}` (else a spread). */
-function includeArgs(args: string): string {
+/**
+ * `{ title: "Home", user }` → `title="Home" user={user}` (else a spread).
+ * `takes`: the partial's props; one it doesn't use would be a type error.
+ */
+function includeArgs(args: string, takes?: ReadonlySet<string>): string {
   try {
     const e = parseExpressionAt(args, 0, { ecmaVersion: "latest" });
     if (e.type !== "ObjectExpression") return `{...(${args})}`;
@@ -546,6 +551,7 @@ function includeArgs(args: string): string {
         ) {
           return `{...{ ${args.slice(p.start, p.end)} }}`;
         }
+        if (takes && !takes.has(key)) return "";
         const value = args.slice(p.value.start, p.value.end);
         if (
           p.value.type === "Literal" &&
@@ -556,6 +562,7 @@ function includeArgs(args: string): string {
         }
         return `${key}={${value}}`;
       })
+      .filter((arg) => arg !== "")
       .join(" ");
   } catch {
     return `{...(${args})}`;

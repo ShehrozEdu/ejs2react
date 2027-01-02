@@ -10,6 +10,7 @@ import {
 import {
   layoutOf,
   isAttributeName,
+  isScriptUrl,
   BOOLEAN_ATTRIBUTES,
   PRESERVE_WHITESPACE,
 } from "../html/elements";
@@ -231,6 +232,10 @@ function normalizeAttrs(
     if (value === "" && !isAttributeName(lower) && !lower.startsWith("#"))
       continue;
     if (/^on/.test(lower)) continue; // inline handlers: never rendered by React (flagged instead)
+    // the same for these (see printAttribute), but not for React's refusal
+    if (tag === "select" && lower === "value") continue;
+    if (isScriptUrl(lower, value) && !value.includes("React has blocked"))
+      continue;
     // React leaves out an empty defaultValue; an empty text field looks the
     // same either way. On a button, value="" is an empty label: keep it.
     if (

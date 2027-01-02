@@ -328,7 +328,8 @@ describe("buildBlocks: leaving a loop round early", () => {
 
   it("break, and a jump nested deeper, are refused with a reason", () => {
     for (const jump of [
-      "if (i > 5) break;",
+      "if (a) { if (b) break; }",
+      "if (f(u)) break;",
       "if (a) { if (b) continue; n++; }",
       "if (a) { b(); if (c) { continue; } d(); }",
       "if (a) { %>x<% if (c) continue; %>y<% }",

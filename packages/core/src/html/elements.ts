@@ -76,6 +76,20 @@ export const PRESERVE_WHITESPACE: ReadonlySet<string> = new Set([
   "plaintext",
 ]);
 
+/** Where React refuses `javascript:` and writes an error in its place. */
+const URL_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "action",
+  "formaction",
+  "href",
+  "src",
+  "xlink:href",
+]);
+
+/** `javascript:void(0)`, as a browser reads it: spaces and case don't matter. */
+export const isScriptUrl = (name: string, value: string): boolean =>
+  URL_ATTRIBUTES.has(name) &&
+  /^javascript:/i.test(value.replace(/[\0-\x20]/g, ""));
+
 /** Attributes whose presence is the value (`disabled`, `checked`…). */
 export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "allowfullscreen",
