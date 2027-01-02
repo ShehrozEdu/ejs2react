@@ -62,7 +62,7 @@ describe("the component keeps the spaces that show", () => {
   it("through partials, also one that shows nothing", async () => {
     const files: Record<string, string> = {
       "page.ejs":
-        "<p>a\n<%- include('flash') %>\nb <%- include('one') %><b>c</b>\n<%- include('one') %> d</p>",
+        "<section>a\n<%- include('flash') %>\nb <%- include('one') %><b>c</b>\n<%- include('one') %> d</section>",
       "flash.ejs": "<% if (msg) { %>\n<div><%= msg %></div>\n<% } %>\n",
       "one.ejs": "\n<%- include('two') %>\n",
       "two.ejs": "<a>\n  <%= x %>\n</a>",
@@ -77,7 +77,7 @@ describe("the component keeps the spaces that show", () => {
 
   it("next to a list or an if that may show nothing", async () => {
     const r = await convert(
-      "<p>a\n<% xs.forEach(x => { %>\n<div><%= x %></div>\n<% }) %>\n<b>b</b><% if (on) { %>\n<i>c</i><% } %></p>",
+      "<section>a\n<% xs.forEach(x => { %>\n<div><%= x %></div>\n<% }) %>\n<b>b</b><% if (on) { %>\n<i>c</i><% } %></section>",
     );
     expect(r.verified).toBe(true);
   });

@@ -2,7 +2,12 @@
 // converted, what was proven, what was moved untouched, and what needs a human.
 
 import { serverFunctions } from "./answers";
-import { formatDiff, type Issue, type VerifyReport } from "@ejs2react/core";
+import {
+  formatDiff,
+  type Issue,
+  type Missed,
+  type VerifyReport,
+} from "@ejs2react/core";
 import { resolveView, type AppScan, type ScannedRoute } from "./scan";
 import type { DetectedLibrary } from "./libraries";
 import { COMMANDS, type PackageManager } from "./package-manager";
@@ -131,6 +136,7 @@ ${
 ${p.keep ? `<p class="bad">It stays an EJS page: ${esc(p.keep.detail)}. The server renders it as before, so the app works. What ejs2react made of it is in <code>${esc(draft)}</code>, outside the app.</p>` : ""}
 <p>→ <code>${esc(p.keep ? draft : out)}</code>${r.files.length > 1 ? ` with ${r.files.length - 1} partial component(s)` : ""}</p>
 <ul>${(r.report ? resultItems(r.report) : []).join("")}</ul>
+${p.keep ? "" : unprovenItems(r.unproven)}
 ${names(true) ? `<p class="warn">Functions the template calls that only exist on the server: ${names(true)}. The page stays EJS until they can be imported in the browser.</p>` : ""}
 ${answered ? `<p>Functions that stay on the server: ${answered}. For each request the server sends the page the answers it needs (<code>answers</code> in <code>views.json</code>), never the function.</p>` : ""}
 ${r.warnings.length ? `<details><summary>${r.warnings.length} warning(s)</summary><ul>${r.warnings.map((w) => `<li>${issueLine(w)}</li>`).join("")}</ul></details>` : ""}`;
@@ -213,6 +219,25 @@ ${scan.issues.length ? `<h2>Scanner notes</h2><ul>${scan.issues.map((i) => `<li>
 `;
 }
 
+/** The parts of a converted page that no test data showed. */
+function unprovenItems(parts: readonly Missed[]): string {
+  if (parts.length === 0) return "";
+  const places = [...new Set(parts.map(placeOf))];
+  return `<details><summary class="warn">${places.length === 1 ? "1 part" : `${places.length} parts`} of this page no test data reached: look at ${places.length === 1 ? "it" : "them"} once in the new app</summary><ul>${places.map((x) => `<li><code>${esc(x)}</code></li>`).join("")}</ul></details>`;
+}
+
+const placeOf = (m: Missed): string =>
+  m.line === undefined ? m.file : `${m.file}:${m.line}`;
+
+/** Every place no test data reached, in the pages that are React now. */
+export const unprovenPlaces = (pages: readonly PageResult[]): string[] => [
+  ...new Set(
+    pages.flatMap((p) =>
+      p.status === "converted" && !p.keep ? p.result.unproven.map(placeOf) : [],
+    ),
+  ),
+];
+
 /** One <li> per dataset: same DOM, the differences, or why it was skipped. */
 function resultItems(report: VerifyReport): string[] {
   return report.results.map((d) => {
@@ -226,6 +251,8 @@ function resultItems(report: VerifyReport): string[] {
           .join("")}</ul></li>`;
       case "react-failed":
         return `<li class="bad">✘ ${esc(d.name)}: ${esc(d.issue.message)}</li>`;
+      case "old-page":
+        return `<li class="muted">– ${esc(d.name)}: ${esc(d.issue.message)}</li>`;
       case "skipped":
         return `<li class="muted">– ${esc(d.name)}: skipped (the original template can't render this data: ${esc(firstLine(d.issue.message))})</li>`;
       default: {
@@ -269,6 +296,16 @@ const VITE_WEB_LINE =
 const NEXT_WEB_LINE =
   "- `apps/web/`: Next.js (App Router). `src/views/` holds the converted templates, `src/views.ts` maps each template to its component, `src/proxy.ts` runs your route for each page load (and sends form posts and /api to the server), and `src/app/[[...path]]/page.tsx` renders the page on the server.";
 
+/** Next.js asks for the visitor, so Express sees one address for everyone. */
+const NEXT_VISITORS = `
+## Before it goes online
+
+Visitors reach Next.js, and Next.js asks your Express server. Two things to set up:
+
+- **Visitors' addresses.** To your server every request comes from Next.js: with a rate limit per address (\`express-rate-limit\`), one busy visitor would lock out all of them, and \`req.ip\` in a log says nothing. Next.js passes the address on in \`X-Forwarded-For\`, which your server only reads after \`app.set("trust proxy", …)\`. Anyone can send that header, so put a proxy that sets it itself (nginx, your host's) in front of Next.js.
+- **The Express port.** Only Next.js has to reach it: keep it closed to the outside. On another machine, tell Next.js where it is with \`EJS2REACT_API=http://…\`.
+`;
+
 /** README.md of the converted app. */
 export function renderReadme(
   name: string,
@@ -301,7 +338,7 @@ Production:
 
 \`\`\`bash
 ${c.run("build")}      # ${buildServer ? "your app's own build script, then apps/web" : "builds apps/web"}
-${c.run("start")}          # Express serves the API and the React build on port ${scan.port}
+${c.run("start")}          # ${nextjs ? `${web}, with the Express server behind it on port ${scan.port}` : `Express serves the API and the React build on port ${scan.port}`}
 \`\`\`
 
 ## What's where
@@ -309,7 +346,7 @@ ${c.run("start")}          # Express serves the API and the React build on port 
 - \`apps/server/\`: your Express app, unchanged except one line in \`${scan.entry}\` that adds \`ejs2react/server.cjs\`. A converted page's requests to \`/api/<path>\` (with the header \`X-Ejs2react: 1\`; your own \`/api\` routes answer as before) run your route for \`/<path>\`; \`res.render()\` answers JSON with the fields the template reads, \`res.redirect()\` answers \`{ redirect }\`.
 ${nextjs ? NEXT_WEB_LINE : VITE_WEB_LINE}
 - In development, \`http://localhost:${scan.port}/<path>\` still shows the old EJS page, so you can compare both side by side.
-`;
+${nextjs ? NEXT_VISITORS : ""}`;
 }
 
 /** What happens to each front-end library in the new app (ADR-041). */

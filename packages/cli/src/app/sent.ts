@@ -18,11 +18,30 @@ import {
   type Shape,
 } from "@ejs2react/core";
 import { answersFor, type Answered } from "./answers";
+import {
+  keyOf,
+  openDate,
+  openRefs,
+  sameRef,
+  withName,
+  type MethodOf,
+} from "./refs";
 import type { AppHelper } from "./helpers";
+import { forApp } from "./register";
 import { runtimeDir } from "./runtime";
 
-type Reads = WeakMap<object, { got: ReadonlySet<string> }>;
-type Seen = { html: string; reads: Reads; calls: unknown };
+type Reads = WeakMap<object, { got: ReadonlySet<string> }> & {
+  /** Functions objects brought along (ADR-079), and what they were asked. */
+  methods: readonly { holder: object; name: string; type: Inferred }[];
+  calls: WeakMap<object, Map<string, { calls: Calls }>>;
+};
+type Calls = { objects: Map<string, { given: Set<object> }> };
+type Seen = {
+  html: string;
+  reads: Reads;
+  calls: Reads["calls"];
+  printed: ReadonlySet<string>;
+};
 type ReadsModule = {
   readBy: (
     engine: unknown,
@@ -32,6 +51,8 @@ type ReadsModule = {
       resolve: (name: string, from: string) => string;
       layout?: (name: string) => string;
       frame?: Frame;
+      answered?: readonly string[];
+      methods?: readonly string[];
     },
     data: object,
   ) => Seen;
@@ -51,25 +72,32 @@ type ReadsModule = {
     props: Shape,
     seals: unknown,
   ) => Record<string, unknown>;
-  Seals: new () => unknown;
+  Seals: new (page: Seen) => unknown;
   toWire: (value: unknown) => unknown;
-  callsOf: (
-    data: object,
-    path: string,
-    calls: unknown,
-  ) => { objects: Map<string, { given: Set<object> }> } | undefined;
+  checkRefs: (data: unknown, answers: unknown) => void;
+  HiddenError: new () => Error;
+  callsOf: (data: object, path: string, calls: unknown) => Calls | undefined;
 };
 /** Function → arguments as JSON → [answer], or [] for undefined. */
 type Answers = Record<string, Record<string, unknown[]>>;
 
 const require = createRequire(import.meta.url);
 const ejs: unknown = require("ejs");
-const { readBy, pickFields, sealFields, Seals, takeAnswers, callsOf, toWire } =
-  require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
+const {
+  readBy,
+  pickFields,
+  sealFields,
+  Seals,
+  takeAnswers,
+  callsOf,
+  toWire,
+  checkRefs,
+  HiddenError,
+} = require(join(runtimeDir(), "server", "ejs2react-reads.cjs")) as ReadsModule;
 
 /** Sent as JSON, and read like parsePage does in the browser (answers.ts). */
 const overWire = (value: unknown): unknown =>
-  JSON.parse(JSON.stringify(toWire(value)), (_key, v: unknown) => {
+  JSON.parse(JSON.stringify(value), (_key, v: unknown) => {
     if (typeof v !== "object" || v === null || !("ejs2react:value" in v))
       return v;
     const marked = String(v["ejs2react:value"]);
@@ -79,7 +107,7 @@ const overWire = (value: unknown): unknown =>
 
 /** Every function is in the browser too: for a page a person or the AI wrote. */
 export const sendPage: SendPage = (page) =>
-  send(page, page.props ?? shapeOfData([page.data]), {});
+  send(page, page.props ?? shapeOfData([page.data]), {}, []);
 
 /**
  * As the converted app does it: `helpers` are in the browser, the answers of
@@ -88,27 +116,32 @@ export const sendPage: SendPage = (page) =>
 export const sendPageOf =
   (helpers: readonly AppHelper[]): SendPage =>
   (page) => {
-    const { props, answers } = answersFor(
+    const { props, answers, methods } = answersFor(
       page.entry,
       page.props ?? shapeOfData([page.data]),
       helpers,
     );
-    return send(page, props, answers);
+    return send(page, asInApp(props), asInApp(answers), methods);
   };
+
+/** The types as the app has them: what's lost on the way must fail here too. */
+const asInApp = <T extends object>(types: T): T =>
+  JSON.parse(JSON.stringify(types, forApp)) as T;
 
 function send(
   { entry, files, data, frame }: Parameters<SendPage>[0],
   shape: Shape,
   answered: Record<string, Answered>,
+  methods: readonly string[],
 ): ReturnType<SendPage> {
   const seen = readBy(
     ejs,
     entry,
     {
       load: (path) => {
-        const source = files[path];
-        if (source === undefined) throw new Error(`${path}: not found`);
-        return source;
+        // Missing: two names in the test data that no template has together.
+        // EJS throws for it, so it's never sent (as in core's render-ejs.ts).
+        return files[path] ?? "";
       },
       resolve: (name, from) => resolveIncludePath(from, name),
       ...(layoutName(files[entry] ?? "") === undefined
@@ -118,16 +151,34 @@ function send(
               layoutPath(entry, name, (p) => files[p] !== undefined) ?? name,
           }),
       ...(frame ? { frame } : {}),
+      answered: Object.keys(answered),
+      methods,
     },
     data,
   );
   const { reads, calls } = seen;
-  const seals = new Seals();
-  const picked = overWire(
-    sealFields(pickFields(data, shape, reads), shape, seals),
-  ) as Record<string, unknown>;
-  const sent = reviveFields(picked, shape);
+  const seals = new Seals(seen);
+  const fields = sealFields(pickFields(data, shape, reads), shape, seals);
+  // first: it may find that two objects are one (ADR-078)
+  let taken: Answers;
+  try {
+    taken = takeAnswers(data, answered, seen, seals);
+  } catch (e) {
+    // what the app's server does then: see pageBody in server.cjs
+    if (e instanceof HiddenError)
+      return { data: {}, unknown: [], old: e.message };
+    throw e;
+  }
+  const wire = toWire(fields);
   // helpers are in the browser already
+  const answerWire = toWire(taken);
+  checkRefs(wire, answerWire);
+  const answers = overWire(answerWire) as Answers;
+  const names = reads.methods.map((m) => m.name);
+  const methodOf: MethodOf = (n) =>
+    lookup(names[n] ?? "", answers[`#${n}`] ?? {}, methodOf);
+  const picked = openRefs(overWire(wire), methodOf) as Record<string, unknown>;
+  const sent = reviveFields(picked, shape);
   for (const [key, value] of Object.entries(data))
     if (
       typeof value === "function" ||
@@ -135,10 +186,13 @@ function send(
     )
       sent[key] = value;
   // the other functions aren't: only their answers
-  const answers = overWire(takeAnswers(data, answered, seen, seals)) as Answers;
   for (const path of Object.keys(answered)) {
     const table = answers[path];
-    put(sent, path.split("."), table && lookup(path, table));
+    put(
+      sent,
+      path.split("."),
+      table && withName(path, lookup(path, table, methodOf)),
+    );
   }
   const unknown = unknownReads(data, shape, reads);
   // a list a function gave has fields too
@@ -146,15 +200,27 @@ function send(
     for (const { given } of callsOf(data, path, calls)?.objects.values() ?? [])
       for (const value of given)
         unknown.push(...unknownIn(value, type, `${path}()`, reads));
+  for (const { holder, name, type } of reads.methods)
+    for (const { given } of calls
+      .get(holder)
+      ?.get(name)
+      ?.calls.objects.values() ?? [])
+      for (const value of given)
+        if (type.kind === "function" && type.result)
+          unknown.push(...unknownIn(value, type.result, `${name}()`, reads));
   return { data: sent, unknown: [...new Set(unknown)] };
 }
 
 /** What the browser has instead of the function (answers.ts in its runtime). */
-function lookup(path: string, table: Record<string, unknown[]>) {
+function lookup(
+  path: string,
+  table: Record<string, unknown[]>,
+  methodOf: MethodOf,
+) {
   return (...args: unknown[]): unknown => {
-    const key = JSON.stringify(args);
+    const key = keyOf(args);
     // a new list each time, like in the browser
-    if (Object.hasOwn(table, key)) return structuredClone(table[key]?.[0]);
+    if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0], methodOf);
     throw new Error(
       `React calls ${path}(${key.slice(1, -1)}), and the EJS page didn't`,
     );
@@ -177,7 +243,8 @@ function put(
     if (value === undefined) return;
     object[key] = {};
   }
-  const copy = { ...(object[key] as Record<string, unknown>) }; // an object: see above
+  const old = object[key] as Record<string, unknown>; // an object: see above
+  const copy = sameRef(old, { ...old });
   object[key] = copy;
   put(copy, rest, value);
 }
@@ -198,6 +265,7 @@ function unknownIn(
   const visit = (value: unknown, type: Inferred, path: string): void => {
     if (typeof value !== "object" || value === null || seen.has(value)) return;
     seen.add(value);
+    type = kindOf(value, type);
     if (type.kind === "array" && Array.isArray(value))
       for (const v of value) visit(v, type.of, `${path}[]`);
     if (type.kind !== "object") return;
@@ -251,26 +319,35 @@ function reviveFields(
   const out = { ...data };
   for (const [key, field] of Object.entries(shape))
     if (key in out) out[key] = revive(out[key], field.type, trees);
-  return out;
+  return sameRef(data, out);
 }
+
+/** An object or a list: the type of the one it is. */
+const kindOf = (value: unknown, type: Inferred): Inferred =>
+  type.kind === "object" && type.orList && Array.isArray(value)
+    ? type.orList
+    : type;
 
 function revive(
   value: unknown,
   type: Inferred,
   trees: Record<string, Inferred>,
 ): unknown {
-  if (type.kind === "date")
-    return typeof value === "string" ? new Date(value) : value;
+  if (type.kind === "date") return openDate(value);
   if (typeof value !== "object" || value === null) return value;
+  type = kindOf(value, type);
   if (type.kind === "array" && Array.isArray(value))
-    return value.map((v: unknown) => revive(v, type.of, trees));
+    return sameRef(
+      value,
+      value.map((v: unknown) => revive(v, type.of, trees)),
+    );
   if (type.kind === "self") {
     const tree = trees[type.id];
     return tree ? revive(value, tree, trees) : value;
   }
   if (type.kind !== "object" || Array.isArray(value)) return value;
   const inner = type.id === undefined ? trees : { ...trees, [type.id]: type };
-  const out = reviveFields({ ...value }, type.fields, inner);
+  const out = reviveFields(sameRef(value, { ...value }), type.fields, inner);
   if (type.index)
     for (const key of Object.keys(out))
       if (!Object.hasOwn(type.fields, key))

@@ -2,6 +2,8 @@
 // (ts.transpileModule, browser-safe), run it with a tiny CommonJS loader,
 // and call renderToStaticMarkup.
 
+import { asProps } from "../generate/own-props";
+import { ANOTHER, drawsAtRandom, withRandom } from "./random";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -15,6 +17,8 @@ export type ComponentModules = Readonly<Record<string, string>>;
 
 export type ReactRender = {
   html: string;
+  /** The same without what raw HTML holds: only React's own elements. */
+  outline: string;
   /** console.error output from React */ warnings: string[];
 };
 
@@ -121,6 +125,77 @@ function refuseEval(source: ts.SourceFile): void {
   visit(source);
 }
 
+type Compiled = (
+  require: (spec: string) => unknown,
+  module: ModuleRecord,
+  exports: Record<string, unknown>,
+) => void;
+
+/**
+ * A page is rendered with some forty sets of data, and shares its header and
+ * layout with every other page: each module is compiled once. By its source,
+ * so one with the same path and other code is another one.
+ */
+const COMPILED = new Map<string, Compiled>();
+const MOST_COMPILED = 1000;
+
+function compile(path: string, source: string): Compiled {
+  const known = COMPILED.get(source);
+  if (known) return known;
+  refuseEval(
+    ts.createSourceFile(
+      `${path}.tsx`,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    ),
+  );
+  const js = ts.transpileModule(source, {
+    compilerOptions: COMPILER_OPTIONS,
+    fileName: `${path}.tsx`,
+  }).outputText;
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval -- runs code we just generated and transpiled ourselves, the whole point of the verifier
+  const compiled = new Function(
+    "require",
+    "module",
+    "exports",
+    ...HIDDEN,
+    // strict: a plain call's `this` isn't the global object
+    `"use strict";\n${js}`,
+  ) as Compiled;
+  if (COMPILED.size >= MOST_COMPILED)
+    for (const oldest of COMPILED.keys()) {
+      COMPILED.delete(oldest);
+      break;
+    }
+  COMPILED.set(source, compiled);
+  return compiled;
+}
+
+/** The JSX functions, leaving out raw HTML when asked. */
+function withOutline(jsxRuntime: unknown, on: () => boolean): unknown {
+  if (typeof jsxRuntime !== "object" || jsxRuntime === null) return jsxRuntime;
+  const wrap =
+    (make: (...args: unknown[]) => unknown) =>
+    (type: unknown, props: object, ...rest: unknown[]) =>
+      on() &&
+      typeof type === "string" &&
+      type !== "script" &&
+      type !== "style" &&
+      "dangerouslySetInnerHTML" in props
+        ? make(type, { ...props, dangerouslySetInnerHTML: undefined }, ...rest)
+        : make(type, props, ...rest);
+  return Object.fromEntries(
+    Object.entries(jsxRuntime).map(([name, value]: [string, unknown]) => [
+      name,
+      typeof value === "function"
+        ? wrap(value as Parameters<typeof wrap>[0])
+        : value,
+    ]),
+  );
+}
+
 export function renderReact(
   entry: string,
   modules: ComponentModules,
@@ -131,6 +206,8 @@ export function renderReact(
     Object.entries(modules).map(([p, s]) => [normalizePath(p), s]),
   );
   const cache = new Map<string, ModuleRecord>();
+  let outlining = false;
+  const jsxRuntime = withOutline(runtime.jsxRuntime, () => outlining);
 
   const load = (path: string): ModuleRecord => {
     const cached = cache.get(path);
@@ -138,24 +215,11 @@ export function renderReact(
     const source = sources.get(path);
     if (source === undefined)
       throw new Error(`Generated module not found: ${path}`);
-    refuseEval(
-      ts.createSourceFile(
-        `${path}.tsx`,
-        source,
-        ts.ScriptTarget.Latest,
-        true,
-        ts.ScriptKind.TSX,
-      ),
-    );
-    const js = ts.transpileModule(source, {
-      compilerOptions: COMPILER_OPTIONS,
-      fileName: `${path}.tsx`,
-    }).outputText;
     const record: ModuleRecord = { exports: {} };
     cache.set(path, record);
     const require = (spec: string): unknown => {
       if (spec === "react") return runtime.React;
-      if (spec === "react/jsx-runtime") return runtime.jsxRuntime;
+      if (spec === "react/jsx-runtime") return jsxRuntime;
       // Sanitizing isn't part of the proof (ADR-042): it only removes what's
       // dangerous, which the test data doesn't hold, and it needs a DOM
       if (spec === "dompurify")
@@ -169,19 +233,7 @@ export function renderReact(
         ).exports;
       throw new Error(`Generated code imports an unknown module: ${spec}`);
     };
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- runs code we just generated and transpiled ourselves, the whole point of the verifier
-    const run = new Function(
-      "require",
-      "module",
-      "exports",
-      ...HIDDEN,
-      // strict: a plain call's `this` isn't the global object
-      `"use strict";\n${js}`,
-    ) as (
-      require: (spec: string) => unknown,
-      module: ModuleRecord,
-      exports: Record<string, unknown>,
-    ) => void;
+    const run = compile(path, source);
     withoutEval(() => {
       run(require, record, record.exports);
     });
@@ -205,16 +257,22 @@ export function renderReact(
     const draw = (): string =>
       withoutEval(() =>
         runtime.renderToStaticMarkup(
-          runtime.createElement(component, props) as never,
+          runtime.createElement(component, asProps(props)) as never,
         ),
       );
     const html = draw();
     // React may draw a page again with the same props (always, in development)
-    if (draw() !== html)
+    const second = Object.values(modules).some(drawsAtRandom)
+      ? withRandom(ANOTHER, draw)
+      : draw();
+    if (second !== html)
       throw new Error(
-        "drawn a second time with the same props, it shows something else. It probably changes its props (a sort, a push): change a copy.",
+        Object.values(modules).some(drawsAtRandom)
+          ? "it shows a random value, another one each time. So it can't be proven the same as the old page. Make the value in the route, and give it to the page."
+          : "drawn a second time with the same props, it shows something else. It probably changes its props (a sort, a push): change a copy.",
       );
-    return ok({ html, warnings });
+    outlining = true;
+    return ok({ html, outline: draw(), warnings });
   } catch (e: unknown) {
     return err({
       code: "REACT_RENDER_FAILED",

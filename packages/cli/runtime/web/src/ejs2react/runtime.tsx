@@ -7,12 +7,14 @@
 // <form action> keep working without a full page load.
 
 import {
+  Component as ReactComponent,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   version,
   type ComponentType,
+  type ReactNode,
 } from "react";
 import {
   BrowserRouter,
@@ -21,37 +23,43 @@ import {
   useLocation,
   useNavigate,
 } from "react-router";
-import { parsePage, readAnswers, withAnswers, type Answers } from "./answers";
+import {
+  parsePage,
+  readAnswers,
+  withAnswers,
+  openDate,
+  openRefs,
+  methodsIn,
+  sameRef,
+  type Answers,
+} from "./answers";
+import { holdClicks } from "./hold";
+import { loadOldPage } from "./old-page";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
-/** The inferred type of a value (the same data ejs2react's core produces). */
+/**
+ * The type of a value: what core's Inferred says, without what only the
+ * server and the proof use (`forBrowser` in register.ts).
+ */
 export type Inferred =
-  | { kind: "unknown"; whole?: boolean }
-  | { kind: "string"; oneOf?: readonly string[]; text?: boolean }
-  | { kind: "number" }
-  | { kind: "boolean" }
-  | { kind: "printable"; opaque?: string; used?: boolean; text?: boolean }
+  | {
+      kind: "unknown" | "string" | "number" | "boolean" | "printable";
+    }
   | { kind: "date" }
-  | { kind: "function"; result?: Inferred; takesData?: boolean }
-  | { kind: "array"; of: Inferred; whole?: boolean }
-  // A copy of core's Inferred type. orString: may also be a plain string;
-  // index: the values of any key (a lookup table, counts[c.slug]);
-  // whole: the page prints all of it; id: what a "self" inside refers to
+  | { kind: "function" }
+  | { kind: "array"; of: Inferred }
+  // orList: or a list; index: the values of any key (a lookup table,
+  // counts[c.slug]); id: what a "self" inside refers to
   | {
       kind: "object";
       fields: Shape;
-      orString?: boolean;
+      orList?: Inferred;
       index?: Inferred;
-      whole?: boolean;
-      opaque?: string;
       id?: string;
     }
   | { kind: "self"; id: string };
 
-export type Shape = Record<
-  string,
-  { type: Inferred; optional: boolean; nullable?: boolean }
->;
+export type Shape = Record<string, { type: Inferred; optional: boolean }>;
 
 export type ViewEntry = {
   // Each page has its own props type; this table holds all of them, and the
@@ -69,6 +77,8 @@ type Page =
       /** What its server-only functions gave (answers.ts). */
       answers: Answers | undefined;
       status: number;
+      /** A form's answer, from a real form post: loading it again isn't one. */
+      posted?: boolean;
     }
   /** Not a page: res.send(html), an error page, plain text. */
   | { kind: "other"; body: string; type: string; status: number }
@@ -156,7 +166,32 @@ function takeInlinePage(url: string): Page | undefined {
     data: json.data,
     answers: readAnswers(json.answers),
     status: typeof json.status === "number" ? json.status : 200,
+    posted: json.posted === true,
   };
+}
+
+/** A page that fails: the visitor gets its EJS page (old-page.ts). */
+class OldPageInstead extends ReactComponent<
+  { posted: boolean; children: ReactNode },
+  { failed: "no" | "loading" | "yes" }
+> {
+  override state = { failed: "no" as const };
+  static getDerivedStateFromError() {
+    return { failed: "loading" };
+  }
+  override componentDidCatch() {
+    if (this.props.posted || !loadOldPage()) this.setState({ failed: "yes" });
+  }
+  override render() {
+    const { failed } = this.state as { failed: "no" | "loading" | "yes" };
+    if (failed === "no") return this.props.children;
+    if (failed === "loading") return null;
+    return (
+      <p style={{ color: "crimson", padding: 16 }}>
+        This page couldn&apos;t be shown. The browser&apos;s console says why.
+      </p>
+    );
+  }
 }
 
 /** attachment; filename="report.csv" → report.csv */
@@ -281,6 +316,16 @@ function CurrentPage({ views, helpers }: AppProps) {
     document.title = document.querySelector("#root title")?.textContent ?? "";
   });
 
+  // Clicks wait for the page's scripts from before it's on screen: a layout
+  // effect runs before the browser draws, the effect below some time after.
+  useLayoutEffect(() => {
+    if (
+      shown?.page.kind === "view" &&
+      document.querySelector("#root script") !== null
+    )
+      holdClicks("");
+  }, [shown]);
+
   // The page is on screen: run its own <script>s, once (scripts.ts)
   useEffect(() => {
     const root = document.getElementById("root");
@@ -380,8 +425,18 @@ function CurrentPage({ views, helpers }: AppProps) {
   // and defaultChecked again. It's the key of the navigation that loaded
   // this data, not the current one: while the next page loads, the old one
   // stays as it is, and then the new data gets new inputs.
-  const props = { ...helpers, ...reviveFields(page.data, entry.props) };
-  return <Component key={shown.key} {...withAnswers(props, page.answers)} />;
+  const props = {
+    ...helpers,
+    ...reviveFields(openData(page.data, page.answers), entry.props),
+  };
+  return (
+    <OldPageInstead
+      key={shown.key}
+      posted={posted !== undefined || page.posted === true}
+    >
+      <Component {...withAnswers(props, page.answers)} />
+    </OldPageInstead>
+  );
 }
 
 /**
@@ -474,7 +529,7 @@ function reviveFields(
   for (const [key, field] of Object.entries(shape)) {
     if (key in out) out[key] = revive(out[key], field.type, trees);
   }
-  return out;
+  return sameRef(data, out);
 }
 
 function revive(
@@ -485,16 +540,21 @@ function revive(
   if (value === null || value === undefined) return value;
   switch (type.kind) {
     case "date":
-      return typeof value === "string" ? new Date(value) : value;
+      return openDate(value);
     case "array":
       return Array.isArray(value)
-        ? value.map((v: unknown) => revive(v, type.of, trees))
+        ? sameRef(
+            value,
+            value.map((v: unknown) => revive(v, type.of, trees)),
+          )
         : value;
     case "self": {
       const tree = trees[type.id]; // the object around it with this id
       return tree ? revive(value, tree, trees) : value;
     }
     case "object": {
+      if (type.orList && Array.isArray(value))
+        return revive(value, type.orList, trees);
       if (!isRecord(value)) return value;
       const { fields, index } = type;
       const inner = type.id ? { ...trees, [type.id]: type } : trees;
@@ -516,6 +576,15 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The numbers on objects that go to server-only functions (answers.ts). */
+function openData(
+  data: Record<string, unknown>,
+  answers: Answers | undefined,
+): Record<string, unknown> {
+  const open = openRefs(data, methodsIn(answers));
+  return isRecord(open) ? open : data;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

@@ -60,6 +60,8 @@ const OPTIONAL_END = new Set([
 ]);
 /** Opening the key closes these elements if they're on top of the stack. */
 const AUTO_CLOSE: Record<string, readonly string[]> = {
+  // a link can't be in a link: `<a class="nav"><a href="/cart">`
+  a: ["a"],
   li: ["li"],
   dt: ["dt", "dd"],
   dd: ["dt", "dd"],
@@ -78,9 +80,14 @@ const CLOSES_P = new Set([
   "article",
   "aside",
   "blockquote",
+  "center",
+  "details",
+  "dialog",
+  "dir",
   "div",
   "dl",
   "fieldset",
+  "figcaption",
   "figure",
   "footer",
   "form",
@@ -103,17 +110,26 @@ const CLOSES_P = new Set([
 ]);
 
 /** Their closing tag does nothing either when none of them is open. */
+const DOCUMENT_ENDS: ReadonlySet<string> = new Set(["body", "html"]);
 const IGNORED_ENDS: ReadonlySet<string> = new Set([
   "a",
   "b",
   "button",
   "em",
+  "form",
   "i",
   "label",
   "li",
   "small",
   "span",
   "strong",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
 ]);
 
 /**
@@ -141,6 +157,32 @@ const PLAIN_BLOCKS: ReadonlySet<string> = new Set([
   "ol",
   "section",
   "ul",
+]);
+
+/** Like those, when what closes is one of them: these don't go on after it. */
+const CLOSED_WITH: ReadonlySet<string> = new Set([
+  ...PLAIN_BLOCKS,
+  "button",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "label",
+  "span",
+]);
+const FORM: ReadonlySet<string> = new Set(["form"]);
+const PARAGRAPH: ReadonlySet<string> = new Set(["p"]);
+/** A `</form>` in one of these doesn't see the form around it. */
+const FORM_ENDS_AT: ReadonlySet<string> = new Set([
+  "caption",
+  "foreignObject",
+  "table",
+  "td",
+  "template",
+  "th",
 ]);
 
 type State =
@@ -176,36 +218,68 @@ const isSpace = (c: string): boolean => /\s/.test(c);
 /** Told about each mistake that was read as a browser reads it. */
 type Repair = (issue: Issue) => void;
 
+/** Inside an if, a loop, or a partial: what's outside may explain a mistake. */
+type Inside = {
+  /** Told about mistakes that are one whatever is outside. */
+  report: Repair;
+  /** The elements open around it; undefined: not known (a partial). */
+  outside: ReadonlySet<string> | undefined;
+};
+
 export function buildTree(
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
   locate: Locator,
   repair?: Repair,
+  /** A partial: only told about mistakes that can't be the page's affair. */
+  report: Repair = () => undefined,
 ): Result<Node[], Issue> {
-  if (!repair) return buildSequence(flows, tokens, locate, false, true);
+  const named = namedTag(tokens);
+  if (named) {
+    // one tree per name, and an if where they differ
+    const [first, second] = named.names.map((name, i) =>
+      buildTree(
+        flows,
+        tokens.map((t, at) =>
+          named.at.has(at)
+            ? {
+                kind: "text",
+                value: `${named.at.get(at) ?? ""}${name}`,
+                loc: t.loc,
+              }
+            : named.at.has(at + 1) && t.kind === "text"
+              ? { ...t, value: t.value.replace(/<\/?$/, "") }
+              : t,
+        ),
+        locate,
+        i === 0 ? repair : repair && (() => undefined), // said once
+        i === 0 ? report : undefined,
+      ),
+    );
+    if (!first || !second || !first.ok) return first ?? ok([]);
+    if (!second.ok) return second;
+    return ok(
+      mergeShapes(
+        `${named.code} === ${JSON.stringify(named.names[0])}`,
+        first.value,
+        second.value,
+        true,
+      ),
+    );
+  }
+  if (!repair)
+    return buildSequence(flows, tokens, locate, false, true, {
+      inside: { report, outside: undefined },
+    });
   const read = (answers: Answers): Attempt => {
     const repairs: Issue[] = [];
-    const tree = buildSequence(
-      flows,
-      tokens,
-      locate,
-      false,
-      true,
-      (issue) => repairs.push(issue),
+    const tree = buildSequence(flows, tokens, locate, false, true, {
+      repair: (issue) => repairs.push(issue),
       answers,
-    );
+    });
     return { tree, repairs };
   };
-  let result = read(new Map());
-  if (!result.tree.ok && result.tree.error.code === "UNBALANCED_HTML") {
-    const open = openIfs(flows, tokens, locate);
-    if (open.length > 0 && open.length <= MAX_OPEN_IFS) {
-      const both = bothShapes(open, new Map(), read);
-      // another mistake, in a shape that's fine itself: that one says more
-      if (both.tree.ok || both.tree.error.code !== "UNBALANCED_HTML")
-        result = both;
-    }
-  }
+  const result = inShapes(flows, tokens, locate, read);
   const said = new Set<string>();
   for (const issue of result.repairs) {
     const text = `${issue.message} ${issue.loc?.start ?? ""}`;
@@ -215,20 +289,68 @@ export function buildTree(
   return result.tree;
 }
 
+/**
+ * `const tag = url ? 'a' : 'div'` and `<<%= tag %> …>…</<%= tag %>>`: the
+ * variable, its two names and the tokens that print it in a tag, each with
+ * the `<` or `</` before it.
+ */
+function namedTag(
+  tokens: readonly EjsToken[],
+):
+  | { code: string; names: [string, string]; at: Map<number, string> }
+  | undefined {
+  for (const [i, t] of tokens.entries()) {
+    const before = tokens[i - 1];
+    if (t.kind !== "output" || before?.kind !== "text") continue;
+    if (!before.value.endsWith("<")) continue;
+    const code = t.code.trim();
+    const [a, b, ...rest] = ternaryTexts(written(t, tokens)) ?? [];
+    if (a === undefined || b === undefined || rest.length > 0) return undefined;
+    if (!/^[A-Za-z_$][\w$]*$/.test(code)) return undefined;
+    if (![a, b].every((name) => /^[a-z][a-z0-9]*$/.test(name)))
+      return undefined;
+    const at = new Map<number, string>();
+    for (const [j, other] of tokens.entries()) {
+      const left = tokens[j - 1];
+      const [open] = (left?.kind === "text" && /<\/?$/.exec(left.value)) || [];
+      if (
+        other.kind === "output" &&
+        other.code.trim() === code &&
+        open !== undefined
+      )
+        at.set(j, open);
+    }
+    return { code, names: [a, b], at };
+  }
+  return undefined;
+}
+
 /** An `if` read as if we knew which way it goes (see shapes.ts). */
 type Answers = ReadonlyMap<Flow, boolean>;
 type Attempt = { tree: Result<Node[], Issue>; repairs: Issue[] };
-/** Each one doubles the number of times the page is read. */
-const MAX_OPEN_IFS = 3;
+/** The most shapes a page is read in: five ifs, or an else-if chain of 32. */
+const MAX_SHAPES = 32;
 
-/** The page's own ifs that open an element for others to close, or close one. */
+/**
+ * The page's own ifs that open an element for others to close, or close one.
+ * Of an if with an answer, the ones in that branch: `else if` is an if there.
+ */
 function openIfs(
   flows: readonly Flow[],
   tokens: readonly EjsToken[],
   locate: Locator,
+  answers: Answers,
 ): { flow: IfFlow; issue: Issue }[] {
   return flows.flatMap((flow) => {
     if (flow.kind !== "if") return [];
+    const answer = answers.get(flow);
+    if (answer !== undefined)
+      return openIfs(
+        answer ? flow.then : (flow.else ?? []),
+        tokens,
+        locate,
+        answers,
+      );
     for (const branch of [flow.then, flow.else ?? []]) {
       const alone = buildSequence(branch, tokens, locate, false, false);
       if (!alone.ok && alone.error.code === "UNBALANCED_HTML")
@@ -238,19 +360,42 @@ function openIfs(
   });
 }
 
-/** Read the page for each way these ifs can go, and put the trees together. */
-function bothShapes(
-  open: readonly { flow: IfFlow; issue: Issue }[],
-  answers: Answers,
+/** Read it; if that fails, for each way the ifs in it can go. */
+function inShapes(
+  flows: readonly Flow[],
+  tokens: readonly EjsToken[],
+  locate: Locator,
   read: (answers: Answers) => Attempt,
 ): Attempt {
-  const [first, ...rest] = open;
-  if (!first) return read(answers);
-  const { flow, issue } = first;
-  const yes = bothShapes(rest, new Map(answers).set(flow, true), read);
-  if (!yes.tree.ok) return yes;
-  const no = bothShapes(rest, new Map(answers).set(flow, false), read);
-  if (!no.tree.ok) return no;
+  const once = read(new Map());
+  if (once.tree.ok || once.tree.error.code !== "UNBALANCED_HTML") return once;
+  const shapes = { left: MAX_SHAPES };
+  const both = bothShapes(
+    (answers) => openIfs(flows, tokens, locate, answers)[0],
+    new Map(),
+    read,
+    shapes,
+  );
+  // another mistake, in a shape that's fine itself: that one says more
+  return both && (both.tree.ok || both.tree.error.code !== "UNBALANCED_HTML")
+    ? both
+    : once;
+}
+
+/** Read the page for each way these ifs can go, and put the trees together. */
+function bothShapes(
+  next: (answers: Answers) => { flow: IfFlow; issue: Issue } | undefined,
+  answers: Answers,
+  read: (answers: Answers) => Attempt,
+  shapes: { left: number },
+): Attempt | undefined {
+  const open = next(answers);
+  if (!open) return shapes.left-- > 0 ? read(answers) : undefined;
+  const { flow, issue } = open;
+  const yes = bothShapes(next, new Map(answers).set(flow, true), read, shapes);
+  if (!yes?.tree.ok) return yes;
+  const no = bothShapes(next, new Map(answers).set(flow, false), read, shapes);
+  if (!no?.tree.ok) return no;
   return {
     tree: ok(mergeShapes(flow.test, yes.tree.value, no.tree.value)),
     repairs: [
@@ -271,11 +416,15 @@ function buildSequence(
   locate: Locator,
   inSvg: boolean,
   isRoot: boolean,
-  /** Only for the top level: elsewhere the end tag may belong outside. */
-  repair?: Repair,
-  answers?: Answers,
+  how: {
+    /** Only for the top level: elsewhere the end tag may belong outside. */
+    repair?: Repair;
+    inside?: Inside;
+    answers?: Answers;
+  } = {},
 ): Result<Node[], Issue> {
-  const b = new SequenceBuilder(tokens, locate, inSvg, repair);
+  const { repair, inside, answers } = how;
+  const b = new SequenceBuilder(tokens, locate, inSvg, repair, inside);
   const fed = feed(b, flows, tokens, answers);
   return fed.ok ? b.finish(isRoot) : fed;
 }
@@ -309,7 +458,8 @@ function feed(
         if (!b.beforeBlock(f.loc)) break;
         const answer = answers?.get(f);
         if (answer !== undefined) {
-          const fed = feed(b, answer ? f.then : (f.else ?? []), tokens);
+          const branch = answer ? f.then : (f.else ?? []);
+          const fed = feed(b, branch, tokens, answers);
           if (!fed.ok) return fed;
           break;
         }
@@ -389,12 +539,15 @@ class SequenceBuilder {
 
   /** Open when </body> came: closed at the end, and reported already. */
   private readonly ended = new Set<Node>();
+  /** `body` and `html`, once their end tags came. */
+  private readonly closed = new Set<string>();
 
   constructor(
     private readonly tokens: readonly EjsToken[],
     private readonly locate: Locator,
     private readonly svgBase: boolean,
     private readonly repair?: Repair,
+    private readonly inside?: Inside,
   ) {}
 
   inSvg(): boolean {
@@ -561,7 +714,14 @@ class SequenceBuilder {
         }
         const t = x.kind === "chunk" ? this.tokens[x.token] : undefined;
         if (t?.kind === "text" && !ends.test(t.value))
-          parts.push({ kind: "text", value: t.value });
+          parts.push({
+            kind: "text",
+            // between class names, a line break is as good as a space
+            value:
+              this.attrName.toLowerCase() === "class"
+                ? t.value.replace(/\s+/g, " ")
+                : t.value,
+          });
         else if (t?.kind === "output" && !includeNode(t))
           parts.push({
             kind: "expr",
@@ -637,6 +797,10 @@ class SequenceBuilder {
               this.startTag(at, "endTagName");
               i += 1;
               continue;
+            }
+            if (value.startsWith("</>", i)) {
+              i += 2; // a browser drops it
+              break;
             }
             if (isLetter(next)) {
               this.flushText(at);
@@ -807,12 +971,12 @@ class SequenceBuilder {
         });
         return;
       case "beforeAttrValue":
+      case "attrValueUnquoted":
         this.state = "attrValueUnquoted";
-        this.pushPart(expr);
+        this.pushPart({ ...expr, unquoted: true });
         return;
       case "attrValueDouble":
       case "attrValueSingle":
-      case "attrValueUnquoted":
         this.pushPart(expr);
         return;
       case "comment":
@@ -865,14 +1029,38 @@ class SequenceBuilder {
 
   /** The nodes of a branch or a loop body, read on their own. */
   block(flows: readonly Flow[]): Result<Node[], Issue> {
-    if (this.state !== "rawText")
-      return buildSequence(
+    if (this.state !== "rawText") {
+      const report = this.repair ?? this.inside?.report;
+      const svg = this.inSvg();
+      if (!report)
+        return buildSequence(flows, this.tokens, this.locate, svg, false);
+      const around = this.inside ? this.inside.outside : new Set<string>();
+      const outside =
+        around && new Set([...around, ...this.stack.map((e) => e.tag)]);
+      const { tree, repairs } = inShapes(
         flows,
         this.tokens,
         this.locate,
-        this.inSvg(),
-        false,
+        (answers) => {
+          const repairs: Issue[] = [];
+          const inside = {
+            report: (issue: Issue) => repairs.push(issue),
+            outside,
+          };
+          const tree = buildSequence(
+            flows,
+            this.tokens,
+            this.locate,
+            svg,
+            false,
+            { inside, answers },
+          );
+          return { tree, repairs };
+        },
       );
+      if (tree.ok) repairs.forEach(report);
+      return tree;
+    }
     // inside <script>: text, and it can't close the element
     const inner = new SequenceBuilder(this.tokens, this.locate, false);
     inner.state = "rawText";
@@ -978,6 +1166,25 @@ class SequenceBuilder {
     const lower = tag.toLowerCase();
     const loc = this.locate(this.tagStart, end);
 
+    // `<a href="/">Home<a></li>`: the slash is missing
+    const report = this.repair ?? this.inside?.report;
+    if (
+      report &&
+      lower === "a" &&
+      this.attrs.length === 0 &&
+      this.stack.at(-1)?.tag === "a"
+    ) {
+      report({
+        code: "REPAIRED_HTML",
+        message:
+          "`<a>` where `</a>` was most likely meant: the React page ends the link here. A browser makes empty links of it, so the old page may show a little extra space there.",
+        loc,
+      });
+      this.stack.pop();
+      this.state = "data";
+      return;
+    }
+
     // Implied end tags: `<li>a<li>b` closes the first <li>.
     const closes = AUTO_CLOSE[lower] ?? [];
     for (
@@ -1021,11 +1228,34 @@ class SequenceBuilder {
     if (tag === "html" && this.ended.size > 0) return;
     if (i < 0) {
       if (
+        tag === "p" &&
+        this.repaired(
+          tag,
+          "</p> closes nothing: the <p> ended before it, at an element that can't be in one. Browsers make an empty paragraph here, and so does the React page.",
+          loc,
+          PARAGRAPH,
+        )
+      ) {
+        this.append({ kind: "element", tag, attrs: [], children: [], loc });
+        return;
+      }
+      if (
         this.repaired(
           tag,
           `</${tag}> closes nothing: there is one too many, or an opening <${tag}> is missing. Browsers ignore it, and so does the React page.`,
           loc,
           IGNORED_ENDS,
+        )
+      )
+        return;
+      // the footer partial wrote it already
+      if (
+        this.closed.has(tag) &&
+        this.repaired(
+          tag,
+          `</${tag}> comes a second time: the page (or a partial in it) closed <${tag}> before. Browsers ignore it, and so does the React page.`,
+          loc,
+          DOCUMENT_ENDS,
         )
       )
         return;
@@ -1040,6 +1270,25 @@ class SequenceBuilder {
       .slice(i + 1)
       .filter((e) => !OPTIONAL_END.has(e.tag));
     const [first] = stillOpen;
+    // `<form><div></form></div>`: </form> says that the form ends, but what's
+    // open stays open, and in the form
+    const form = this.stack[i];
+    if (
+      first &&
+      form &&
+      tag === "form" &&
+      !this.stack.slice(i + 1).some((e) => FORM_ENDS_AT.has(e.tag)) &&
+      this.repaired(
+        tag,
+        `</form> comes before the </${first.tag}> of the <${first.tag}> on line ${first.loc.line}, which opened in the form. In a browser the <${first.tag}> stays in the form, and so it does on the React page.`,
+        loc,
+        FORM,
+      )
+    ) {
+      while (OPTIONAL_END.has(this.stack.at(-1)?.tag ?? "")) this.stack.pop();
+      this.stack.splice(i, 1);
+      return;
+    }
     // `<div> </body> <script>`: the div stays open until the page's very end,
     // so what comes after </body> goes in it
     if (
@@ -1061,11 +1310,12 @@ class SequenceBuilder {
     if (
       first &&
       PLAIN_BLOCKS.has(tag) &&
-      stillOpen.every((e) => PLAIN_BLOCKS.has(e.tag)) &&
+      stillOpen.every((e) => CLOSED_WITH.has(e.tag)) &&
       this.repaired(
         first.tag,
         `<${first.tag}> is never closed: browsers close it at the </${tag}> on line ${loc.line}, and so does the React page.`,
         first.loc,
+        CLOSED_WITH,
       )
     ) {
       this.stack.length = i;
@@ -1074,12 +1324,28 @@ class SequenceBuilder {
     if (first) {
       this.fail(
         "UNBALANCED_HTML",
-        `</${tag}> closes <${tag}>, but <${first.tag}> (line ${first.loc.line}) is still open.`,
+        `</${tag}> closes <${tag}>, but <${first.tag}> (line ${first.loc.line}) is still open.${this.typo(tag)}`,
         loc,
       );
       return;
     }
     this.stack.length = i;
+    if (DOCUMENT_ENDS.has(tag)) this.closed.add(tag);
+  }
+
+  /** `<a href="/">Home<a></li>`: the slash is missing. */
+  private typo(closing: string): string {
+    const last = this.stack.at(-1);
+    return last &&
+      last.tag !== closing &&
+      last.attrs.length === 0 &&
+      this.stack
+        .at(-2)
+        ?.children.some(
+          (n) => n.kind === "element" && n !== last && n.tag === last.tag,
+        )
+      ? ` Line ${last.loc.line} has \`<${last.tag}>\` where \`</${last.tag}>\` was most likely meant. Fix that one character and convert again.`
+      : "";
   }
 
   /** Whether this mistake is one browsers have a simple rule for. */
@@ -1089,9 +1355,15 @@ class SequenceBuilder {
     loc: Loc,
     also?: ReadonlySet<string>,
   ): boolean {
-    if (!this.repair || !(PLAIN_BLOCKS.has(tag) || also?.has(tag)))
-      return false;
-    this.repair({ code: "REPAIRED_HTML", message, loc });
+    // in an if: only an end tag that no element around it can be closed by
+    const { outside } = this.inside ?? {};
+    const isNobodys =
+      outside !== undefined &&
+      !outside.has(tag) &&
+      (also === IGNORED_ENDS || also === PARAGRAPH);
+    const repair = this.repair ?? (isNobodys ? this.inside?.report : undefined);
+    if (!repair || !(PLAIN_BLOCKS.has(tag) || also?.has(tag))) return false;
+    repair({ code: "REPAIRED_HTML", message, loc });
     return true;
   }
 
@@ -1205,9 +1477,9 @@ function written(t: OutputToken, tokens: readonly EjsToken[]): OutputToken {
   );
   const [only] = code;
   if (only === undefined || code.length > 1) return t;
-  const value = /^\s*(?:let|const|var)\s+[\w$]+\s*=\s*([^;]+?);?\s*$/.exec(
-    only,
-  );
+  const value = new RegExp(
+    `(?:^|[;{}\\n])\\s*(?:let|const|var)\\s+${name.replaceAll("$", "\\$")}\\s*=\\s*([^;]+?)\\s*(?:;|$)`,
+  ).exec(only);
   return value?.[1] === undefined ? t : { ...t, code: value[1] };
 }
 
@@ -1240,6 +1512,11 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
   for (const [branch, when] of branches) {
     const parts = textParts(branch, code);
     if (!parts) return undefined;
+    const quoted = t.escaped ? escapedQuotes(parts) : undefined;
+    if (quoted) {
+      out.push({ ...quoted, when, loc: t.loc });
+      continue;
+    }
     // <%= escapes its output: a quote in it would reach the page as &#34;
     if (
       t.escaped &&
@@ -1251,6 +1528,37 @@ function ternaryAttrs(t: OutputToken): Attr[] | undefined {
     for (const a of attrs) out.push({ ...a, when, loc: t.loc });
   }
   return out;
+}
+
+/**
+ * `<%= x ? 'data-a="' + x + '"' : '' %>`: escaped, so the tag has
+ * `data-a=&#34;csv&#34;`. That's a value without quotes around it, and with
+ * two quotes in it.
+ */
+function escapedQuotes(
+  parts: readonly AttrPart[],
+): Omit<Attr, "loc"> | undefined {
+  const [before, value, after] = parts.filter(
+    (p) => p.kind === "expr" || p.value !== "",
+  );
+  if (
+    before?.kind !== "text" ||
+    value?.kind !== "expr" ||
+    after?.kind !== "text"
+  )
+    return undefined;
+  const [, name, quote] =
+    /^\s*([a-z][\w:-]*)=(["'])$/i.exec(before.value) ?? [];
+  if (name === undefined || quote === undefined || after.value.trim() !== quote)
+    return undefined;
+  return {
+    name,
+    value: [
+      { kind: "text", value: quote },
+      { ...value, unquoted: true },
+      { kind: "text", value: quote },
+    ],
+  };
 }
 
 /** `c ? " selected" : ""` → the two texts it can print. */
@@ -1271,8 +1579,23 @@ function ternaryTexts(t: OutputToken): string[] | undefined {
 const STATIC_ATTR =
   /^\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/;
 
-/** A string, or a template literal: its text and its values. */
+/** A string, a template literal or texts put together: text and values. */
 function textParts(n: AnyNode, code: string): AttrPart[] | undefined {
+  // 'href="' + url + '"'
+  if (n.type === "BinaryExpression" && n.operator === "+") {
+    const left = textParts(n.left, code);
+    if (!left) return undefined; // it could be a sum
+    return [
+      ...left,
+      ...(textParts(n.right, code) ?? [
+        {
+          kind: "expr" as const,
+          code: code.slice(n.right.start, n.right.end),
+          escaped: false,
+        },
+      ]),
+    ];
+  }
   if (n.type === "Literal" && typeof n.value === "string")
     return [{ kind: "text", value: n.value }];
   if (n.type !== "TemplateLiteral") return undefined;

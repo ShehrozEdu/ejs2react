@@ -2,6 +2,7 @@
 // a path → source map, and a custom `includer` serves partials from it, so
 // no file system is needed (works in the browser too).
 
+import { parseExpressionAt, type Expression } from "acorn";
 import ejs from "ejs";
 import type { Issue } from "../issue";
 import {
@@ -23,6 +24,8 @@ export function renderEjs(
   data: Record<string, unknown>,
   /** The layout express-ejs-layouts puts the page in. */
   around?: Frame,
+  /** Rendered many times: a name to keep the compiled templates under. */
+  keep?: { name: string; included: (path: string) => void },
 ): Result<string, Issue> {
   // Each template, with its include paths rewritten to root-absolute keys.
   const byPath = new Map(
@@ -46,16 +49,22 @@ export function renderEjs(
     data: Record<string, unknown>,
   ): string =>
     ejs.render(template, data, {
-      filename: path,
+      filename: `${keep?.name ?? ""}${path}`,
+      ...(keep ? { cache: true } : {}),
       // EJS gives the includer the path as written (our "/key"), plus its own
       // guess at the full path, which we ignore.
       includer: (included) => {
         const key = resolveIncludePath("", included); // adds .ejs when it's missing
         const template = byPath.get(key);
+        // A name made of two parts that the test data put together: EJS would
+        // throw, and such a page is never sent. Here it's nothing on both sides.
+        if (template === undefined && included.startsWith(COMPUTED))
+          return { filename: key, template: "" };
         if (template === undefined) {
           throw new Error(`Included file not found: ${key}`);
         }
-        return { filename: key, template };
+        keep?.included(key);
+        return { filename: `${keep?.name ?? ""}${key}`, template };
       },
     });
   // ejs-mate: the page calls layout('name'), and is the layout's `body`
@@ -89,8 +98,9 @@ export function renderEjs(
 
 /** `include("x"` or `include('x'` with a literal path. */
 const INCLUDE_CALL = /\binclude\(\s*(['"`])([^'"`$]+)\1(?!\s*\+)/g;
-/** `include('widgets/' + type` or `` include(`widgets/${type}` ``: a computed path. */
-const COMPUTED_INCLUDE = /\binclude\(\s*(?=(['"])[^'"]*\1\s*\+|`[^`]*\$\{)/g;
+const INCLUDE = /\binclude\(/g;
+/** How a computed path starts once it's rewritten. */
+const COMPUTED = "/./";
 
 /**
  * `include('partials/x')` inside views/a.ejs → `include('/views/partials/x.ejs')`.
@@ -99,12 +109,36 @@ const COMPUTED_INCLUDE = /\binclude\(\s*(?=(['"])[^'"]*\1\s*\+|`[^`]*\$\{)/g;
  * way everywhere: on disk, in tests and in the browser.
  */
 function rewriteIncludes(source: string, from: string): string {
-  const folder = JSON.stringify(`/${dirname(from)}/`);
-  return source
-    .replace(
-      INCLUDE_CALL,
-      (_, quote: string, path: string) =>
-        `include(${quote}/${resolveIncludePath(from, path)}${quote}`,
-    )
-    .replace(COMPUTED_INCLUDE, `include(${folder} + `);
+  const folder = JSON.stringify(`${COMPUTED}${dirname(from)}/`);
+  const out = source.replace(
+    INCLUDE_CALL,
+    (_, quote: string, path: string) =>
+      `include(${quote}/${resolveIncludePath(from, path)}${quote}`,
+  );
+  let done = "";
+  let end = 0;
+  for (const { index, 0: call } of out.matchAll(INCLUDE)) {
+    const start = index + call.length;
+    const inTag = out.lastIndexOf("<%", index) > out.lastIndexOf("%>", index);
+    const path = start < end || !inTag ? undefined : pathAt(out, start);
+    if (!path) continue;
+    done += `${out.slice(end, start)}${folder} + (${out.slice(start, path.end)})`;
+    end = path.end;
+  }
+  return done + out.slice(end);
+}
+
+/** `'widgets/' + type`, `on ? 'a' : 'b'`, `name`: a path, but not a fixed one. */
+function pathAt(source: string, start: number): Expression | undefined {
+  try {
+    const e = parseExpressionAt(source, start, { ecmaVersion: "latest" });
+    const path = e.type === "SequenceExpression" ? e.expressions[0] : e;
+    return !path ||
+      (path.type === "Literal" && typeof path.value === "string") ||
+      path.type === "ObjectExpression"
+      ? undefined
+      : path;
+  } catch {
+    return undefined; // prose: "include(s) tax"
+  }
 }

@@ -120,7 +120,11 @@ export async function proxy(request: NextRequest) {
       if (allowed !== policy) headers.set(CSP, `script-src 'nonce-${nonce}'`);
       sent.set(CSP, allowed);
     }
-    out = NextResponse.next({ request: { headers }, headers: sent });
+    out = NextResponse.next({
+      request: { headers },
+      headers: sent,
+      status: res.status, // a "not found" page of the app's is a 404
+    });
   }
   for (const c of cookies) out.headers.append("set-cookie", c);
   return out;

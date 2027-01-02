@@ -404,7 +404,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
   - **`init`** offers Next.js. React 18 and JavaScript output are refused for it for now.
 - **Alternatives:** Next.js alone, rewriting Express routes as route handlers (the server code would have to be rewritten, and nothing would prove it still behaves the same); the page component fetching the route itself (a server component can't set cookies, so a session created or changed on a GET was lost; that's how `/restricted`'s "Access denied!" disappeared in the first run); a client-only Next app (no server rendering, no reason to pick Next).
 - **Checked:** route-separation: 7/7 pages the same in Chrome. Express's `auth` example: 4/4 the same, and a Chrome script ran the whole flow through the Next app: "Access denied!" after a redirect, a wrong password, `tj`/`foobar`, the restricted page, logout, all as the original app is written to show.
-- **Limits:** links are full page loads (no client-side navigation between pages); status codes of pages are Next's (200); a page that isn't converted shows its HTML inside the Next app, and its own scripts don't run; React 19 and TypeScript only.
+- **Limits:** links are full page loads (no client-side navigation between pages); ~~status codes of pages are Next's (200)~~ (the app's own since ADR-081); a page that isn't converted shows its HTML inside the Next app, and its own scripts don't run; React 19 and TypeScript only.
 
 ## ADR-046: The AI fixer, tuned on a real model
 
@@ -597,6 +597,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Context:** on a busy computer, a test clicked "Sign In" on DVinyl's converted login page before the page's script had started. That script sends the form; without it the browser did, as a GET, and the password was in the address (and so in the history and the server's log). An EJS page runs its scripts while it loads. A converted one shows first and runs them a moment later (ADR-054, ADR-060), so the gap is ours. 0.1.3 has it too.
 - **Decision:** until the page's scripts have run, a click on a button and a form sent with Enter are kept, and done again afterwards. Twice on the same button counts once. Links to other pages and fields work at once.
 - **Decision (Next.js):** its HTML is there even before React, so the code that keeps the clicks is a small script in `<head>`, with the nonce when the app has a strict policy. A page without scripts of its own isn't held.
+- **Fixed later (2027-01-02):** holding started in an effect after the page was drawn: up to 10 ms in Firefox, 25 ms in Safari's engine, more on a slow phone. It starts before the page is drawn now. Chrome never showed it; WebKit did.
 - **Alternatives:** hide the page until its scripts have run (every page appears later); run the scripts before the stylesheets (the bugs of ADR-060 again); keep forms only (a button whose script opens a dialog would do nothing).
 - **Limit:** a script that never finishes loading keeps the buttons waiting too.
 
@@ -679,7 +680,7 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Spaces (replaces the limits in ADR-020, ADR-066 and ADR-068):** `<a>Home </a><b>x</b>` lost its space in React, and the proof said it was fine, because it dropped spaces at the edges of elements on both sides. The proof now follows a line of text through links and other inline elements, as a browser does: one space between words, in the element it comes first in. The generator keeps every space that could show, also around partials, and next to lists and partials that may show nothing.
 - **An `if` that opens an element and doesn't close it:** the page is read twice, once per answer, and the trees are put together: what's equal once, the rest in `saved ? … : …`. Each such `if` doubles the work, so there's a maximum.
 - **A page that closes its layout's `<div>`:** the page and its layout are read as one document.
-- **Still a limit:** an element that a stylesheet rule makes inline isn't recognised (a class from Tailwind or Bootstrap, and `style`, are). A page without a doctype was in the browser's quirks mode and isn't any more: 4 pixels in UniFi's `/voucher/v2`.
+- **Still a limit:** ~~an element that a stylesheet rule makes inline isn't recognised~~ (it is since ADR-077). A page without a doctype was in the browser's quirks mode and isn't any more: 4 pixels in UniFi's `/voucher/v2`.
 
 ## ADR-073: Errors that are only about types
 
@@ -693,3 +694,61 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision:** `npm run build` at the root runs the app's `build` first when it makes files the app needs, then ours. A build that only compiles or bundles TypeScript is left out when the server runs from source (ADR-069).
 - **Also (ADR-063):** a field changed before the page's scripts have run is told to them afterwards. UniFi's language menu did nothing when used too early.
 - **Limit:** a build that needs a step before it, such as `prisma generate`, still needs it.
+
+## ADR-075: What four unseen apps showed
+
+- **Context:** the eight apps we test with had shaped the tool. Four apps it had never seen got 59 of 75 pages on the first try (an earlier set of four: 18 of 68). Fixed since: 67 of 67 (8 of the 75 "pages" were partials).
+- **Holes in the proof, both closed:** a partial chosen by name was only shown with the first name it can have; now each is shown once. A page whose template fails on all filled test data counted as proven, because the empty data passed.
+- **Decision:** an include with two or more names in its path becomes an if in an if, and a combination no template has is refused by name. Loops may count down.
+- **Decision:** when a layout partial is spliced into a page, the page's arguments reach the partials in it, as EJS does. Only names their code uses are passed on: `content="width=device-width"` isn't a use of `width`.
+
+## ADR-076: HTML mistakes, loops that stop and `include(body)`
+
+- **Context:** eight more unseen apps, chosen from a list before looking at a template: 109 of 154 pages on the first try.
+- **The proof's largest hole so far:** React's HTML was read back by an HTML parser, which repairs it. In the browser React makes the elements itself. `<p><b><pre>` and `<a><a>` passed, and the new page's tree wasn't the old one's. Now React's own elements are also compared with what a browser reads in them (`verify/nesting.ts`, `INVALID_NESTING`). 14 pages we had called proven weren't.
+- **Decision:** where browsers have a simple rule, we follow it: a `</form>` that's too early or has no form, `</>`, a `<button>` or `<span>` that's never closed, a link in a link, a `<div>` straight in a table, a lone `</p>` (an empty paragraph). The rest stays EJS, with the reason.
+- **Loops:** `break` becomes a list that ends there, when only the loop's own variables and the page's decide it. `for (; i <= a && i <= b; i++)` goes on from `i`, when nothing reads `i` afterwards.
+- **`include(body)` in a layout:** it can be the pages that the app's own `res.render('layout', { body: 'home' })` calls name. One call that computes the name and it's refused: a page we don't know would show nothing. (First try: "any template next to it". DVinyl passes a path there.)
+- **`javascript:` links and `value` on a `<select>`:** a ref puts them back, like inline handlers. React replaces the first with an error, and would choose an option for the second, which HTML doesn't.
+- **Values without quotes:** `value=<%= id %>` ends at the first space. React keeps all of it; the proof uses texts without spaces there, and the report says so.
+- **Limits:** a block in a table row inside a loop, a `<table>` or `<div>` that an `else if` opens and doesn't close, `moment(date).format(…)` as a function that stays on the server.
+
+## ADR-077: The app's stylesheets say where a space shows
+
+- **Context:** NutriKenya's "Edit Hide" became "EditHide" in Chrome. `.inline-form { display: inline }` makes the line break before the form a visible space. We knew only class names such as `inline-block`, and so did the proof.
+- **Decision:** read the app's own `.css` files and `<style>`s for two things, `display: inline…` and `white-space: pre…`, and give them to the generator and the proof (`html/css.ts`). A rule counts when its classes are in a template. When an element only may have the class, the space stays: one too many never shows.
+- **Alternatives:** keep every space (`{" "}` between all elements); measure in a browser (`convert` has none).
+- **Limits:** stylesheets from a CDN aren't read, `.scss` neither; the selector's parents aren't checked (`.menu li` counts for each `<li>`).
+
+## ADR-078: Functions on the server take whole objects
+
+- **Context:** ADR-070 let a page hand single values to a function that stays on the server. `itemImageUrl(item)` or `t(key, { count })` gets an object, and most of DVinyl's pages call those.
+- **Decision:** the server renders the EJS page first and watches what it reads. Each answer a function gave goes to the browser in a table, under its arguments as JSON. An object among the arguments is written as its place in the page's data (`ejs2react:ref`), not its contents. Dates, functions and odd values in an answer travel marked and are made again in the browser.
+- **What may go:** what the old page's HTML showed this visitor. Anything else gets a placeholder; when the page needs the value itself, that request gets the EJS page.
+- **Alternatives:** the browser calls the server for each answer (a page that flickers, and an endpoint anyone can ask anything); copy the function (it needs the database or the language files).
+
+## ADR-079: Code that real templates have, and when to give the old page
+
+- **Context:** the known apps had pages that stayed EJS for one line each: a function an object brings along (`item.plugin.cover(item)`), a random id, `presets[x] || presets.default`, a partial whose path is in a constant, a `Map` the template fills itself, data called `key`.
+- **Decision:** each is converted as what it does, and the proof runs all of it. Functions of objects stay on the server, like helpers; random ids are made once per visit (`useState`); `key` and `ref` get another prop name, since React keeps those for itself.
+- **Decision:** a page may be React for most data and EJS for some. The proof uses the same server code as the app, so it knows when: the report says with how many of the tests, and why. Such a page is only React when at least three quarters of its filled test data are.
+- **Limit:** a `partial: "…"` the template computes isn't checked against the names we found.
+
+## ADR-080: The proof looks for data that gets everywhere
+
+- **Context:** "every page verified" was true for the test data only, and nobody could see what that data had skipped. In DVinyl it had missed many parts, mostly branches that need two things at once.
+- **Decision:** the template counts which of its blocks run (`verify/reach.ts`). While some haven't, mixed data is tried (each field missing, empty, false, odd or filled, from a seed, so a run can be repeated), and data that gets somewhere new joins the proof. What nothing reached is in the report, by file and line. We don't call those parts proven.
+- **What it found at once, all fixed:** a boolean or list in a variable (`const on = a > b; <%= on %>`) printed nothing in React; `maxlength` without a value became `NaN`; `JSON.stringify(list.filter(…))` sent the rows the filter had taken out.
+- **Decision (least data):** for each field we know how the page uses it. Only asked whether it's there: the server sends `true`, not the object. Printed whole (`JSON.stringify(x)`): what the old page read of it. Only in `value=`, `data-*` or `aria-*`: as it is, because React writes booleans there like EJS.
+- **Alternatives:** solve the conditions (an SMT solver, much code for the last few); ask for a coverage number per page (it says nothing about what to look at).
+- **Limit:** a part that depends on today's date, on two lists that must match, or that can't happen at all stays on the list.
+
+## ADR-081: A page that fails in the browser becomes the EJS page
+
+- **Context:** a proof by tests can miss something. React takes the whole page away when a component fails, so one unexpected `null` would be a white page, where the old app worked.
+- **Decision:** an error boundary around each page (Vite), `error.tsx` (Next.js). It sets a cookie for that path and loads the page again; the server answers once with the original EJS page, and logs which page failed. Missing answers of server functions throw, so they end there too. Once per page and visit, so it can't go round and round.
+- **A page that answered a form:** loading it again would send the form twice, so the visitor gets a message instead.
+- **Also:** a page loaded in an `<iframe>` gets the EJS page, as the old app gave it.
+- **Alternatives:** an error message (the old app didn't have one); send the EJS HTML along with every page (twice the size, and the data we leave out would be in it).
+- **Next.js, tried on two whole apps for the first time:** the React app didn't build (`views.ts` had notes for the server in it: now only what the browser uses, by an allow-list), a 404 page was a 200, and React drew pages with a `<title>` among other head tags twice. The README says what to set up for visitors' addresses, because Express only sees Next.js.
+- **Limit:** an error in a click handler isn't a failed page; it's in the browser's console, as before.

@@ -237,11 +237,14 @@ describe("generateComponent", () => {
               a{" "}
               <span
                 data-ejs2react-raw=""
+                style={{ display: "contents" }}
                 dangerouslySetInnerHTML={{ __html: more }}
               />
             </p>
             <script
-              dangerouslySetInnerHTML={{ __html: \`var d = \${JSON.stringify(d)};\` }}
+              dangerouslySetInnerHTML={{
+                __html: \`var d = \${JSON.stringify(d) ?? ""};\`,
+              }}
             />
           </>
         );
@@ -296,14 +299,15 @@ describe("generateComponent", () => {
             if (i < 0) continue;
             const prop = decl.slice(0, i).trim();
             const value = decl.slice(i + 1).trim();
-            if (prop === "" || value === "") continue;
+            // an empty --x is a value of its own; React only writes it as " "
+            if (prop === "" || (value === "" && !prop.startsWith("--"))) continue;
             const key = prop.startsWith("--")
               ? prop
               : prop
                   .toLowerCase()
                   .replace(/^-ms-/, "ms-")
                   .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-            out[key] = value;
+            out[key] = value || " ";
           }
           return out;
         }

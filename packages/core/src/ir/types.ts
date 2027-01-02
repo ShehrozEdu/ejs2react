@@ -1,6 +1,8 @@
 // The IR (intermediate representation): the tree every stage works on.
 // parse (EJS → IR) → generate (IR → TSX) → verify. See docs/PLAN.md, "The IR".
 
+import type { Spacing } from "../html/css";
+
 // ── Piece 1: where something came from in the original .ejs file ──────────
 
 /** A source location, so reports can point at the original template. */
@@ -20,7 +22,8 @@ export type Loc = {
 /** One piece of an attribute value: literal text or an EJS output tag. */
 export type AttrPart =
   | { kind: "text"; value: string }
-  | { kind: "expr"; code: string; escaped: boolean };
+  /** `unquoted`: `value=<%= id %>`, which ends at the first space. */
+  | { kind: "expr"; code: string; escaped: boolean; unquoted?: true };
 
 /**
  * An HTML attribute.
@@ -46,7 +49,15 @@ export type Attr = {
 
 /** Every node in the tree. `kind` is the discriminant: check it to narrow. */
 export type Node =
-  | { kind: "element"; tag: string; attrs: Attr[]; children: Node[]; loc: Loc }
+  | {
+      kind: "element";
+      tag: string;
+      attrs: Attr[];
+      children: Node[];
+      /** What the app's CSS says about the space at and in it (html/css.ts). */
+      spacing?: Spacing;
+      loc: Loc;
+    }
   | { kind: "text"; value: string; loc: Loc }
   /** `<%= x %>` → escaped: true, `<%- x %>` → escaped: false */
   | { kind: "expr"; code: string; escaped: boolean; loc: Loc }
@@ -56,7 +67,7 @@ export type Node =
       then: Node[];
       else?: Node[];
       /** An include by computed name: the value it depends on, and all it can be. */
-      choice?: { value: string; options: string[] };
+      choice?: { value: string; options: string[]; every?: number };
       loc: Loc;
     }
   | {

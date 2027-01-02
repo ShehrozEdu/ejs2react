@@ -19,19 +19,34 @@ import {
 import { inferProps, type HelperSource } from "./infer/infer";
 import { combineShapes, type Shape } from "./infer/types";
 import { unwrapDocument, type ShellAttribute } from "./ir/document";
-import { assertNever, type Node } from "./ir/types";
+import { assertNever, type AttrPart, type Node } from "./ir/types";
 import { walk } from "./ir/walk";
 import type { Issue } from "./issue";
 import { err, ok, type Result } from "./result";
 import { tokenizeEjs } from "./parsers/ejs/tokenize";
 import {
   expandDynamicIncludes,
+  type Choices,
+  type FieldTexts,
+  type GivenTexts,
+  type WrittenTexts,
   type ListTemplates,
 } from "./parsers/dynamic-include";
-import { opensDocument, parseIncludeCall } from "./parsers/include";
+import {
+  opensDocument,
+  parseIncludeCall,
+  plainLocals,
+  renameIdentifiers,
+} from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
+import { spacingRules } from "./html/css";
 import { longNames, usesAlpine } from "./html/alpine";
-import { withFirstTitle, withTableBodies } from "./html/browser-tree";
+import {
+  withFirstTitle,
+  withSpacing,
+  withStraysMoved,
+  withTableBodies,
+} from "./html/browser-tree";
 import {
   layoutName,
   layoutPath as findLayout,
@@ -48,7 +63,13 @@ import {
   resolveIncludePath,
   resolvePartialPath,
 } from "./paths";
-import { makeDatasets, type Dataset } from "./testdata/make";
+import {
+  changedDataset,
+  makeDatasets,
+  mixedDataset,
+  type Dataset,
+} from "./testdata/make";
+import { Reach, type Missed } from "./verify/reach";
 import {
   verify,
   type HelperFunction,
@@ -60,6 +81,8 @@ import { majorOf, REACT_19, type ReactRuntime } from "./verify/render-react";
 /** Reads a template by "/"-separated path; `undefined` if it doesn't exist. */
 export type LoadTemplate = (path: string) => string | undefined;
 
+export type { FieldTexts, GivenTexts, WrittenTexts };
+
 export type ConvertInput = {
   /** Path of the page template, e.g. "views/index.ejs". */
   entry: string;
@@ -69,6 +92,16 @@ export type ConvertInput = {
    * (`include('widgets/' + type)`); without it such a page is refused.
    */
   list?: ListTemplates;
+  /** The app's own stylesheets: they say where a space shows (ADR-077). */
+  styles?: readonly string[];
+  /** What the app's own code gives a name, for `include(body)` (ADR-076). */
+  given?: GivenTexts;
+  /** …and what it writes for a field: `partial: 'cover.ejs'` (ADR-079). */
+  written?: FieldTexts;
+  /** Fixed values every page gets, for the test data: `{ SITE: "Shop" }`. */
+  constants?: Readonly<Record<string, unknown>>;
+  /** Where a template's component goes. Default: its place under `root`. */
+  moduleOf?: (template: string) => string;
   /** Data to verify with. Default: generated from the inferred props. */
   datasets?: readonly Dataset[];
   /** Set to false to skip rendering and diffing. */
@@ -126,6 +159,8 @@ export type ConvertResult = {
   props: Shape;
   datasets: readonly Dataset[];
   report: VerifyReport | undefined;
+  /** Parts of the templates that no proven data got to (ADR-080). */
+  unproven: readonly Missed[];
   /** Every template the page uses: the page, its partials and spliced layout partials. */
   templates: string[];
 };
@@ -156,12 +191,7 @@ export async function convertTemplate(
   //    header that opens <body>, a footer that closes it) can't stand alone
   //    as components, so they're spliced into their parents (ADR-021).
   const layouts = findLayoutPartials(entry, input.load);
-  const alone = parseGraph(
-    entry,
-    input.load,
-    new Set(layouts.keys()),
-    input.list,
-  );
+  const alone = parseGraph(entry, input.load, new Set(layouts.keys()), input);
   // One `</div>` too many in a page closes its layout's: read them together
   const unsure = alone.ok
     ? alone.value.repairs.length > 0
@@ -172,7 +202,8 @@ export async function convertTemplate(
     // Splicing didn't balance the page. The same mistake in a partial alone:
     // it's made there. Else (a footer that closes <body>) it's in the page.
     if (attempt.error.code === "UNBALANCED_HTML") {
-      const mistake = (e: Issue): string => e.message.replace(/line \d+/, "");
+      const mistake = (e: Issue): string =>
+        e.message.replaceAll(/line \d+/gi, "");
       for (const own of layouts.values())
         if (own && mistake(own) === mistake(attempt.error))
           return err({
@@ -203,7 +234,7 @@ export async function convertTemplate(
       new Set(
         handlebars ? [] : findLayoutPartials(layoutPath, input.load).keys(),
       ),
-      input.list,
+      input,
     );
     if (!wrapped.ok) return wrapped;
     const page = parsed.get(entry);
@@ -261,9 +292,27 @@ export async function convertTemplate(
       parsed.get(file.includes.get(included) ?? "")?.nodes;
     parsed.set(path, {
       ...file,
-      nodes: withFirstTitle(withTableBodies(file.nodes, nodesOf), nodesOf),
+      nodes: withFirstTitle(
+        withTableBodies(withStraysMoved(file.nodes), nodesOf),
+        nodesOf,
+      ),
     });
   }
+
+  // 1e. Where its CSS says that spaces show
+  const pageSource = Object.values(sources).join("\n");
+  const names = new Set(pageSource.match(/[\w-]+(?::[\w-]+)*/g));
+  const spacing = spacingRules(
+    [
+      ...(input.styles ?? []),
+      ...[...pageSource.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(
+        (m) => m[1] ?? "",
+      ),
+    ],
+    (name) => names.has(name),
+  );
+  for (const [path, file] of parsed)
+    parsed.set(path, { ...file, nodes: withSpacing(file.nodes, spacing) });
 
   // 2. Each template's props: its own, plus what its partials need from the
   //    shared data (minus keys the include call passes explicitly).
@@ -306,6 +355,7 @@ export async function convertTemplate(
 
   // 3. Generate one component per template.
   const moduleOf = (template: string): string => {
+    if (input.moduleOf) return input.moduleOf(template);
     const rel = relativePath(root, template).replace(/\.[^./]+$/, "");
     const dir = dirname(rel);
     return joinPath(dir, componentName(rel));
@@ -341,6 +391,7 @@ export async function convertTemplate(
       targets.set(includePath, {
         name,
         importPath: rel.startsWith(".") ? rel : `./${rel}`,
+        takes: new Set(Object.keys(propsOf(template, new Set()))),
         ...edgesOf(template),
       });
     }
@@ -382,9 +433,35 @@ export async function convertTemplate(
   // 4. Verify: same data through the old EJS and the new React.
   const props = propsOf(entry, new Set());
   const raw = [...parsed.values()].flatMap((f) => rawAttributes(f));
-  warnings.push(...raw);
+  const unquoted = [...parsed.values()].flatMap((f) => unquotedAttributes(f));
+  warnings.push(...raw, ...unquoted);
+  const layout =
+    input.layout === undefined ? undefined : normalizePath(input.layout);
+  const reach =
+    input.datasets || input.verify === false || isHandlebars(entry)
+      ? undefined
+      : new Reach(
+          entry,
+          sources,
+          layout === undefined
+            ? undefined
+            : {
+                path: layout,
+                ...(input.layoutTakes ? { takes: input.layoutTakes } : {}),
+              },
+        );
+  const made = {
+    quotes: raw.length === 0,
+    spaces: unquoted.length === 0,
+    ...(input.constants ? { constants: input.constants } : {}),
+  };
+  const standard = input.datasets ?? makeDatasets(props, made);
   const datasets =
-    input.datasets ?? makeDatasets(props, { quotes: raw.length === 0 });
+    reach?.more(standard, (seed, from) =>
+      from
+        ? changedDataset(props, from, seed, made)
+        : mixedDataset(props, seed, made),
+    ) ?? standard;
   const report =
     input.verify === false
       ? undefined
@@ -392,9 +469,9 @@ export async function convertTemplate(
           ejs: {
             entry,
             files: sources,
-            ...(input.layout !== undefined
+            ...(layout !== undefined
               ? {
-                  layout: normalizePath(input.layout),
+                  layout,
                   ...(input.layoutTakes
                     ? { layoutTakes: input.layoutTakes }
                     : {}),
@@ -408,12 +485,18 @@ export async function convertTemplate(
             ),
           },
           datasets,
-          normalize: { ignoreShellAttributes: input.shell === "fragment" },
+          normalize: {
+            ignoreShellAttributes: input.shell === "fragment",
+            spacing,
+          },
           props,
           send: input.send,
           ...(input.realHelpers ? { helpers: input.realHelpers } : {}),
           runtime,
         });
+
+  const [old] = (report?.results ?? []).filter((r) => r.status === "old-page");
+  if (report?.verified && old) warnings.push(old.issue);
 
   return ok({
     files,
@@ -421,6 +504,7 @@ export async function convertTemplate(
     props,
     datasets,
     report,
+    unproven: report && reach ? reach.missed(report.results) : [],
     templates: Object.keys(sources),
   });
 }
@@ -489,15 +573,36 @@ function spliceBody(
  * `href="/view/<%- id %>"`: a quote in `id` ends the attribute in the old page.
  * React keeps it inside, which is what was meant, so the proof leaves it out.
  */
-function rawAttributes({ path, nodes }: Parsed): Issue[] {
+const rawAttributes = (file: Parsed): Issue[] =>
+  attributesWith(
+    file,
+    (p) => !p.escaped,
+    (name) =>
+      `${name} is printed with <%- %>: in the old page a quote in the data ends the attribute (and can add others). React keeps it inside the attribute.`,
+  );
+
+/** The same for `value=<%= id %>`: there, a space ends it. */
+const unquotedAttributes = (file: Parsed): Issue[] =>
+  attributesWith(
+    file,
+    (p) => p.unquoted === true,
+    (name) =>
+      `The value of ${name} has no quotes around it: in the old page it ends at the first space in the data. React keeps all of it. Put quotes around it in the template to have the same there.`,
+  );
+
+function attributesWith(
+  { path, nodes }: Parsed,
+  which: (part: Extract<AttrPart, { kind: "expr" }>) => boolean,
+  message: (name: string) => string,
+): Issue[] {
   const out: Issue[] = [];
   walk(nodes, (n) => {
     if (n.kind !== "element") return;
     for (const a of n.attrs)
-      if (a.value?.some((p) => p.kind === "expr" && !p.escaped))
+      if (a.value?.some((p) => p.kind === "expr" && which(p)))
         out.push({
           code: "RAW_ATTRIBUTE",
-          message: `${a.name} is printed with <%- %>: in the old page a quote in the data ends the attribute (and can add others). React keeps it inside the attribute.`,
+          message: message(a.name),
           loc: a.loc,
           file: path,
         });
@@ -547,7 +652,7 @@ function pageInLayout(
     entry,
     load,
     new Set(findLayoutPartials(entry, load).keys()),
-    input.list,
+    input,
   );
   if (!graph.ok) return undefined;
   // The proof renders the two files as they are. Lines in the joined text
@@ -564,7 +669,7 @@ function parseGraph(
   entry: string,
   load: LoadTemplate,
   layouts: ReadonlySet<string>,
-  list: ListTemplates | undefined,
+  choices: Choices,
 ): Result<Graph, Issue> {
   const parsed = new Map<string, Parsed>();
   const sources: Record<string, string> = {};
@@ -591,11 +696,13 @@ function parseGraph(
     const own = parseTemplate(source, {
       file: path,
       inline,
-      ...(path === entry
-        ? { repair: (i: Issue) => repairs.push({ ...i, file: path }) }
-        : {}),
+      mentions: (path, name) => mentions(path, name, load),
+      [path === entry ? "repair" : "report"]: (i: Issue) =>
+        repairs.push({ ...i, file: path }),
     });
-    const nodes = own.ok ? expandDynamicIncludes(own.value, path, list) : own;
+    const nodes = own.ok
+      ? expandDynamicIncludes(own.value, path, choices)
+      : own;
     if (!nodes.ok)
       return err({ ...nodes.error, file: nodes.error.file ?? path });
 
@@ -605,7 +712,7 @@ function parseGraph(
       if (n.kind !== "include" || includes.has(n.path)) return;
       const target = isHandlebars(path)
         ? (resolvePartialPath(path, n.path, (p) => load(p) !== undefined) ??
-          resolveIncludePath(path, n.path).replace(/.ejs$/, ".hbs"))
+          resolveIncludePath(path, n.path).replace(/\.ejs$/, ".hbs"))
         : resolveIncludePath(path, n.path);
       if (load(target) === undefined) {
         missing ??= {
@@ -625,6 +732,35 @@ function parseGraph(
     parsed.set(path, { path, nodes: nodes.value, includes });
   }
   return ok({ parsed, sources, repairs });
+}
+
+/** Does the partial's code use this name, or that of one it includes? */
+function mentions(
+  path: string,
+  name: string,
+  load: LoadTemplate,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(path)) return false;
+  seen.add(path);
+  const source = load(path);
+  if (source === undefined) return false;
+  const tokens = tokenizeEjs(source);
+  if (!tokens.ok) return true; // it has its own message
+  const code = plainLocals(tokens.value.map(legacyInclude)).flatMap((t) =>
+    t.kind === "text" ? [] : [t.code],
+  );
+  // `width=device-width` in the text isn't a use, nor is `{ width: 1 }`
+  const other = new Map([[name, `${name}_`]]);
+  if (code.some((js) => renameIdentifiers(js, other) !== js)) return true;
+  return code.some((js) =>
+    [...js.matchAll(/\binclude\(\s*(?:(['"])([^'"]+)\1\s*[,)])?/g)].some(
+      ([, , target]) =>
+        // one chosen by name: it could be any, so it may
+        target === undefined ||
+        mentions(resolveIncludePath(path, target), name, load, seen),
+    ),
+  );
 }
 
 /**

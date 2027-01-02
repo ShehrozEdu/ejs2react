@@ -1,19 +1,24 @@
 // HTML attributes → JSX props.
 //   class → className, for → htmlFor, style="a: b" → style={{ a: "b" }}, …
 
-import { parseExpressionAt } from "acorn";
+import { parseExpressionAt, type Expression } from "acorn";
 import { decodeHTMLAttribute } from "entities";
+import { jsxEntities } from "./jsx-entities";
 import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
 import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
-import { BOOLEAN_ATTRIBUTES, isAttributeName } from "../html/elements";
+import {
+  BOOLEAN_ATTRIBUTES,
+  isAttributeName,
+  isScriptUrl,
+} from "../html/elements";
 import {
   isTypedAttribute,
   isTypedSvgAttribute,
   svgName,
 } from "./known-attributes";
-import { printed } from "./printed";
+import { printed, type Inits } from "./printed";
 
 /** HTML names whose React prop name differs (lowercase HTML → React). */
 const RENAMED: Readonly<Record<string, string>> = {
@@ -94,7 +99,6 @@ const RENAMED: Readonly<Record<string, string>> = {
 const UNCONTROLLED: Readonly<Record<string, Readonly<Record<string, string>>>> =
   {
     input: { value: "defaultValue", checked: "defaultChecked" },
-    select: { value: "defaultValue" },
   };
 
 // no dot: `x-show.transition="…"` isn't JSX
@@ -105,13 +109,17 @@ export type AttrContext = {
   /** The element's static `type` attribute, lowercased (for <input>). */
   inputType?: string;
   inSvg: boolean;
+  /** What the template's own variables hold. */
+  inits: Inits;
   warn: (issue: Issue) => void;
-  needHelper: (name: "styleToObject") => void;
+  /** …and the name it has in this component. */
+  needHelper: (name: "styleToObject") => string;
   /**
    * An inline handler (`onclick="…"`): its name and its code as a JS
    * expression (a string). The element puts them back with a ref.
    */
-  inlineHandler: (name: string, code: string) => void;
+  /** `unless`: a condition, true when React writes the attribute itself. */
+  inlineHandler: (name: string, code: string, unless?: string) => void;
 };
 
 /**
@@ -148,6 +156,16 @@ function firstThere(
   return `${asTest(a.when)} ? ${value} : ${others}`;
 }
 
+/** A whole value as a JS expression: a string. */
+function attributeText({ value }: Attr): string {
+  const [only, ...more] = value ?? [];
+  if (!only) return '""';
+  if (more.length > 0) return templateLiteral([only, ...more]);
+  return only.kind === "text"
+    ? JSON.stringify(decodeHTMLAttribute(only.value))
+    : `String(${only.code})`;
+}
+
 /** Attributes with one name → JSX attribute source (or "" when dropped). */
 export function printAttribute(
   group: readonly [Attr, ...Attr[]],
@@ -166,16 +184,56 @@ export function printAttribute(
       message: `Kept the inline handler ${a.name}="${a.value ? partsText(a.value) : ""}": a ref puts it back on the element, and the browser runs it as before. Consider rewriting it as a React prop (onClick={…}).`,
       loc: a.loc,
     });
-    const code = ({ value }: Attr): string => {
-      const [only, ...more] = value ?? [];
-      if (!only) return '""';
-      if (more.length > 0) return templateLiteral([only, ...more]);
-      return only.kind === "text"
-        ? JSON.stringify(decodeHTMLAttribute(only.value))
-        : `String(${only.code})`;
-    };
-    ctx.inlineHandler(lower, firstThere(group, code));
+    ctx.inlineHandler(lower, firstThere(group, attributeText));
     return "";
+  }
+
+  // kept the same way: what React would do with it isn't what a browser does
+  const scriptUrl = group.every(({ value }) => {
+    const [first] = value ?? [];
+    return (
+      first?.kind === "text" &&
+      isScriptUrl(lower, decodeHTMLAttribute(first.value))
+    );
+  });
+  if (scriptUrl || (lower === "value" && ctx.tag === "select")) {
+    ctx.warn({
+      code: "INLINE_EVENT_HANDLER",
+      message: scriptUrl
+        ? `Kept ${a.name}="${partsText(a.value ?? [])}": React refuses such a link, so a ref puts it back on the element, and the browser runs it as before. Consider a <button> with an onClick.`
+        : `Kept value="${partsText(a.value ?? [])}" on a <select>: in HTML it does nothing, so the first option stays chosen, as on the old page. To choose the right one, use defaultValue.`,
+      loc: a.loc,
+    });
+    ctx.inlineHandler(lower, firstThere(group, attributeText));
+    return "";
+  }
+
+  // href={ok ? url : "javascript:void(0)"}: the same for that one side
+  const [only, ...others] = a.value ?? [];
+  const sides =
+    group.length === 1 &&
+    !a.when &&
+    others.length === 0 &&
+    only?.kind === "expr"
+      ? scriptSides(lower, only.code)
+      : undefined;
+  if (sides) {
+    ctx.warn({
+      code: "INLINE_EVENT_HANDLER",
+      message: `Kept the ${sides.link} in ${a.name}: React refuses such a link, so a ref puts it back on the element, and the browser runs it as before. Consider a <button> with an onClick.`,
+      loc: a.loc,
+    });
+    ctx.inlineHandler(lower, sides.link, sides.unless);
+    return printAttribute(
+      [
+        {
+          ...a,
+          value: [{ kind: "expr", code: sides.rest, escaped: true }],
+          when: sides.unless,
+        },
+      ],
+      ctx,
+    );
   }
 
   // `@click` is a framework's own: the proof says that React can't write it
@@ -215,8 +273,8 @@ export function printAttribute(
     lower === "style" && value !== null
       ? styleValue(value, ctx)
       : NUMERIC_PROPS.has(name)
-        ? numericValue(name, value ?? [])
-        : printValue(value ?? [], name);
+        ? numericValue(name, value ?? [], ctx.inits)
+        : printValue(value ?? [], name, ctx.inits);
   // Only there when the condition holds: React leaves out `undefined` props.
   const printed =
     a.when === undefined
@@ -283,7 +341,18 @@ const NUMERIC_PROPS = new Set([
   ...NUMERIC_ARIA,
 ]);
 
-function numericValue(name: string, parts: readonly AttrPart[]): string {
+/** The same as HTML writes them: the value is a number (for the types). */
+export const isNumericAttribute = (name: string): boolean =>
+  NUMERIC_PROPS.has(RENAMED[name] ?? name);
+
+/** `x` or `a.b.c`: nothing that is surely text already. */
+const PATH = /^[\w$]+(\??\.[\w$]+)*$/;
+
+function numericValue(
+  name: string,
+  parts: readonly AttrPart[],
+  inits: Inits,
+): string {
   const [only] = parts;
   if (
     parts.length === 1 &&
@@ -296,10 +365,13 @@ function numericValue(name: string, parts: readonly AttrPart[]): string {
   if (NUMERIC_ARIA.has(name))
     return only?.kind === "expr" && parts.length === 1
       ? `{${only.code}}`
-      : printValue(parts, name);
+      : printValue(parts, name, inits);
   if (parts.length === 1 && only?.kind === "expr")
-    return `{Number(${only.code})}`;
-  return printValue(parts, name);
+    // (as it is: missing prints nothing and "60px" is 60, Number() says NaN)
+    return PATH.test(only.code)
+      ? `{(${only.code} ?? "") as number}`
+      : `{Number(${only.code})}`;
+  return printValue(parts, name, inits);
 }
 
 /**
@@ -307,9 +379,9 @@ function numericValue(name: string, parts: readonly AttrPart[]): string {
  * leaves the attribute out. In aria-* and data-*, React prints true and
  * false like EJS does.
  */
-function wholeValue(code: string, name: string): string {
+function wholeValue(code: string, name: string, inits: Inits): string {
   if (TRUE_OR_FALSE.has(name.toLowerCase())) return code;
-  const text = /^(aria|data)-/.test(name) ? code : printed(code);
+  const text = /^(aria|data)-/.test(name) ? code : printed(code, inits);
   return text === code ? orEmpty(code) : text;
 }
 
@@ -323,17 +395,21 @@ const ONE_WORD = new Set([
 ]);
 
 /** An attribute value as JSX: `"static"`, `{expr}` or {`a ${b}`}. */
-function printValue(parts: readonly AttrPart[], name: string): string {
+function printValue(
+  parts: readonly AttrPart[],
+  name: string,
+  inits: Inits,
+): string {
   const [only] = parts;
   if (parts.length === 0) return '""';
   if (parts.length === 1 && only?.kind === "text") {
     // JSX attribute strings decode entities but can't hold a raw `"`.
     const value = ONE_WORD.has(name) ? only.value.trim() : only.value;
-    return `"${value.replace(/"/g, "&quot;")}"`;
+    return `"${jsxEntities(value, true).replace(/"/g, "&quot;")}"`;
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))
-    return `{${wholeValue(only.code, name)}}`;
+    return `{${wholeValue(only.code, name, inits)}}`;
   return `{${templateLiteral(parts)}}`;
 }
 
@@ -412,8 +488,7 @@ function styleValue(parts: readonly AttrPart[], ctx: AttrContext): string {
     );
     return `{{ ${entries.join(", ")} }}`;
   }
-  ctx.needHelper("styleToObject");
-  return `{styleToObject(${templateLiteral(parts)})}`;
+  return `{${ctx.needHelper("styleToObject")}(${templateLiteral(parts)})}`;
 }
 
 /**
@@ -428,14 +503,15 @@ export function styleToObject(css: string): Record<string, string> {
     if (i < 0) continue;
     const prop = decl.slice(0, i).trim();
     const value = decl.slice(i + 1).trim();
-    if (prop === "" || value === "") continue;
+    // an empty --x is a value of its own; React only writes it as " "
+    if (prop === "" || (value === "" && !prop.startsWith("--"))) continue;
     const key = prop.startsWith("--")
       ? prop
       : prop
           .toLowerCase()
           .replace(/^-ms-/, "ms-")
           .replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-    out[key] = value;
+    out[key] = value || " ";
   }
   return out;
 }
@@ -446,6 +522,40 @@ export function styleToObject(css: string): Record<string, string> {
  * did (`this` is the element, `this.form` works). React itself only takes
  * functions for events. Server rendering (and `verify`) never runs refs.
  */
+/** `ok ? url : "javascript:void(0)"`: the link, and what's left without it. */
+function scriptSides(
+  name: string,
+  code: string,
+): { link: string; unless: string; rest: string } | undefined {
+  if (!/javascript:/i.test(code)) return undefined;
+  let e: Expression;
+  try {
+    e = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
+  } catch {
+    return undefined;
+  }
+  if (e.type !== "ConditionalExpression") return undefined;
+  const of = (n: Expression): string => code.slice(n.start, n.end);
+  const isLink = (n: Expression): boolean =>
+    n.type === "Literal" &&
+    typeof n.value === "string" &&
+    isScriptUrl(name, n.value);
+  const [yes, no] = [isLink(e.consequent), isLink(e.alternate)];
+  if (yes === no) return undefined;
+  const test = of(e.test);
+  return yes
+    ? {
+        link: of(e.consequent),
+        unless: `!(${test})`,
+        rest: of(e.alternate),
+      }
+    : {
+        link: of(e.alternate),
+        unless: test,
+        rest: of(e.consequent),
+      };
+}
+
 export const INLINE_HANDLERS_SOURCE = `/** Puts inline handlers (onclick="…") back on the element, so the browser runs them as before (added by ejs2react). */
 function inlineHandlers(handlers: Record<string, string | undefined>) {
   return (element: Element | null) => {
@@ -474,11 +584,12 @@ function styleToObject(css: string): Record<string, string> {
     if (i < 0) continue;
     const prop = decl.slice(0, i).trim();
     const value = decl.slice(i + 1).trim();
-    if (prop === "" || value === "") continue;
+    // an empty --x is a value of its own; React only writes it as " "
+    if (prop === "" || (value === "" && !prop.startsWith("--"))) continue;
     const key = prop.startsWith("--")
       ? prop
       : prop.toLowerCase().replace(/^-ms-/, "ms-").replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-    out[key] = value;
+    out[key] = value || " ";
   }
   return out;
 }`;

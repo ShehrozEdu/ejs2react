@@ -14,6 +14,7 @@ import {
   type ConvertResult,
   type Dataset,
   type Frame,
+  type GivenTexts,
   type RawHtml,
   type ReactRuntime,
   type Issue,
@@ -21,6 +22,7 @@ import {
   type VerifyReport,
 } from "@ejs2react/core";
 import { frameOf, layoutNames, layoutOf } from "./layouts";
+import { templateModule, viewsRootOf } from "./register";
 import { resolveView, type AppScan } from "./scan";
 import { realHelpers, sendPageOf } from "./sent";
 
@@ -73,13 +75,20 @@ export function findTemplates(
   paths: Iterable<string>,
   scan: Pick<AppScan, "viewsDirs" | "templateExtensions">,
 ): string[] {
-  const out: string[] = [];
-  for (const p of paths) {
-    const ext = posix.extname(p).slice(1);
-    if (!scan.templateExtensions.includes(ext)) continue;
-    if (viewsRootOf(p, scan.viewsDirs) !== undefined) out.push(p);
-  }
-  return out.sort();
+  return [...paths]
+    .filter(
+      (p) =>
+        isTemplate(p, scan) && viewsRootOf(p, scan.viewsDirs) !== undefined,
+    )
+    .sort();
+}
+
+/** By its extension: partials may be outside the views folders too. */
+export function isTemplate(
+  path: string,
+  scan: Pick<AppScan, "templateExtensions">,
+): boolean {
+  return scan.templateExtensions.includes(posix.extname(path).slice(1));
 }
 
 /**
@@ -108,6 +117,7 @@ function isLayout(template: string, root: string): boolean {
  */
 function includedTemplates(
   templates: ReadonlyMap<string, string>,
+  given: (template: string) => GivenTexts,
 ): Set<string> {
   const out = new Set<string>();
   for (const [path, source] of templates) {
@@ -118,12 +128,26 @@ function includedTemplates(
       }
       continue;
     }
+    // include(body): the pages the app gives it
+    for (const m of source.matchAll(/\binclude\(\s*([\w$]+)\s*[,)]/g))
+      for (const name of given(path)(m[1] ?? "") ?? []) {
+        const file = resolveIncludePath(path, name);
+        if (templates.has(file)) out.add(file);
+      }
     // include('widgets/' + type): any template in that folder
     for (const m of source.matchAll(
       /\binclude\(\s*(?:(['"])([^'"]*\/)[^'"]*\1\s*\+|`([^`$]*\/)[^`$/]*\$\{)/g,
     )) {
       const folder = joinPath(dirname(path), m[2] ?? m[3] ?? "");
-      for (const t of templates.keys()) if (dirname(t) === folder) out.add(t);
+      // 'content/' + locale + '/' + page: in the folders in it too
+      const rest = source.slice(m.index + m[0].length).split(/[,)]/)[0] ?? "";
+      for (const t of templates.keys())
+        if (
+          rest.includes("/")
+            ? t.startsWith(`${folder}/`)
+            : dirname(t) === folder
+        )
+          out.add(t);
     }
     for (const m of source.matchAll(/\binclude\(\s*(['"`])([^'"`]+)\1/g)) {
       const name = m[2];
@@ -144,13 +168,6 @@ export function layoutFor(
   if (!isHandlebars(template)) return undefined;
   const ext = posix.extname(template).slice(1);
   return layoutCandidates(root, ext).find((p) => templates.has(p));
-}
-
-export function viewsRootOf(
-  path: string,
-  viewsDirs: readonly string[],
-): string | undefined {
-  return viewsDirs.find((d) => d === "" || path.startsWith(`${d}/`));
 }
 
 /**
@@ -188,14 +205,29 @@ function nearIncludes(
 export async function convertViews(
   sources: ReadonlyMap<string, string>,
   scan: AppScan,
-  options: { verify: boolean; react?: ReactRuntime; rawHtml?: RawHtml },
+  options: {
+    verify: boolean;
+    react?: ReactRuntime;
+    rawHtml?: RawHtml;
+    /** The app's own stylesheets. */
+    styles?: readonly string[];
+  },
 ): Promise<ConvertedViews> {
   const templates = nearIncludes(sources, scan.viewsDirs);
   const results: PageResult[] = [];
   // Handlebars partials: the layout wraps pages, not the partials it (or a
   // page) includes. Wrapping `nav` in a layout that says {{> nav}} made a
   // component that renders itself forever.
-  const included = includedTemplates(templates);
+  const fileOf = (view: string) =>
+    resolveView(view, scan, (p) => templates.has(p));
+  const given = (template: string): GivenTexts => {
+    const calls = [...scan.given].filter(([v]) => fileOf(v) === template);
+    return (name) => {
+      const texts = calls.map(([, names]) => names.get(name));
+      return texts.every((t) => t != null) ? texts.flat() : undefined;
+    };
+  };
+  const included = includedTemplates(templates, given);
   // what the helpers read from the data they're given is data the page needs
   const helpers = Object.fromEntries(
     scan.helpers
@@ -210,8 +242,6 @@ export async function convertViews(
       ]),
   );
   const real = realHelpers(scan.helpers);
-  const fileOf = (view: string) =>
-    resolveView(view, scan, (p) => templates.has(p));
   // express-ejs-layouts: the files that are layouts, and each page's one
   const { layouts } = scan;
   const frames = new Set(layouts ? [...layoutNames(layouts)].map(fileOf) : []);
@@ -253,7 +283,20 @@ export async function convertViews(
       entry: template,
       root,
       load: (p) => templates.get(p),
-      list: (dir) => [...templates.keys()].filter((p) => dirname(p) === dir),
+      list: (dir) =>
+        [...templates.keys()].filter(
+          (p) => dir === "" || p.startsWith(`${dir}/`),
+        ),
+      given: given(template),
+      written: (field) => scan.written.get(field),
+      constants: Object.fromEntries(
+        // one that a render call gives too may be something else
+        [...scan.constants].filter(
+          ([name]) => ![...scan.given.values()].some((g) => g.has(name)),
+        ),
+      ),
+      moduleOf: (path) => templateModule(path, scan.viewsDirs),
+      ...(options.styles ? { styles: options.styles } : {}),
       shell: "fragment",
       helpers,
       realHelpers: real,
@@ -290,6 +333,11 @@ export async function convertViews(
       const file = resolveView(view, scan, (p) => templates.has(p));
       if (file) rendered.add(file);
     }
+  }
+  // …and in a route ejs2react can't follow: made in a loop over plugins
+  for (const view of scan.given.keys()) {
+    const file = fileOf(view);
+    if (file) rendered.add(file);
   }
   // what the sources include counts too: a partial of a page that failed
   for (const t of included) partials.add(t);

@@ -12,29 +12,120 @@ export function withAnswers(
   props: Record<string, unknown>,
   answers: Answers | undefined,
 ): Record<string, unknown> {
-  let out = props;
+  let out = asProps(props);
   for (const [path, table] of Object.entries(answers ?? {}))
-    out = put(out, path.split("."), lookup(path, table));
+    if (!path.startsWith("#"))
+      out = put(
+        out,
+        path.split("."),
+        withName(path, lookup(path, table, methodsIn(answers))),
+      );
   return out;
 }
 
-function lookup(path: string, table: Record<string, readonly unknown[]>) {
+/** React keeps `key` and `ref` for itself: a page gets these as `key_`. */
+function asProps(data: Record<string, unknown>): Record<string, unknown> {
+  const { key, ref, ...props } = data;
+  if (key !== undefined) props.key_ = key;
+  if (ref !== undefined) props.ref_ = ref;
+  return props;
+}
+
+/** The stand-in for function number n of the page's objects. */
+export type MethodOf = (n: number) => (...args: unknown[]) => unknown;
+
+/**
+ * `item.plugin.cover(item)` (ADR-079): a function an object brings along. It's
+ * { "ejs2react:method": 3 } there, and what it answered is under "#3".
+ */
+export const methodsIn =
+  (answers: Answers | undefined): MethodOf =>
+  (n) =>
+    lookup(`#${n}`, answers?.[`#${n}`] ?? {}, methodsIn(answers));
+
+function lookup(path: string, table: Answers[string], methodOf: MethodOf) {
   return (...args: unknown[]): unknown => {
-    const key = JSON.stringify(args);
-    // [] is an answer too: undefined, which JSON doesn't have
-    if (Object.hasOwn(table, key)) return ownCopy(table[key]?.[0]);
-    console.error(
+    const key = keyOf(args);
+    // [] is an answer too: undefined, which JSON doesn't have.
+    // Opened anew each time: the page may sort or change a list it gets
+    if (Object.hasOwn(table, key)) return openRefs(table[key]?.[0], methodOf);
+    // A page without it would be wrong: the visitor gets the EJS page
+    throw new Error(
       `ejs2react: the server sent no answer for ${path}(${key.slice(1, -1)}). The page calls it with something the EJS page didn't.`,
     );
-    return undefined;
   };
 }
 
-/** The page may sort or change a list it gets: each call gives a new one. */
-function ownCopy(answer: unknown): unknown {
-  return typeof answer === "object" && answer !== null
-    ? structuredClone(answer)
-    : answer;
+/**
+ * Objects the page gives to a server-only function (ADR-078). The server
+ * numbered them: { "ejs2react:ref": 3, "value": { …the fields the page shows } }.
+ * The browser asks for the answer for object 3, and doesn't need the rest.
+ */
+const REF = "ejs2react:ref";
+/** Where an object keeps its number: no loop or copy of the page sees it. */
+const NUMBER = Symbol.for(REF);
+const refOf = (value: object): unknown => Reflect.get(value, NUMBER);
+const number = (value: object, ref: unknown): void => {
+  Object.defineProperty(value, NUMBER, { value: ref });
+};
+
+/** A stand-in's name, for a page that hands it on: `fields(plugin, t)`. */
+const NAMED = Symbol.for("ejs2react:named");
+const withName = <T extends object>(path: string, fn: T): T =>
+  Object.defineProperty(fn, NAMED, { value: path });
+
+/** A copy of an object is still that object. */
+export function sameRef<T extends object>(from: object, to: T): T {
+  const ref = refOf(from);
+  if (ref !== undefined && from !== to) number(to, ref);
+  return to;
+}
+
+/** A call's arguments, written like the server wrote them. */
+export function keyOf(args: readonly unknown[]): string {
+  return JSON.stringify(args, (_key, v: unknown) => {
+    if (typeof v === "function") {
+      const name: unknown = Reflect.get(v, NAMED);
+      return name === undefined ? undefined : { "ejs2react:named": name };
+    }
+    const ref = typeof v === "object" && v !== null ? refOf(v) : undefined;
+    return ref === undefined ? v : { [REF]: ref };
+  });
+}
+
+/**
+ * A date of the page's data. An empty or another text that came instead of one
+ * stays what it is: `new Date("")` counts as there, and "" doesn't.
+ */
+export const openDate = (value: unknown): unknown =>
+  typeof value === "string" &&
+  /^(\d{4}|[+-]\d{6})-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
+    ? new Date(value)
+    : value;
+
+/** Take the numbers off the data, and remember them. */
+export function openRefs(value: unknown, methodOf: MethodOf): unknown {
+  if (Array.isArray(value)) return value.map((v) => openRefs(v, methodOf));
+  if (!isRecord(value) || value instanceof Date) return value;
+  // `typeof plugin.scan === "function"`: it's on the server, and that's all
+  if (value["ejs2react:function"] === true) return onlyThere;
+  const method = value["ejs2react:method"];
+  if (typeof method === "number") return methodOf(method);
+  const date = value["ejs2react:date"];
+  if (typeof date === "string") return new Date(date);
+  const ref = value[REF];
+  if (typeof ref === "number") {
+    const inner = openRefs(value["value"], methodOf);
+    if (typeof inner === "object" && inner !== null) number(inner, ref);
+    return inner;
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, openRefs(v, methodOf)]),
+  );
+}
+
+function onlyThere(): never {
+  throw new Error("ejs2react: this function only exists on the server");
 }
 
 /**
@@ -61,12 +152,12 @@ function put(
 ): Record<string, unknown> {
   const [key, ...rest] = path;
   if (key === undefined) return object;
-  if (rest.length === 0) return { ...object, [key]: value };
+  if (rest.length === 0) return sameRef(object, { ...object, [key]: value });
   const inner = object[key];
-  return {
+  return sameRef(object, {
     ...object,
     [key]: put(isRecord(inner) ? inner : {}, rest, value),
-  };
+  });
 }
 
 /** The answers in the server's JSON, if there are any. */

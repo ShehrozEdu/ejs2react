@@ -1,16 +1,19 @@
 // IR → JSX source (a string printer, ADR-006). Prettier formats it afterwards,
 // so this file only has to be *correct*, not pretty.
 
-import { parse, parseExpressionAt } from "acorn";
+import { propName } from "./own-props";
+import { parse, parseExpressionAt, type Expression } from "acorn";
 import { decodeHTML } from "entities";
-import { assertNever, type Attr, type Node } from "../ir/types";
+import { jsxEntities } from "./jsx-entities";
+import { assertNever, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
-import { isBlock, layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
+import { fixedText } from "../html/browser-tree";
+import { layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
 import { asExpression, changesAfterUse } from "./order";
-import { printed } from "./printed";
+import { initsOf, printed, type Inits } from "./printed";
 
 export type Helper =
   "styleToObject" | "escapeHtml" | "inlineHandlers" | "imageHandlers";
@@ -19,6 +22,8 @@ export type Helper =
 export type IncludeTarget = {
   name: string;
   importPath: string;
+  /** The names of its props, when known. */
+  takes?: ReadonlySet<string>;
   /**
    * Whether the partial starts / ends with layout (a block element). An
    * inline partial (`<span>…</span>`) keeps the space after it; unknown
@@ -111,6 +116,24 @@ const VOID = new Set([
   "wbr",
 ]);
 
+/** `JSON.stringify(x)` is undefined when x is; `.replace(…)` on it fails then. */
+function mayGiveNothing(code: string): boolean {
+  let call: Expression;
+  try {
+    call = parseExpressionAt(code, 0, { ecmaVersion: "latest" });
+  } catch {
+    return false;
+  }
+  return (
+    call.type === "CallExpression" &&
+    call.callee.type === "MemberExpression" &&
+    call.callee.object.type === "Identifier" &&
+    !/^(Object|Array|Template|Binary)Expression$|^(Template)?Literal$/.test(
+      call.arguments[0]?.type ?? "",
+    )
+  );
+}
+
 /** Marks wrappers we add around raw HTML; the verifier unwraps them. */
 export const RAW_WRAPPER_ATTR = "data-ejs2react-raw";
 
@@ -135,11 +158,23 @@ export class JsxPrinter {
     private readonly rawHtml: RawHtml = "trust",
   ) {}
 
+  /** Names for our own functions, where the template has one called that. */
+  renamed: Partial<Record<Helper, string>> = {};
+
+  /** Our own function `h`, which the component now needs: its name there. */
+  private own(h: Helper): string {
+    this.helpers.add(h);
+    return this.renamed[h] ?? h;
+  }
+
   /** Scriptlets that must run where they are in the page (order.ts). */
   private readonly inPlace = new Set<Node>();
   /** Does this node leave something in the JSX? */
   private readonly shows = (n: Node): boolean =>
     n.kind !== "code" || this.inPlace.has(n);
+
+  /** What the template's own variables hold, for what they print. */
+  private inits: Inits = new Map();
 
   private readonly includeEdges: IncludeEdges = (path) =>
     this.resolveInclude(path);
@@ -149,6 +184,7 @@ export class JsxPrinter {
     // It may be a partial, and only the page knows what's next to it: every
     // space that could show stays. Those at its very edges are the page's
     // (`withPartialSpaces`).
+    this.inits = initsOf(nodes);
     const inner = withoutEdgeSpaces(nodes);
     const cleaned = clean(inner, ROOT, LOOP_EDGES, this.includeEdges);
     const statements = this.hoisted(cleaned);
@@ -194,9 +230,11 @@ export class JsxPrinter {
       case "text":
         return ctx.preserve
           ? `{${JSON.stringify(decodeHTML(n.value))}}`
-          : escapeJsxText(n.value);
+          : escapeJsxText(jsxEntities(n.value));
       case "expr":
-        return n.escaped ? `{${printed(n.code)}}` : this.rawWrapper(n);
+        return n.escaped
+          ? `{${printed(n.code, this.inits)}}`
+          : this.rawWrapper(n);
       case "if":
         return `{${this.ternary(n, ctx, edges)}}`;
       case "loop":
@@ -316,7 +354,10 @@ export class JsxPrinter {
     const inSvg = outer.inSvg || lower === "svg";
     const ctx: Ctx = {
       inSvg,
-      preserve: outer.preserve || PRESERVE_WHITESPACE.has(lower),
+      preserve:
+        outer.preserve ||
+        PRESERVE_WHITESPACE.has(lower) ||
+        n.spacing?.pre === true,
     };
 
     const typeAttr = n.attrs.find((a) => a.name.toLowerCase() === "type");
@@ -332,25 +373,28 @@ export class JsxPrinter {
           tag: lower,
           ...(inputType !== undefined ? { inputType } : {}),
           inSvg,
+          inits: this.inits,
           warn: (issue) => this.warnings.push(issue),
-          needHelper: (h) => this.helpers.add(h),
-          inlineHandler: (name, code) =>
-            handlers.push(`${JSON.stringify(name)}: ${code}`),
+          needHelper: (h) => this.own(h),
+          inlineHandler: (name, code, unless) => {
+            const one = `${JSON.stringify(name)}: ${code}`;
+            handlers.push(
+              unless === undefined ? one : `...(${unless} ? {} : { ${one} })`,
+            );
+          },
         }),
       )
       .filter((a) => a !== "");
     if (extraAttr) attrs.unshift(extraAttr);
     if (handlers.length > 0) {
-      this.helpers.add("inlineHandlers");
+      const inline = this.own("inlineHandlers");
       const failing =
         lower === "img" &&
         ["src", "onerror"].every((name) =>
           n.attrs.some((a) => a.name.toLowerCase() === name),
         );
-      if (failing) this.helpers.add("imageHandlers");
-      attrs.push(
-        `ref={${failing ? "imageHandlers" : "inlineHandlers"}({ ${handlers.join(", ")} })}`,
-      );
+      const set = failing ? this.own("imageHandlers") : inline;
+      attrs.push(`ref={${set}({ ${handlers.join(", ")} })}`);
     }
 
     let children = n.children;
@@ -382,14 +426,7 @@ export class JsxPrinter {
     }
 
     const edges =
-      !inSvg &&
-      layoutOf(
-        lower,
-        attrText(n.attrs, "class"),
-        attrText(n.attrs, "style"),
-      ) === "inline"
-        ? around
-        : ELEMENT_EDGES;
+      !inSvg && layoutOfElement(n) === "inline" ? around : ELEMENT_EDGES;
     const cleaned = clean(children, ctx, edges, this.includeEdges);
     const visible = cleaned.filter(this.shows);
     // A lone raw output becomes this element's innerHTML.
@@ -407,7 +444,8 @@ export class JsxPrinter {
 
   private rawWrapper(n: NodeOf<"expr">): string {
     this.rawWarning(n);
-    return `<span ${RAW_WRAPPER_ATTR}="" ${this.innerHtml(n.code)} />`;
+    // contents: laid out as if only what's in it were there (in a flex row)
+    return `<span ${RAW_WRAPPER_ATTR}="" style={{ display: "contents" }} ${this.innerHtml(n.code)} />`;
   }
 
   /** dangerouslySetInnerHTML for raw output, the way `rawHtml` says. */
@@ -444,9 +482,10 @@ export class JsxPrinter {
   private rawTextLiteral(children: readonly Node[]): string {
     return this.textTemplate(children, escapeTemplate, (c) => {
       if (!c.escaped)
-        return /^JSON\.stringify\(/.test(c.code) ? c.code : orEmpty(c.code);
-      this.helpers.add("escapeHtml");
-      return `escapeHtml(${c.code})`;
+        return /^JSON\.stringify\(/.test(c.code) && !mayGiveNothing(c.code)
+          ? c.code
+          : orEmpty(c.code);
+      return `${this.own("escapeHtml")}(${c.code})`;
     });
   }
 
@@ -517,12 +556,15 @@ export class JsxPrinter {
       target = this.resolveInclude(n.path);
       this.includes.set(n.path, target);
     }
-    return `<${target.name} {...props}${n.args ? ` ${includeArgs(n.args)}` : ""} />`;
+    return `<${target.name} {...props}${n.args ? ` ${includeArgs(n.args, target.takes)}` : ""} />`;
   }
 }
 
-/** `{ title: "Home", user }` → `title="Home" user={user}` (else a spread). */
-function includeArgs(args: string): string {
+/**
+ * `{ title: "Home", user }` → `title="Home" user={user}` (else a spread).
+ * `takes`: the partial's props; one it doesn't use would be a type error.
+ */
+function includeArgs(args: string, takes?: ReadonlySet<string>): string {
   try {
     const e = parseExpressionAt(args, 0, { ecmaVersion: "latest" });
     if (e.type !== "ObjectExpression") return `{...(${args})}`;
@@ -545,16 +587,18 @@ function includeArgs(args: string): string {
         ) {
           return `{...{ ${args.slice(p.start, p.end)} }}`;
         }
+        if (takes && !takes.has(key)) return "";
         const value = args.slice(p.value.start, p.value.end);
         if (
           p.value.type === "Literal" &&
           typeof p.value.value === "string" &&
           !/["\\\n]/.test(p.value.value)
         ) {
-          return `${key}="${p.value.value}"`;
+          return `${propName(key)}="${p.value.value}"`;
         }
-        return `${key}={${value}}`;
+        return `${propName(key)}={${value}}`;
       })
+      .filter((arg) => arg !== "")
       .join(" ");
   } catch {
     return `{...(${args})}`;
@@ -565,14 +609,13 @@ function includeArgs(args: string): string {
 
 type Side = "start" | "end";
 
-/** The fixed text in an element's attribute, output left out. */
-function attrText(attrs: readonly Attr[], name: string): string {
-  return attrs
-    .filter((a) => a.name.toLowerCase() === name)
-    .flatMap((a) => a.value ?? [])
-    .map((p) => (p.kind === "text" ? p.value : " "))
-    .join(" ");
-}
+const layoutOfElement = (n: NodeOf<"element">): ReturnType<typeof layoutOf> =>
+  layoutOf(
+    n.tag.toLowerCase(),
+    fixedText(n.attrs, "class"),
+    fixedText(n.attrs, "style"),
+    n.spacing?.display,
+  );
 
 /**
  * Is a neighbor "layout" on the side that touches the whitespace, so that
@@ -585,11 +628,7 @@ function attrText(attrs: readonly Attr[], name: string): string {
 function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   switch (n.kind) {
     case "element":
-      return isBlock(
-        n.tag.toLowerCase(),
-        attrText(n.attrs, "class"),
-        attrText(n.attrs, "style"),
-      );
+      return ["block", "none"].includes(layoutOfElement(n));
     case "text":
     case "expr":
       return false;
@@ -702,7 +741,38 @@ function clean(
     );
     out.push({ ...n, value: value.replace(/\s+/g, " ") });
   });
-  return out;
+  return ctx.inSvg ? out : oneSpaceAroundTitle(out);
+}
+
+/** What's in a <head>: never on the screen. */
+const IN_HEAD = new Set(["title", "meta", "link", "base", "style", "script"]);
+
+/**
+ * `<meta>⏎<title>⏎<meta>⏎`: of those spaces one can show, so one stays, the
+ * last. With a text before a <title>, React's server forgets the marker
+ * between that text and the next: the browser reads one text, and React draws
+ * the whole page again (Next.js, react-dom 19.3).
+ */
+function oneSpaceAroundTitle(nodes: readonly Node[]): Node[] {
+  // from the first thing that shows, a space has its own place
+  const end = nodes.findIndex((n) =>
+    n.kind === "text"
+      ? n.value.trim() !== ""
+      : n.kind !== "element" || !IN_HEAD.has(n.tag.toLowerCase()),
+  );
+  const head = end < 0 ? nodes.length : end;
+  return nodes.filter((n, i) => {
+    if (n.kind !== "text" || i >= head) return true;
+    let hasTitle = false;
+    for (const next of nodes.slice(i + 1)) {
+      if (next.kind === "text") return !(hasTitle && /^\s/.test(next.value));
+      if (next.kind !== "element") return true;
+      const tag = next.tag.toLowerCase();
+      if (!IN_HEAD.has(tag)) return true;
+      hasTitle ||= tag === "title";
+    }
+    return true;
+  });
 }
 
 /** Without the line breaks before the first and after the last node. */

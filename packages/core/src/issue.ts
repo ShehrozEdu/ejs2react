@@ -33,6 +33,8 @@ export type IssueCode =
   | "KEPT_CODE"
   /** A value got the type `any`: strict TypeScript doesn't accept how it's used. */
   | "LOOSE_TYPE"
+  /** With some data the server serves the old page (ADR-079). */
+  | "SERVED_AS_EJS"
   /** App mode: attributes on <html>/<body> can't be rendered by a component. */
   | "DOCUMENT_ATTRIBUTES"
   /** App mode: an inline <script> won't run when React renders it in the browser. */
@@ -46,6 +48,8 @@ export type IssueCode =
   | "REACT_RENDER_FAILED"
   /** Something (a helper) reads a field that isn't in the page's props. */
   | "UNDETECTED_FIELD"
+  /** An element where HTML doesn't allow it: a browser moves it, React doesn't. */
+  | "INVALID_NESTING"
   /** `tsc` found a type error in the generated TSX (cli). */
   | "TYPE_ERROR"
   /** Checking a hand-written component: no data given, and none can be inferred. */

@@ -115,7 +115,9 @@ export type ProjectFiles = {
 };
 
 /** What a name in a file, or an export of it, stands for. */
-type Found =
+export type Found =
+  /** A text, a list, a sum…: constants.ts reads those. */
+  | { kind: "value"; node: AnyNode; file: ParsedFile }
   | { kind: "function"; fn: FunctionNode; file: ParsedFile }
   | { kind: "package"; specifier: string }
   | { kind: "file"; path: string }
@@ -201,7 +203,10 @@ function describeHelper(
 }
 
 /** `Object.assign(app.locals, a, b)` → [a, b] */
-function assignedToLocals(n: AnyNode, appName: string): AnyNode[] | undefined {
+export function assignedToLocals(
+  n: AnyNode,
+  appName: string,
+): AnyNode[] | undefined {
   if (
     n.type !== "CallExpression" ||
     n.callee.type !== "MemberExpression" ||
@@ -218,7 +223,7 @@ function assignedToLocals(n: AnyNode, appName: string): AnyNode[] | undefined {
 }
 
 /** Follows names through a file's declarations, requires and exports. */
-class Lookup {
+export class Lookup {
   constructor(private readonly project: ProjectFiles) {}
 
   /** What an expression in `file` is, as far as helpers go. */
@@ -240,7 +245,7 @@ class Lookup {
         key,
       );
     }
-    return undefined;
+    return { kind: "value", node: n, file };
   }
 
   /** The named values in an expression that is an object (or a module). */
@@ -407,6 +412,9 @@ const SECRET_NAME = /secret|passw|token|private|credential|api_?key|salt/i;
 const SECRET_VALUE =
   /\b[sr]k_(live|test)_\w{10,}|\bsk-[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_\w{30,}|-----BEGIN [A-Z ]*PRIVATE KEY/;
 
+/** `typeof source.search === "function"` */
+const ASKS_FOR_FUNCTION = /typeof [\w$.?]+\.([\w$]+)\s*[!=]==?\s*["']function/g;
+
 /**
  * What a function uses that the browser doesn't have, following the constants
  * and functions of its own file. Only `const`s and functions are followed:
@@ -439,6 +447,9 @@ function dependencies(
   const visit = (n: AnyNode): void => {
     // everything in the React app can be read by anyone who opens it
     if (SECRET_VALUE.test(text(n))) server.add("a secret key");
+    // data with functions in it: those don't go to the browser (ADR-078)
+    for (const [, name] of text(n).matchAll(ASKS_FOR_FUNCTION))
+      server.add(`${name}()`);
     for (const name of freeNames(n)) {
       if (BROWSER_GLOBALS.has(name)) continue;
       const d = declared.get(name);
@@ -461,7 +472,7 @@ function dependencies(
 }
 
 /** `app.locals.name` or `app.locals["name"]` → "name". */
-function localsKey(n: AnyNode, appName: string): string | undefined {
+export function localsKey(n: AnyNode, appName: string): string | undefined {
   if (n.type !== "MemberExpression") return undefined;
   if (n.object.type === "Super" || !isLocals(n.object, appName))
     return undefined;

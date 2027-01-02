@@ -31,8 +31,10 @@ const {
   takeAnswers,
   UntypedError,
   AnswerError,
+  ChoiceError,
   PrintedError,
   toWire,
+  checkRefs,
 } = require("./reads.cjs");
 
 /** The server's project root (this file lives in <root>/ejs2react/). */
@@ -40,7 +42,8 @@ const ROOT = path.join(__dirname, "..");
 
 /**
  * { webDist, views: { "views/users.ejs": { props: Shape, answers? } } }, written
- * by ejs2react. `answers`: its functions that only exist here (ADR-062).
+ * by ejs2react. `answers`: its functions that only exist here (ADR-062);
+ * `methods`: names of those its objects bring along (ADR-079).
  */
 const CONFIG = JSON.parse(
   fs.readFileSync(path.join(__dirname, "views.json"), "utf8"),
@@ -115,6 +118,7 @@ function pageMode(req, res) {
         `<script id="ejs2react-page" type="application/json">${safeJson({
           url: req.originalUrl,
           status: res.statusCode,
+          ...(req.method === "GET" ? {} : { posted: true }),
           ...body,
         })}</script></head>`,
     );
@@ -210,11 +214,18 @@ function safeJson(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
-/** The browser opens a page. A script's fetch() of some HTML gets the EJS. */
+/**
+ * The browser opens a page. A script's fetch() of some HTML gets the EJS, and
+ * so does an <iframe>: the page around it may read what's in it as soon as it
+ * has loaded, and React isn't done by then.
+ */
 function isPageLoad(req) {
   const mode = req.headers["sec-fetch-mode"] || "navigate";
+  const to = req.headers["sec-fetch-dest"] || "document";
   return (
-    mode === "navigate" && (req.headers.accept || "").includes("text/html")
+    mode === "navigate" &&
+    to === "document" &&
+    (req.headers.accept || "").includes("text/html")
   );
 }
 
@@ -379,6 +390,10 @@ function pageBody(app, res, view, own, frame) {
     return {
       error: `ejs2react: the view ${file} wasn't converted (see MIGRATION_REPORT.html).`,
     };
+  if (wantsOld(res.req, res)) {
+    warnFailed(file);
+    return { untyped: true };
+  }
   // The same merge Express does before rendering: app.locals < res.locals < data
   const data = Object.assign({}, app.locals, res.locals, own);
   // An EJS template also sees Node's globals: process.env.X, global.shop, and
@@ -387,7 +402,7 @@ function pageBody(app, res, view, own, frame) {
     if (!(key in data) && key in globalThis) data[key] = globalThis[key];
   let seen;
   try {
-    seen = watch(app, file, data, frame);
+    seen = watch(app, file, data, frame, entry);
   } catch {
     // The template failed on this data. Let the app render it as it always
     // did: the same page, or the same error in the app's own error handler.
@@ -396,23 +411,27 @@ function pageBody(app, res, view, own, frame) {
   // Its functions' answers are only known from watching the EJS page
   if (entry.answers && !seen) return { untyped: true };
   try {
-    const seals = new Seals();
+    const seals = new Seals(seen);
     const picked = pickFields(data, entry.props, seen?.reads);
+    if (entry.answers) sealFields(picked, entry.props, seals);
+    const answers =
+      entry.answers && takeAnswers(data, entry.answers, seen, seals);
     const body = {
       view: file,
-      data: toWire(
-        entry.answers ? sealFields(picked, entry.props, seals) : picked,
-      ),
+      data: toWire(picked),
     };
     if (seen) HTML.set(body, seen.html);
-    if (entry.answers)
-      body.answers = toWire(takeAnswers(data, entry.answers, seen, seals));
+    if (answers) {
+      body.answers = toWire(answers);
+      checkRefs(body.data, body.answers);
+    }
     return body;
   } catch (e) {
     if (!(e instanceof AnswerError)) {
       // data that can't be sent (its own toJSON fails, say): the EJS page
       if (e instanceof PrintedError) warnPrinted(file, e.message);
-      else warnUntyped(file);
+      else if (e instanceof ChoiceError) warnChoice(file, e.message);
+      else warnUntyped(file, e.path?.join("."));
       return { untyped: true, html: seen?.html };
     }
     // The page as it was rendered just now: a function that uses something
@@ -420,6 +439,25 @@ function pageBody(app, res, view, own, frame) {
     warnAnswer(file, e.message);
     return { untyped: true, html: seen.html };
   }
+}
+
+/**
+ * The page failed in this browser, which then asks for the EJS one (ADR-081,
+ * old-page.ts). Once: the cookie goes with the answer.
+ */
+const OLD_COOKIE = "ejs2react-old";
+function wantsOld(req, res) {
+  const path = /(?:^|;\s*)ejs2react-old=([^;]+)/.exec(
+    req.headers.cookie || "",
+  )?.[1];
+  if (req.method !== "GET" || path === undefined) return false;
+  const [pathname] = req.originalUrl.split("?");
+  if (path !== encodeURIComponent(pathname)) return false;
+  res.append(
+    "Set-Cookie",
+    `${OLD_COOKIE}=; Path=/; Max-Age=0; SameSite=Strict`,
+  );
+  return true;
 }
 
 /**
@@ -478,7 +516,7 @@ function templateSource(file) {
  * Render the EJS page to see what it reads (reads.cjs). Undefined for
  * another engine (Handlebars): then the fields in views.json decide.
  */
-function watch(app, file, data, frame) {
+function watch(app, file, data, frame, { answers = {}, methods }) {
   const absolute = path.join(ROOT, file);
   const ejs = ejsOf(app.engines[path.extname(absolute)]);
   if (!ejs) {
@@ -488,6 +526,8 @@ function watch(app, file, data, frame) {
   const folders = [app.get("views")].flat();
   const files = {
     load: templateSource,
+    answered: Object.keys(answers),
+    methods,
     ...(frame
       ? { frame: { path: path.join(ROOT, frame.path), takes: frame.takes } }
       : {}),
@@ -522,6 +562,12 @@ function watch(app, file, data, frame) {
 }
 
 const warned = new Set();
+function warnFailed(file) {
+  console.warn(
+    `ejs2react: ${file} failed in a visitor's browser, which then got the EJS page. Its console says why.`,
+  );
+}
+
 function warnUnwatched(file) {
   if (warned.has(file)) return;
   warned.add(file);
@@ -530,11 +576,12 @@ function warnUnwatched(file) {
   );
 }
 
-function warnUntyped(file) {
+/** `field`: "settings.theme" */
+function warnUntyped(file, field) {
   if (warned.has(file)) return;
   warned.add(file);
   console.warn(
-    `ejs2react: ${file} is served as EJS: its data has an object whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
+    `ejs2react: ${file} is served as EJS: its data has an object${field ? ` (${field})` : ""} whose fields ejs2react couldn't work out, and it never sends one whole. Give it a type in ejs2react/views.json (and apps/web/src/views).`,
   );
 }
 
@@ -543,6 +590,14 @@ function warnPrinted(file, field) {
   warned.add(file);
   console.warn(
     `ejs2react: ${file} is served as EJS when "${field}" is true, false, a date or a list: the page prints it, and React prints those differently. Write String(…) around it in the page, or give it as text.`,
+  );
+}
+
+function warnChoice(file, name) {
+  if (warned.has(file)) return;
+  warned.add(file);
+  console.warn(
+    `ejs2react: ${file} is served as EJS when its data names the partial "${name}": that one wasn't in the app when it was converted. Convert again to have it.`,
   );
 }
 

@@ -7,13 +7,22 @@ import { request } from "node:http";
 export function openPage(
   url: string,
   method: "GET" | "POST" = "GET",
-): Promise<{ status: number; text: () => Promise<string> }> {
+  more: Record<string, string> = {},
+): Promise<{
+  status: number;
+  cookies: string[];
+  text: () => Promise<string>;
+}> {
   return new Promise((resolve, reject) => {
     const req = request(
       url,
       {
         method,
-        headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate" },
+        headers: {
+          Accept: "text/html",
+          "Sec-Fetch-Mode": "navigate",
+          ...more,
+        },
       },
       (res) => {
         let body = "";
@@ -22,6 +31,7 @@ export function openPage(
         res.on("end", () => {
           resolve({
             status: res.statusCode ?? 0,
+            cookies: res.headers["set-cookie"] ?? [],
             text: () => Promise.resolve(body),
           });
         });

@@ -9,11 +9,16 @@
 
 import type { Node } from "../../ir/types";
 
-/** The two trees as one, with an `if` where they differ. */
+/**
+ * The two trees as one, with an `if` where they differ. `deep`: the test
+ * uses a name that may be declared in a loop or an if, so the `if` goes in
+ * there.
+ */
 export function mergeShapes(
   test: string,
   yes: readonly Node[],
   no: readonly Node[],
+  deep = false,
 ): Node[] {
   let start = 0;
   while (start < yes.length && start < no.length) {
@@ -29,20 +34,22 @@ export function mergeShapes(
   const b = no.slice(start, no.length - end);
   return [
     ...yes.slice(0, start),
-    ...different(test, a, b),
+    ...different(test, a, b, deep),
     ...yes.slice(yes.length - end),
   ];
 }
 
 /** Two lists that begin and end differently. */
-function different(test: string, a: Node[], b: Node[]): Node[] {
+function different(test: string, a: Node[], b: Node[], deep: boolean): Node[] {
   const [x, y] = [a[0], b[0]];
   // the same element around different children: the `if` goes inside it
   if (x?.kind === "element" && y?.kind === "element" && sameTag(x, y))
     return [
-      { ...x, children: mergeShapes(test, x.children, y.children) },
-      ...mergeShapes(test, a.slice(1), b.slice(1)),
+      { ...x, children: mergeShapes(test, x.children, y.children, deep) },
+      ...mergeShapes(test, a.slice(1), b.slice(1), deep),
     ];
+  const inner = deep && x && y ? within(test, x, y) : undefined;
+  if (inner) return [inner, ...mergeShapes(test, a.slice(1), b.slice(1), deep)];
   const loc = (x ?? y)?.loc;
   if (!loc) return [];
   return [
@@ -54,6 +61,27 @@ function different(test: string, a: Node[], b: Node[]): Node[] {
       loc,
     },
   ];
+}
+
+/** The same loop or the same if, with another tag somewhere in it. */
+function within(test: string, a: Node, b: Node): Node | undefined {
+  if (
+    a.kind === "loop" &&
+    b.kind === "loop" &&
+    a.list === b.list &&
+    a.item === b.item &&
+    a.index === b.index
+  )
+    return { ...a, body: mergeShapes(test, a.body, b.body, true) };
+  if (a.kind === "if" && b.kind === "if" && a.test === b.test)
+    return {
+      ...a,
+      then: mergeShapes(test, a.then, b.then, true),
+      ...(a.else || b.else
+        ? { else: mergeShapes(test, a.else ?? [], b.else ?? [], true) }
+        : {}),
+    };
+  return undefined;
 }
 
 function sameTag(

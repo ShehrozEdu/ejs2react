@@ -5,7 +5,8 @@
 // - The first <title> of a page is its title. React 19 puts the newest one
 //   first in <head>, so the last one would win.
 
-import { assertNever, type Node } from "../ir/types";
+import { assertNever, type Attr, type Node } from "../ir/types";
+import { spacingOf, type SpacingRules } from "./css";
 
 /** The template an include brings in, when it's known. */
 type NodesOf = (includePath: string) => readonly Node[] | undefined;
@@ -45,6 +46,150 @@ function rowsOf(n: Node, of: NodesOf, depth: number): Rows {
       return assertNever(n);
   }
 }
+
+/** Note what the app's CSS says about the spaces at and in each element. */
+export function withSpacing(
+  nodes: readonly Node[],
+  rules: SpacingRules,
+): Node[] {
+  return mapElements(nodes, (n) => {
+    const spacing = spacingOf(rules, n.tag.toLowerCase(), (name) =>
+      fixedText(n.attrs, name),
+    );
+    return spacing.display || spacing.pre ? { ...n, spacing } : n;
+  });
+}
+
+/** The strings in a piece of code (not those with output in them). */
+const STRINGS = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`$\\]|\\.)*)`/g;
+
+/**
+ * All the fixed text an attribute may hold; for other output, a space.
+ * `class="<%= on ? 'row active' : 'row' %>"` → " row active row"
+ */
+export const fixedText = (attrs: readonly Attr[], name: string): string =>
+  attrs
+    .filter((a) => a.name.toLowerCase() === name)
+    .flatMap((a) => a.value ?? [])
+    .map((p) =>
+      p.kind === "text"
+        ? p.value
+        : [...p.code.matchAll(STRINGS)]
+            .map(([, a, b, c]) => a ?? b ?? c ?? "")
+            .join(" ")
+            .replace(/\\[nrt]/g, " "),
+    )
+    .join(" ");
+
+const TABLE_PARTS = /^(table|thead|tbody|tfoot|tr)$/;
+/** What a table may hold directly, or has rules of its own (a <form>). */
+const IN_TABLE =
+  /^(caption|colgroup|col|thead|tbody|tfoot|tr|td|th|script|style|template|input|form)$/;
+
+/** `<table><div>…</div><tr>`: a browser puts the <div> before the table. */
+export function withStraysMoved(nodes: readonly Node[]): Node[] {
+  return nodes.flatMap((n): Node[] => {
+    switch (n.kind) {
+      case "element": {
+        const children = withStraysMoved(n.children);
+        if (n.tag.toLowerCase() !== "table") return [{ ...n, children }];
+        const strays: Node[] = [];
+        const rest = takeStrays(children, strays);
+        return [...strays, { ...n, children: rest }];
+      }
+      case "if":
+        return [
+          {
+            ...n,
+            then: withStraysMoved(n.then),
+            ...(n.else ? { else: withStraysMoved(n.else) } : {}),
+          },
+        ];
+      case "loop":
+        return [{ ...n, body: withStraysMoved(n.body) }];
+      case "text":
+      case "expr":
+      case "include":
+      case "code":
+        return [n];
+      default:
+        return assertNever(n);
+    }
+  });
+}
+
+/** The children that stay; the others go to `strays`, in order. */
+function takeStrays(children: readonly Node[], strays: Node[]): Node[] {
+  return children.flatMap((n): Node[] => {
+    if (isStray(n)) {
+      strays.push(n);
+      return [];
+    }
+    if (n.kind === "element" && TABLE_PARTS.test(n.tag.toLowerCase()))
+      return [{ ...n, children: takeStrays(n.children, strays) }];
+    // `<% rows.forEach(r => { %><tr>…<div>menu</div></tr>`: one loop for the
+    // menus, before the table, and one for the rows
+    if (n.kind === "loop") {
+      const [body, out] = split(n.body);
+      if (out.length > 0) strays.push({ ...n, body: out });
+      return [{ ...n, body }];
+    }
+    if (n.kind === "if") {
+      const [then, out] = split(n.then);
+      const [other, otherOut] = split(n.else ?? []);
+      if (out.length + otherOut.length === 0) return [n];
+      strays.push({
+        kind: "if",
+        test: n.test,
+        loc: n.loc,
+        then: out,
+        ...(otherOut.length > 0 ? { else: otherOut } : {}),
+      });
+      return [{ ...n, then, ...(n.else ? { else: other } : {}) }];
+    }
+    return [n];
+  });
+}
+
+/** What stays, and the strays with the names they may use. */
+function split(nodes: readonly Node[]): [Node[], Node[]] {
+  const strays: Node[] = [];
+  const rest = takeStrays(nodes, strays);
+  if (strays.length === 0) return [[...nodes], []];
+  const code = nodes.filter((n) => n.kind === "code");
+  // `total += r.price` can't run twice
+  if (!code.every((n) => ONLY_NAMES.test(n.code))) return [[...nodes], []];
+  return [rest, [...code, ...strays]];
+}
+
+/** `const x = …`, and nothing that changes another name. */
+const ONLY_NAMES =
+  /^\s*(?:const|let|var|function)\b(?![\s\S]*(?:\+\+|--|[-+*/]=))/;
+
+/** An element that can't be there, or an if/loop with nothing else in it. */
+function isStray(n: Node): boolean {
+  switch (n.kind) {
+    case "element":
+      return !IN_TABLE.test(n.tag.toLowerCase());
+    case "if":
+      return onlyStrays([...n.then, ...(n.else ?? [])]);
+    case "loop":
+      return onlyStrays(n.body);
+    case "text":
+    case "expr":
+    case "include":
+    case "code":
+      return false;
+    default:
+      return assertNever(n);
+  }
+}
+
+const onlyStrays = (nodes: readonly Node[]): boolean =>
+  nodes.some(isStray) &&
+  nodes.every(
+    (n) => isStray(n) || (n.kind === "text" && n.value.trim() === ""),
+  );
 
 /** Put a <tbody> around rows that stand directly in a <table>. */
 export function withTableBodies(nodes: readonly Node[], of: NodesOf): Node[] {

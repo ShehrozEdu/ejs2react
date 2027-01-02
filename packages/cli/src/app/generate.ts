@@ -200,19 +200,25 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
 
   const viewProps: Record<
     string,
-    { props: Shape; answers?: Record<string, Answered>; frame?: Frame }
+    {
+      props: Shape;
+      answers?: Record<string, Answered>;
+      methods?: string[];
+      frame?: Frame;
+    }
   > = {};
   for (const page of input.pages) {
     const output = isKept(page) ? undefined : pageOutput(page, scan);
     if (!output) continue;
-    const { props, answers } = answersFor(
+    const { props, answers, methods } = answersFor(
       page.template,
       output.props,
       scan.helpers,
     );
     viewProps[page.template] = {
       props: withoutHelpers(props),
-      ...(Object.keys(answers).length > 0 ? { answers } : {}),
+      ...(Object.keys(answers).length + methods.length > 0 ? { answers } : {}),
+      ...(methods.length > 0 ? { methods } : {}),
       ...(page.status === "converted" && page.frame
         ? { frame: page.frame }
         : {}),
@@ -317,7 +323,7 @@ export function generateApp(input: GenerateAppInput): GeneratedApp {
     // answers, with the same code
     if (next && key === "web/src/ejs2react/scripts.ts")
       out.set("apps/web/src/ejs2react/scripts-run.ts", source);
-    if (next && /^web\/src\/ejs2react\/(answers|hold)\.ts$/.test(key))
+    if (next && /^web\/src\/ejs2react\/(answers|hold|old-page)\.ts$/.test(key))
       out.set(`apps/${key}`, source);
     if (!key.startsWith(kit)) continue;
     let text = source
@@ -704,10 +710,8 @@ export function pageOutput(
   | undefined {
   switch (page.status) {
     case "converted": {
-      const prefix =
-        scan.viewsDirs.length > 1 ? `${slugify(page.root || "root")}/` : "";
       const files = page.result.files.map((f) => ({
-        module: `${prefix}${f.module}`,
+        module: f.module,
         code: f.component.code,
       }));
       return {

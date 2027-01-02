@@ -208,6 +208,7 @@ function reportProblems(report: VerifyReport, fromAi: boolean): string[] {
   return report.results.flatMap((r) => {
     switch (r.status) {
       case "equal":
+      case "old-page":
         return [];
       case "different":
         return r.diffs.map((d) => `${r.name}: ${formatDiff(d)}`);

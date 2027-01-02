@@ -20,9 +20,11 @@ import {
 } from "./attributes";
 import { componentName } from "./naming";
 import { assignedNames } from "./order";
+import { randomOnce } from "./once";
 import { satisfyStrict } from "./non-null";
 
 export { componentName };
+import { propName } from "./own-props";
 import {
   ESCAPE_HTML_SOURCE,
   JsxPrinter,
@@ -57,8 +59,18 @@ export type ComponentParts = {
 export type Emitter = (parts: ComponentParts) => string;
 
 const react19: Emitter = (p) => {
+  // (`key` is React's own: that one comes as `key_`)
+  const taken = (name: string): string =>
+    propName(name) === name ? name : `${propName(name)}: ${name}`;
   const take = (keyword: string, names: readonly string[]): string =>
-    names.length > 0 ? `${keyword} { ${names.join(", ")} } = props;` : "";
+    names.length > 0
+      ? `${keyword} { ${names.map(taken).join(", ")} } = props;`
+      : "";
+  const renamed = p.propNames
+    .filter((name) => propName(name) !== name)
+    .map((name) => `${name}: props.${propName(name)}`);
+  const locals =
+    renamed.length > 0 ? `{ ...props, ${renamed.join(", ")} }` : "props";
   const isChanged = (name: string): boolean => p.changedNames.has(name);
   const destructure = [
     take(
@@ -78,7 +90,7 @@ const react19: Emitter = (p) => {
     `export default function ${p.name}(props: ${p.propsTypeName}) {`,
     p.changesData ? "props = ownCopy(props);" : "",
     destructure,
-    p.usesLocals ? "const locals = props;" : "",
+    p.usesLocals ? `const locals = ${locals};` : "",
     ...p.statements,
     `return (${p.jsx});`,
     "}",
@@ -131,6 +143,8 @@ const HELPER_SOURCE: Record<Helper, string> = {
   imageHandlers: IMAGE_HANDLERS_SOURCE,
 };
 
+const HELPERS = Object.keys(HELPER_SOURCE) as Helper[];
+
 export async function generateComponent(
   nodes: readonly Node[],
   options: GenerateOptions,
@@ -140,7 +154,22 @@ export async function generateComponent(
     options.resolveInclude ?? defaultInclude,
     options.rawHtml,
   );
-  const { statements, jsx } = printer.body(nodes);
+  // a helper of the app's own is called escapeHtml too: ours gets another name
+  const written = JSON.stringify(nodes);
+  const isTaken = (h: string): boolean =>
+    Object.hasOwn(props, h) || new RegExp(`\\b${h}\\b`).test(written);
+  const taken = HELPERS.filter(isTaken);
+  printer.renamed = Object.fromEntries(taken.map((h) => [h, `${h}Here`]));
+  const ownSource = (h: Helper): string =>
+    taken.reduce(
+      (code, name) =>
+        code.replace(new RegExp(`\\b${name}\\b`, "g"), `${name}Here`),
+      HELPER_SOURCE[h],
+    );
+  const body = printer.body(nodes);
+  const { jsx } = body;
+  const statements = randomOnce(body.statements);
+  const once = statements.some((s, i) => s !== body.statements[i]);
   const shell = printShellAttributes(options.shell ?? []);
   if (shell) statements.push(shell);
 
@@ -148,6 +177,7 @@ export async function generateComponent(
   const fromReact = [
     ...(printer.usesFragment ? ["Fragment"] : []),
     ...(shell ? ["useLayoutEffect"] : []),
+    ...(once ? ["useState"] : []),
   ];
   if (fromReact.length > 0)
     imports.push(`import { ${fromReact.join(", ")} } from "react";`);
@@ -161,7 +191,13 @@ export async function generateComponent(
 
   const changesData = changesItsData(statements, jsx);
   const named: NamedTypes = new Map();
-  const propsType = printShape(props, "", named);
+  const propsType = printShape(
+    Object.fromEntries(
+      Object.entries(props).map(([name, field]) => [propName(name), field]),
+    ),
+    "",
+    named,
+  );
   const source = EMITTERS[options.reactVersion ?? "19"]({
     name: options.name,
     propsTypeName: `${options.name}Props`,
@@ -173,7 +209,7 @@ export async function generateComponent(
       .sort(),
     imports,
     helpers: [
-      ...[...printer.helpers].sort().map((h) => HELPER_SOURCE[h]),
+      ...[...printer.helpers].sort().map(ownSource),
       ...(shell ? [DOCUMENT_ATTRIBUTES_SOURCE] : []),
       ...(changesData ? [OWN_COPY_SOURCE] : []),
     ],

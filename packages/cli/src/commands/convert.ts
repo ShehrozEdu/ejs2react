@@ -36,10 +36,11 @@ import {
   type PageVerdict,
   renderReadme,
   renderReport,
+  unprovenPlaces,
 } from "../app/report";
 import { loadRuntime } from "../app/runtime";
 import { scanApp, type AppScan } from "../app/scan";
-import { convertViews, findTemplates, type PageResult } from "../app/views";
+import { convertViews, isTemplate, type PageResult } from "../app/views";
 import {
   failingDatasets,
   HANDOFF_FILE,
@@ -80,6 +81,8 @@ export type ConvertOptions = {
 
 /** Where the original project sits inside the converted one. */
 const SERVER = "apps/server/";
+/** A stylesheet bigger than this isn't read for its spaces. */
+const MAX_CSS = 4_000_000;
 
 /** Folders and files that never leave the user's machine. */
 const SKIP_DIRS = new Set([
@@ -196,11 +199,16 @@ export async function runConvert(
 
   // 3. Convert (and verify) every template
   const templates = new Map(
-    findTemplates(texts.keys(), scan).map((p) => [p, texts.get(p) ?? ""]),
+    [...texts].filter(([path]) => isTemplate(path, scan)),
   );
   const converted = await convertViews(templates, scan, {
     verify: config.verify,
     rawHtml: config.rawHtml,
+    styles: [...files].flatMap(([path, bytes]) =>
+      path.endsWith(".css") && bytes.length < MAX_CSS
+        ? [decoder.decode(bytes)]
+        : [],
+    ),
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
   // Only proven pages that type-check go into the React app (ADR-049)
@@ -355,7 +363,16 @@ export async function runConvert(
           `      ! no test data gave ${untyped.join(", ")} a value: the server sends ${untyped.length === 1 ? "it" : "them"} whole`,
         );
     } else {
+      const old = (p.result.report?.results ?? []).filter(
+        (r) => r.status === "old-page",
+      );
+      if (old[0] && !p.keep)
+        io.print(
+          `      ! with some data (${old.length} of ${p.result.report?.results.length ?? 0} tests) the server serves its EJS page: ${reasonOf(old[0].issue.message)}`,
+        );
       for (const r of p.result.report?.results ?? []) {
+        if (r.status === "old-page" && p.keep)
+          io.print(`      ${r.name}: ${r.issue.message}`);
         if (r.status === "different")
           for (const d of r.diffs.slice(0, 3))
             io.print(`      ${r.name}: ${formatDiff(d)}`);
@@ -372,6 +389,13 @@ export async function runConvert(
           `      → stays an EJS page in the new app: ${p.keep.detail} (draft: ${app.drafts.get(p.template) ?? ""})`,
         );
     }
+  }
+  const unproven = unprovenPlaces(pages);
+  if (unproven.length > 0) {
+    io.print("");
+    io.print(
+      `! ${unproven.length === 1 ? "1 part of the pages wasn't" : `${unproven.length} parts of the pages weren't`} reached by any test data, so ${unproven.length === 1 ? "it isn't" : "they aren't"} proven: MIGRATION_REPORT.html lists ${unproven.length === 1 ? "it" : "them"}`,
+    );
   }
   const warnings = pages.reduce(
     (n, p) => n + (p.status === "converted" ? p.result.warnings.length : 0),
@@ -617,3 +641,7 @@ function readPackage(
     return { deps: [] };
   }
 }
+
+/** "The server serves the EJS page for this data: t(): why" → "t(): why" */
+const reasonOf = (message: string): string =>
+  message.slice(message.indexOf(": ") + 2);

@@ -40,7 +40,11 @@ type Seen = {
   host: string;
   headers: IncomingHttpHeaders;
 };
-type Reply = { headers: Record<string, string>; body: object | string };
+type Reply = {
+  headers: Record<string, string>;
+  body: object | string;
+  status?: number;
+};
 
 function answer(seen: Seen): Reply {
   switch (seen.url) {
@@ -74,6 +78,8 @@ document.getElementById("count").textContent = "0/200";
 document.addEventListener("DOMContentLoaded", function () { window.ready = (window.ready || 0) + 1; });
 document.getElementById("button").addEventListener("click", function (e) { e.target.textContent = "clicked"; });`,
       };
+    case "/api/gone":
+      return { ...page("NOT HERE"), status: 404 };
     case "/api/own":
       return { headers: {}, body: page("FORGED").body };
     case "/api/big/a%20b?q=1%262":
@@ -158,8 +164,8 @@ beforeAll(async () => {
       headers: req.headers,
     };
     seen.push(one);
-    const { headers, body } = answer(one);
-    res.writeHead(200, { "Content-Type": "application/json", ...headers });
+    const { headers, body, status = 200 } = answer(one);
+    res.writeHead(status, { "Content-Type": "application/json", ...headers });
     res.end(typeof body === "string" ? body : JSON.stringify(body));
   });
   evil = createServer((req, res) => {
@@ -176,7 +182,7 @@ beforeAll(async () => {
     join(RUNTIME, "../web/src/ejs2react/scripts.ts"),
     join(APP, "src/ejs2react/scripts-run.ts"),
   );
-  for (const file of ["answers.ts", "hold.ts"])
+  for (const file of ["answers.ts", "hold.ts", "old-page.ts"])
     cpSync(
       join(RUNTIME, "../web/src/ejs2react", file),
       join(APP, "src/ejs2react", file),
@@ -322,6 +328,18 @@ describe("the Next.js front end", () => {
     expect((await ask("/safe")).headers["cache-control"]).toMatch(
       /private.*no-store/,
     );
+  });
+
+  it("the server hears the visitor's address (the README says how to use it)", async () => {
+    await ask("/safe");
+    const asked = seen.filter((s) => s.url === "/api/safe").at(-1);
+    expect(asked?.headers["x-forwarded-for"]).toMatch(/127\.0\.0\.1|::1/);
+  });
+
+  it("a page the app sends as a 404 is one", async () => {
+    const gone = await ask("/gone");
+    expect(gone.status).toBe(404);
+    expect(gone.body).toContain("NOT HERE");
   });
 
   it("a javascript: redirect isn't passed on", async () => {

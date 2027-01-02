@@ -408,7 +408,7 @@ describe("a partial chosen by name", () => {
 
   it("is refused when nothing says which templates it can be", async () => {
     for (const code of [
-      "include(name)",
+      "include(a + b)",
       "include('none/' + x)",
       "include('widgets/' + pick())",
     ]) {
@@ -618,7 +618,23 @@ describe("<%= %> of something that isn't text (ADR-056)", () => {
     expect(r.value.files[0]?.component.code).not.toContain("String(");
   });
 
-  it("a branch that only a false value inside an object reaches is compared", async () => {
+  it("one space around a <title>, or React's server and browser disagree", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          '<meta name="a"> <title><%= t %></title> <meta name="b"> <b>y</b>',
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const code = r.value.files[0]?.component.code ?? "";
+    expect(code.replace(/\s+/g, " ")).toContain(
+      '<meta name="a" /> <title>{t}</title> <meta name="b" /> <b>y</b>',
+    );
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
+  it("a variable that holds false prints it", async () => {
     // a boolean kept in a variable: EJS prints "false", React nothing
     const r = await convertTemplate({
       entry: "a.ejs",
@@ -627,7 +643,62 @@ describe("<%= %> of something that isn't text (ADR-056)", () => {
       }),
     });
     if (!r.ok) throw new Error(r.error.message);
-    expect(r.value.report?.verified).toBe(false);
+    expect(r.value.files[0]?.component.code).toContain('String(g ?? "")');
+    expect(r.value.report?.verified).toBe(true);
+  });
+
+  it.each([
+    [
+      "<% const on = a === b; %><p title='<%= on %>'><%= on %></p>",
+      "{String(on)}",
+    ],
+    ["<p><%= item[field] %></p>", '{String(item[field] ?? "")}'],
+    ["<p><%= item[field] || 'None' %></p>", '{String(item[field] || "None")}'],
+    [
+      "<% const v = f ? item[f.key] : ''; %><p><%= v %></p>",
+      '{String(v ?? "")}',
+    ],
+    ["<p><%= rows[0] %></p>", "{rows[0]}"],
+    ["<p><%= Object.keys(o) %></p>", "{String(Object.keys(o))}"],
+    ["<p><%= [o.a].concat(o.b) %></p>", '.concat(o.b) ?? "")}'],
+    [
+      "<% const d = { ok: a > 2 }; %><p><%= d.ok %></p>",
+      '{String(d.ok ?? "")}',
+    ],
+    [
+      "<% const done = (o) => o.at === 'x'; %><p><%= done(o) %></p>",
+      '{String(done(o) ?? "")}',
+    ],
+    [
+      "<% function done(o) { if (o.a) return 'yes'; return o.b > 2; } %><p><%= done(o) %></p>",
+      '{String(done(o) ?? "")}',
+    ],
+    ["<% const up = (o) => o.toUpperCase(); %><p><%= up(o) %></p>", "{up(o)}"],
+    ["<% const c = { a: 'x', b: 'y' }; %><p><%= c[k] %></p>", "{c[k"],
+  ])("%s → %s", async (source, code) => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({ "a.ejs": source }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.files[0]?.component.code).toContain(code);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
+  it("a number attribute without a value stays empty, not NaN", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          '<input maxlength="<%= o.max %>"><textarea rows="<%= o.rows %>"></textarea>',
+      }),
+      datasets: [
+        { name: "none", data: { o: {} } },
+        { name: "px", data: { o: { max: "60px", rows: "3" } } },
+      ],
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
   });
 });
 
@@ -1165,10 +1236,9 @@ describe("HTML mistakes browsers forgive (ADR-065)", () => {
     expect(repairs).toHaveLength(1);
   });
 
-  it("not in a loop, not in a partial, not for <p>, <b> or a table", async () => {
+  it("not in a loop, not in a partial, not for <b> or a table", async () => {
     for (const source of [
       "<div><% xs.forEach(x => { %></div><% }) %>",
-      "<i>a</i></p>",
       "<div><b>a</div>",
       "<table><tr><td><div>a</td></tr></table>",
     ]) {

@@ -50,6 +50,7 @@ export type {
   VerifyInput,
   VerifyReport,
 } from "./verify/verify";
+export type { Missed } from "./verify/reach";
 export { renderEjs } from "./verify/render-ejs";
 export { renderHandlebars } from "./verify/render-hbs";
 export {
@@ -79,11 +80,14 @@ export type {
   ConvertedFile,
   ConvertInput,
   ConvertResult,
+  FieldTexts,
+  WrittenTexts,
+  GivenTexts,
   LoadTemplate,
 } from "./convert";
 export { combineShapes } from "./infer/types";
 export { shapeOfData, shapeOfValue } from "./infer/from-data";
-export { sealProps, type SealedCalls } from "./infer/seal";
+export { sealProps, unsealed, type SealedCalls } from "./infer/seal";
 export { datasetsFromJson } from "./testdata/make";
 export { fixWithAi, parseAnswer } from "./ai/fix";
 export type {

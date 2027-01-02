@@ -100,8 +100,35 @@ describe("server-only functions (ADR-062)", () => {
     expect(hidden?.verified, JSON.stringify(hidden)).toBe(true);
     const shown = await answered(`<b><%= u.mail %></b><%= icon(u.mail) %>`);
     expect(shown?.verified, JSON.stringify(shown)).toBe(true);
+    // one of them shown, and the other still hidden (ADR-079)
+    const both = await answered(
+      `<b><%= u.mail %></b><%= icon(u.mail) %><% list.forEach(x => { %><%= icon(x.mail) %><% }) %>`,
+    );
+    expect(both?.verified, JSON.stringify(both)).toBe(true);
+    const same = await answered(
+      `<% if (u.logo) { %><i><%= icon(u.logo) %></i><% } %><% if (list.length > 0) { %><i><%= icon(list[0].logo) %></i><b><%= list[0].logo %></b><% } %>`,
+    );
+    expect(same?.verified, JSON.stringify(same)).toBe(true);
+    // the page's own code reads a field of that name with it
+    const key = await answered(
+      `<% list.forEach(x => { if (icon(x.id)) { %><%= u[x.id] %><% } }) %>`,
+    );
+    expect(key?.verified, JSON.stringify(key)).toBe(true);
+    // printed against other letters: it's in the page all the same
+    const glued = await answered(
+      `<select name="<%= u.mail %>Preset"></select><% if (icon(u.mail) === "x") { %>x<% } %><%= icon(u.mail) %>`,
+    );
+    expect(glued?.verified, JSON.stringify(glued)).toBe(true);
     const not = await answered(`<%= icon(u.mail + "!") %>`);
     expect(not?.verified).toBe(false);
+    expect(JSON.stringify(not)).toContain("data the page doesn't show");
+  });
+
+  it("links to the next page: the number before or after one it shows", async () => {
+    const links = `<% if (at > 1) { %><a href="<%= icon(at - 1) %>">‹</a><% } %><a href="<%= icon(at + 1) %>">›</a>`;
+    const shown = await answered(`<b><%= at %></b>${links}`);
+    expect(shown?.verified, JSON.stringify(shown)).toBe(true);
+    const not = await answered(links);
     expect(JSON.stringify(not)).toContain("data the page doesn't show");
   });
 
@@ -112,9 +139,78 @@ describe("server-only functions (ADR-062)", () => {
     expect(report?.verified, JSON.stringify(report)).toBe(true);
   });
 
-  it("an object as an argument: not proven (the browser has only some of it)", async () => {
-    const report = await answered("<p><%= user.name %> <%= t(user) %></p>");
-    expect(report?.verified).toBe(false);
-    expect(JSON.stringify(report)).toContain("it's given an object");
+  it("an object as an argument: its number, not its fields (ADR-078)", async () => {
+    for (const page of [
+      "<p><%= user.name %> <%= icon(user) %></p>",
+      `<% const a = icon(typeof user !== "undefined" ? user : null, "home"); %><p><%= a.name %> <%= dot(locals.user, 1).x %></p>`,
+      // a date in an answer, and an answer that is one
+      "<% r.log().forEach(x => { %><%= x.at.getFullYear() %><% }) %><%= r.now().getMonth() %>",
+      // an item of an answer goes into the next function
+      `<% r.all(settings).forEach(p => { %><p><%= p.name %><%= has(p) ? "y" : "n" %><% if (typeof p.scan === "function") { %>S<% } %></p><% }) %>`,
+      // new objects each time: the browser has one of them
+      `<% if (r.all().length) { %><% r.all().forEach(p => { %><%= has(p) ? p.name : "" %><% }) %><% } %>`,
+      // a field of an answer goes on, and a default the page says itself
+      "<% r.all().forEach(p => { %><img src='<%= icon(p.logo || `/none.png`) %>'><% }) %><%= icon('/b.png') %>".replaceAll(
+        "`",
+        '"',
+      ),
+      // the language of a date
+      "<%= new Date(at).toLocaleDateString(lang(code)) %><%= n.toLocaleString(code2) %>",
+      // a page that changes its data works on a copy: still that object
+      `<% list.sort((a, b) => a.n - b.n).forEach(x => { %><b><%= x.n %><%= icon(x) %></b><% }) %>`,
+    ]) {
+      const report = await answered(page);
+      expect(report?.verified, page + JSON.stringify(report)).toBe(true);
+    }
+  });
+
+  it("functions that objects bring along (ADR-079)", async () => {
+    for (const page of [
+      // each item has its own
+      "<% xs.forEach(x => { %><p><%= x.label(2) %><%= x.name %></p><% }) %>",
+      // one in an answer, with an object and a literal
+      "<% xs.forEach(x => { const p = r.byKind(x.kind); %><% const c = (p && typeof p.cover === 'function') ? p.cover(x, { big: true }) : null; %><% if (c) { %><img src='<%= c.url %>'><% } %><% }) %>",
+      // under another name, and what it gives has one too
+      "<% const p = r.main() || null; %><% if (p && p.badge) { %><b><%= p.badge(user).text('a') %><%= user.name %></b><% } %>",
+      // a list it gives
+      "<% xs.forEach(x => { x.parts().forEach(y => { %><i><%= y.name %></i><% }) }) %>",
+      // the page's own function goes in
+      "<% r.all().map(p => ({ id: p.id, fields: fields(p, t) })).forEach(m => { %><%= m.id %><% m.fields.forEach(f => { %><u><%= f.label %></u><% }) %><% }) %><%= t('x') %>",
+    ]) {
+      const report = await answered(page);
+      expect(report?.verified, page + JSON.stringify(report)).toBe(true);
+    }
+  });
+
+  it("a helper that reads any field of an object stays on the server", async () => {
+    const source =
+      "(plugin, item) => plugin.fields.map((f) => String(item[f.name]))";
+    const template =
+      "<% values(plugin, item).forEach(v => { %><i><%= v %></i><% }) %><img src='<%= icon(item.cover) %>'><%= has(item) ? 1 : 2 %>";
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: (p) => (p === "a.ejs" ? template : undefined),
+      helpers: { values: { source, uses: [] } },
+      send: sendPageOf([helper("values", source)]),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.report?.verified, JSON.stringify(r.value.report)).toBe(true);
+  });
+
+  it("hidden data with some of the data only: the old page then, and it says so", async () => {
+    // the code is on the page for some, and elsewhere it's only handed on
+    const page =
+      "<% if (x.shown) { %><b><%= x.code.toUpperCase() %></b><% } %><%= icon(x.code) %>";
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: (p) => (p === "a.ejs" ? page : undefined),
+      send: sendPageOf([]),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const { report, warnings } = r.value;
+    const old = report?.results.filter((d) => d.status === "old-page") ?? [];
+    expect(old.length, JSON.stringify(report)).toBeGreaterThan(0);
+    if (report?.verified)
+      expect(warnings.map((w) => w.code)).toContain("SERVED_AS_EJS");
   });
 });

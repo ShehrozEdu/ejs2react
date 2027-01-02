@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { inferProps, parseTemplate } from "@ejs2react/core";
 import {
   parsePage,
@@ -50,14 +50,9 @@ describe("the stand-in in the browser", () => {
     expect(call(props.menu)).toEqual(["b", "a"]);
   });
 
-  it("says so when there's no answer, and names like toString aren't one", () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {
-      /* quiet */
-    });
+  it("fails when there's no answer (the visitor gets the EJS page), also for names like toString", () => {
     const props = withAnswers({}, { t: {} });
-    expect(call(props.t, "constructor")).toBeUndefined();
-    expect(error).toHaveBeenCalledOnce();
-    error.mockRestore();
+    expect(() => call(props.t, "constructor")).toThrow(/sent no answer for t/);
   });
 
   it("takes only what looks like answers", () => {
@@ -92,13 +87,16 @@ describe("which functions can stay on the server", () => {
     expect(found.any).toContain("that data itself");
   });
 
-  it("lists and objects, not dates; not a function of each item", () => {
+  it("lists, objects and dates; a function of each item too, not one it gives", () => {
     const found = problems(
-      "<% all().forEach(x => { %><%= x.a %><% }) %><%= now().getFullYear() %><% log().forEach(x => { %><%= x.at.getMonth() %><% }) %><% xs.forEach(x => { %><%= x.label() %><% }) %>",
+      "<% all().forEach(x => { %><%= x.a %><% }) %><%= now().getFullYear() %><% log().forEach(x => { %><%= x.at.getMonth() %><% if (typeof x.undo === 'function') { %>!<% } %><% }) %><% menu().forEach(x => { %><%= x.price(2) %><% }) %><% xs.forEach(x => { %><%= x.label() %><% }) %>",
     );
     expect(found).toHaveProperty("all", undefined);
-    expect(found.now).toContain("a date");
-    expect(found.log).toContain("a date");
-    expect(found["xs[].label"]).toContain("each item");
+    expect(found).toHaveProperty("now", undefined);
+    expect(found).toHaveProperty("log", undefined); // only asked: undo
+    expect(found).toHaveProperty("menu", undefined);
+    expect(found).toHaveProperty(["menu()[].price"], undefined);
+    expect(found).toHaveProperty(["xs[].label"], undefined);
+    expect(problems("<%= make()(2) %>").make).toContain("another function");
   });
 });

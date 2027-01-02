@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - **Security fix: a form could be sent before the page's own script was ready.** On a converted page, a very quick click on "Sign in" could send the form without its script: as a GET, with the password in the address. Clicks on buttons and forms now wait for the page's scripts. Convert again if a script of yours sends a form.
 - **Translations and other server-only functions:** a page that calls `t("login.title")` can be React now. The server sends the page the answers it needs, never the function or the language files. A function that hides page data (`gravatar(user.email)`) keeps its page EJS. A list or an object works too: only the fields the page reads are sent.
@@ -31,6 +31,21 @@
 - **Fixed: `npm run build`** also runs the app's own build, for its stylesheet or compiled server.
 - **Fixed:** a menu or field changed before the page's scripts were ready did nothing.
 - **More pages convert:** page data in functions that stay on the server (the browser gets a placeholder, never the value), an `if` that opens an element and doesn't close it, a page that closes its layout's `<div>`, `data-` attributes named by the data, SVG attributes, and pages held back only by type errors.
+- **Fixed: pages marked as verified with another structure in the browser.** HTML that a browser corrects (`<p><pre>`, a link in a link) was corrected in both before they were compared, but React doesn't correct it. Convert again: such a page is now right, or stays EJS with the reason.
+- **Fixed: a page could be verified with empty data only**, when its template failed on everything else.
+- **Fixed: lost spaces where a stylesheet decides.** `.row-form { display: inline }` and `white-space: pre-wrap` in the app's own CSS count now.
+- **Layouts with `include(body)`** are React, with the pages your `res.render` calls name. So are partials chosen by two names.
+- **More HTML mistakes** are read as browsers read them: `</form>` in the wrong place, elements in a table that don't belong there, `</p>` without a `<p>`. `<a>` typed for `</a>` is pointed out.
+- `break` in a loop, loops that count down, and the usual `for (; i <= last && i <= pages; i++)` pagination.
+- **Fixed:** `javascript:` links did nothing but give an error; `<select value="…">` chose an option that the old page didn't.
+- **A page that fails in the browser becomes the old EJS page.** The server sends it instead of an empty page, and logs which page it was.
+- **The report lists what no test data reached**, by file and line. Those parts aren't proven, and the tool now looks much harder for data that gets there.
+- **Functions on the server take objects:** `itemImageUrl(item)`, `t(key, { count })`, and functions that objects bring along (`item.plugin.cover(item)`).
+- **Less data leaves the server:** `JSON.stringify(rows.filter(…))` sends only the rows the old page had, and something that's only asked about (`if (user)`) goes as `true`.
+- **Fixed: a boolean or a list in a variable** (`const on = a > b; <%= on %>`) printed nothing, and `maxlength` without a value became `NaN`.
+- Pages of routes made in a loop were left out without a word. They're converted now.
+- Random ids, lookup tables with a default, `Map`s and groups the template makes, partial paths in a constant, data called `key` or `ref`.
+- **Next.js:** some apps didn't build, a 404 page was sent as 200, and some pages were drawn twice. The README says how to keep rate limits per visitor working.
 
 ## 0.1.3
 

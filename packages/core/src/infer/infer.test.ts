@@ -458,7 +458,7 @@ describe("the data's own functions (ADR-062)", () => {
   it("knows what the page does with the result", () => {
     expect(typeOf("<% if (t('a')) { %>b<% } %>")).toEqual({
       kind: "function",
-      result: { kind: "boolean" },
+      result: { kind: "boolean", tested: true },
     });
     expect(
       typeOf("<% t().forEach(x => { %><%= x.name %><% }) %>"),

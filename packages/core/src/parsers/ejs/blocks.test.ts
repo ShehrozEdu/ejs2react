@@ -180,8 +180,7 @@ describe("buildBlocks: loops", () => {
   it("ranges stay refused when the loop isn't a plain count", () => {
     for (const source of [
       "<% for (let i = 0; i <= next(); i++) { %>x<% } %>", // a call in the bound
-      "<% for (let i = 0; i < 9; i += 2) { %>x<% } %>", // step of 2
-      "<% for (let i = 9; i > 0; i--) { %>x<% } %>", // counting down
+      "<% for (let i = 0; i < 9; i += step) { %>x<% } %>", // a step that could be 0
       "<% for (let i = 0; i < 9; i++) { %><% i++ %>x<% } %>", // the body moves i
     ]) {
       const r = blocks(source);
@@ -230,9 +229,19 @@ describe("buildBlocks: plain code and errors", () => {
     expect(r.ok ? "" : r.error.message).toContain("while");
   });
 
-  it("rejects template functions (macros)", () => {
-    const r = blocks("<% function row(u) { %><tr></tr><% } %>");
-    expect(r.ok ? "" : r.error.message).toContain("function");
+  it("a template function (macro): each call is what it writes", () => {
+    expect(
+      shape(
+        "<% function row(u) { %><tr></tr><% } %><% row(me); users.forEach(u => row(u)) %>",
+      ),
+    ).toEqual([
+      { loop: "[{ u: me }]", item: "{ u }", body: [1] },
+      {
+        loop: "users",
+        item: "u",
+        body: [{ loop: "[{ u }]", item: "{ u }", body: [1] }],
+      },
+    ]);
   });
 
   it("maps JS syntax errors back to the template line", () => {
@@ -329,7 +338,8 @@ describe("buildBlocks: leaving a loop round early", () => {
 
   it("break, and a jump nested deeper, are refused with a reason", () => {
     for (const jump of [
-      "if (i > 5) break;",
+      "if (a) { if (b) break; }",
+      "if (f(u)) break;",
       "if (a) { if (b) continue; n++; }",
       "if (a) { b(); if (c) { continue; } d(); }",
       "if (a) { %>x<% if (c) continue; %>y<% }",

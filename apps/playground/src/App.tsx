@@ -1,6 +1,5 @@
 import {
   convertTemplate,
-  dirname,
   formatDiff,
   printedFields,
   type ConvertResult,
@@ -48,7 +47,10 @@ export function App() {
       void convertTemplate({
         entry: example.entry,
         load: (path) => files[path],
-        list: (dir) => Object.keys(files).filter((f) => dirname(f) === dir),
+        list: (dir) =>
+          Object.keys(files).filter(
+            (f) => dir === "" || f.startsWith(`${dir}/`),
+          ),
         ...(data.kind === "datasets" ? { datasets: data.datasets } : {}),
       })
         .then(
@@ -363,6 +365,12 @@ function ProofRow({ r }: { r: DatasetResult }) {
           ✘ {r.name}: {r.issue.message}
         </p>
       );
+    case "old-page":
+      return (
+        <p className="row skip">
+          – {r.name}: {r.issue.message}
+        </p>
+      );
     case "skipped":
       return (
         <p className="row skip">
@@ -379,7 +387,7 @@ function ProofRow({ r }: { r: DatasetResult }) {
 
 function HtmlCompare({ r }: { r: DatasetResult | undefined }) {
   if (!r) return null;
-  if (r.status === "skipped")
+  if (r.status === "skipped" || r.status === "old-page")
     return <p className="row skip">This dataset was skipped.</p>;
   return (
     <div className="compare">

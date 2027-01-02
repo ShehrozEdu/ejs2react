@@ -12,12 +12,17 @@ declare module "ejs" {
     /** Custom include loader, so no file system is needed. */
     includer?: (path: string, filename: string | undefined) => IncluderResult;
     async?: false;
+    /** Keep the compiled template under `filename`. */
+    cache?: boolean;
   }
   export function render(
     template: string,
     data?: Record<string, unknown>,
     options?: Options,
   ): string;
-  const ejs: { render: typeof render };
+  const ejs: {
+    render: typeof render;
+    cache: { remove: (filename: string) => void };
+  };
   export default ejs;
 }

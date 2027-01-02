@@ -24,6 +24,28 @@ export function pageModule(
   return viewsDirs.length > 1 ? `${slugify(root || "root")}/${module}` : module;
 }
 
+/**
+ * Where any template's component goes: a page's place, or `shared/…` for a
+ * partial outside the views folders (`plugins/books/partials/form.ejs`).
+ */
+export function templateModule(
+  template: string,
+  viewsDirs: readonly string[],
+): string {
+  const root = viewsRootOf(template, viewsDirs);
+  return root === undefined
+    ? joinPath("shared", dirname(template), componentName(template))
+    : pageModule(template, root, viewsDirs);
+}
+
+/** The views folder a template is in. */
+export function viewsRootOf(
+  path: string,
+  viewsDirs: readonly string[],
+): string | undefined {
+  return viewsDirs.find((d) => d === "" || path.startsWith(`${d}/`));
+}
+
 /** "My App" → "my-app" (package names, page folders). */
 export function slugify(name: string): string {
   return (
@@ -54,19 +76,41 @@ export const viewImport = (
  * template compares a value with (for the test data only), and without the
  * evidence of where a value goes (`sealProps` has read it by then).
  */
-export const forApp = (key: string, value: unknown): unknown =>
-  ((key === "values" || key === "given") && Array.isArray(value)) ||
-  (key === "open" && value === true) ||
+export function forApp(this: unknown, key: string, value: unknown): unknown {
+  // what a partial's name is compared with is no name of a partial
+  const isChoice = isRecord(this) && this["partial"] === true;
+  return isForTests(key, value, isChoice) ? undefined : value;
+}
+
+const isForTests = (key: string, value: unknown, isChoice: boolean): boolean =>
+  (((key === "values" && !isChoice) || key === "given") &&
+    Array.isArray(value)) ||
+  (key === "open" && (value === true || typeof value === "string")) ||
+  ((key === "most" || key === "every" || key === "least") &&
+    typeof value === "number") ||
   // a field with that name has a type
-  (key === "calls" && isRecord(value) && !("type" in value))
-    ? undefined
-    : value;
+  (key === "calls" && isRecord(value) && !("type" in value));
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null;
 
+/** What the browser does with a type is make dates again, and functions. */
+const IN_BROWSER = new Set(["kind", "of", "fields", "index", "orList", "id"]);
+
+/**
+ * For JSON.stringify: props as views.ts has them. An allow-list, because a new
+ * note for the server would be a type error there, and it's nobody's business.
+ */
+export function forBrowser(this: unknown, key: string, value: unknown) {
+  // (a template's field can be called "kind": what it has is an object)
+  if (!isRecord(this) || key === "") return value;
+  if (typeof this["kind"] === "string")
+    return IN_BROWSER.has(key) ? value : undefined;
+  return key === "nullable" && typeof value === "boolean" ? undefined : value;
+}
+
 export const viewEntry = (template: string, name: string, props: Shape) =>
-  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props, forApp)},\n  },`;
+  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props, forBrowser)},\n  },`;
 
 /**
  * views.ts with one more page. `undefined` when the file doesn't look like
@@ -107,8 +151,10 @@ export function untypedFields(shape: Shape, prefix = ""): string[] {
   const visit = (t: Inferred, path: string): void => {
     if (t.kind === "unknown") out.push(path);
     else if (t.kind === "array") visit(t.of, `${path}[]`);
-    else if (t.kind === "object")
+    else if (t.kind === "object") {
       out.push(...untypedFields(t.fields, `${path}.`));
+      if (t.orList) visit(t.orList, path);
+    }
   };
   for (const [key, field] of Object.entries(shape))
     visit(field.type, prefix + key);
