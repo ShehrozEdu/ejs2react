@@ -5,7 +5,8 @@
 // - The first <title> of a page is its title. React 19 puts the newest one
 //   first in <head>, so the last one would win.
 
-import { assertNever, type Node } from "../ir/types";
+import { assertNever, type Attr, type Node } from "../ir/types";
+import { spacingOf, type SpacingRules } from "./css";
 
 /** The template an include brings in, when it's known. */
 type NodesOf = (includePath: string) => readonly Node[] | undefined;
@@ -45,6 +46,40 @@ function rowsOf(n: Node, of: NodesOf, depth: number): Rows {
       return assertNever(n);
   }
 }
+
+/** Note what the app's CSS says about the spaces at and in each element. */
+export function withSpacing(
+  nodes: readonly Node[],
+  rules: SpacingRules,
+): Node[] {
+  return mapElements(nodes, (n) => {
+    const spacing = spacingOf(rules, n.tag.toLowerCase(), (name) =>
+      fixedText(n.attrs, name),
+    );
+    return spacing.display || spacing.pre ? { ...n, spacing } : n;
+  });
+}
+
+/** The strings in a piece of code (not those with output in them). */
+const STRINGS = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`$\\]|\\.)*)`/g;
+
+/**
+ * All the fixed text an attribute may hold; for other output, a space.
+ * `class="<%= on ? 'row active' : 'row' %>"` → " row active row"
+ */
+export const fixedText = (attrs: readonly Attr[], name: string): string =>
+  attrs
+    .filter((a) => a.name.toLowerCase() === name)
+    .flatMap((a) => a.value ?? [])
+    .map((p) =>
+      p.kind === "text"
+        ? p.value
+        : [...p.code.matchAll(STRINGS)]
+            .map(([, a, b, c]) => a ?? b ?? c ?? "")
+            .join(" ")
+            .replace(/\\[nrt]/g, " "),
+    )
+    .join(" ");
 
 const TABLE_PARTS = /^(table|thead|tbody|tfoot|tr)$/;
 /** What a table may hold directly, or has rules of its own (a <form>). */

@@ -157,9 +157,11 @@ export const NUMERIC_ARIA = new Set([
   "aria-setsize",
 ]);
 
-/** `inline-flex`, `sm:inline-block` (Tailwind), `d-md-inline` (Bootstrap). */
-const INLINE_CLASS =
-  /(?:^|\s)(?:[\w-]+:)*(?:d-(?:\w+-)?)?inline(?:-(?:block|flex|grid|table))?(?=\s|$)/;
+/**
+ * `inline-flex`, `sm:inline-block` (Tailwind), `d-md-inline`, `list-inline-item`
+ * (Bootstrap), `inline-form`: a space too many never shows, one too few does.
+ */
+const INLINE_CLASS = /(?:^|[\s:_-])inline(?=[\s_-]|$)/;
 
 /**
  * Is it laid out as a block? Its class or style may say it's in the line
@@ -217,8 +219,11 @@ export function layoutOf(
   tag: string,
   className: string,
   style: string,
+  /** What the app's CSS says (html/css.ts). */
+  display?: "inline" | "box",
 ): "block" | "box" | "inline" | "none" {
   if (NOT_DRAWN.has(tag)) return "none";
+  if (display) return BOXES.has(tag) ? "box" : display;
   if (isBlock(tag, className, style)) return "block";
   return BOXES.has(tag) ||
     BOX_CLASS.test(className) ||

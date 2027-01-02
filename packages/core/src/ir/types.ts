@@ -1,6 +1,8 @@
 // The IR (intermediate representation): the tree every stage works on.
 // parse (EJS → IR) → generate (IR → TSX) → verify. See docs/PLAN.md, "The IR".
 
+import type { Spacing } from "../html/css";
+
 // ── Piece 1: where something came from in the original .ejs file ──────────
 
 /** A source location, so reports can point at the original template. */
@@ -47,7 +49,15 @@ export type Attr = {
 
 /** Every node in the tree. `kind` is the discriminant: check it to narrow. */
 export type Node =
-  | { kind: "element"; tag: string; attrs: Attr[]; children: Node[]; loc: Loc }
+  | {
+      kind: "element";
+      tag: string;
+      attrs: Attr[];
+      children: Node[];
+      /** What the app's CSS says about the space at and in it (html/css.ts). */
+      spacing?: Spacing;
+      loc: Loc;
+    }
   | { kind: "text"; value: string; loc: Loc }
   /** `<%= x %>` → escaped: true, `<%- x %>` → escaped: false */
   | { kind: "expr"; code: string; escaped: boolean; loc: Loc }

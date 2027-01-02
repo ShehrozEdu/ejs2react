@@ -204,7 +204,13 @@ function nearIncludes(
 export async function convertViews(
   sources: ReadonlyMap<string, string>,
   scan: AppScan,
-  options: { verify: boolean; react?: ReactRuntime; rawHtml?: RawHtml },
+  options: {
+    verify: boolean;
+    react?: ReactRuntime;
+    rawHtml?: RawHtml;
+    /** The app's own stylesheets. */
+    styles?: readonly string[];
+  },
 ): Promise<ConvertedViews> {
   const templates = nearIncludes(sources, scan.viewsDirs);
   const results: PageResult[] = [];
@@ -281,6 +287,7 @@ export async function convertViews(
           (p) => dir === "" || p.startsWith(`${dir}/`),
         ),
       given: given(template),
+      ...(options.styles ? { styles: options.styles } : {}),
       shell: "fragment",
       helpers,
       realHelpers: real,

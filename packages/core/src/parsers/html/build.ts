@@ -595,7 +595,14 @@ class SequenceBuilder {
         }
         const t = x.kind === "chunk" ? this.tokens[x.token] : undefined;
         if (t?.kind === "text" && !ends.test(t.value))
-          parts.push({ kind: "text", value: t.value });
+          parts.push({
+            kind: "text",
+            // between class names, a line break is as good as a space
+            value:
+              this.attrName.toLowerCase() === "class"
+                ? t.value.replace(/\s+/g, " ")
+                : t.value,
+          });
         else if (t?.kind === "output" && !includeNode(t))
           parts.push({
             kind: "expr",

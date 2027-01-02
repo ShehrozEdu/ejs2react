@@ -80,6 +80,8 @@ export type ConvertOptions = {
 
 /** Where the original project sits inside the converted one. */
 const SERVER = "apps/server/";
+/** A stylesheet bigger than this isn't read for its spaces. */
+const MAX_CSS = 4_000_000;
 
 /** Folders and files that never leave the user's machine. */
 const SKIP_DIRS = new Set([
@@ -201,6 +203,11 @@ export async function runConvert(
   const converted = await convertViews(templates, scan, {
     verify: config.verify,
     rawHtml: config.rawHtml,
+    styles: [...files].flatMap(([path, bytes]) =>
+      path.endsWith(".css") && bytes.length < MAX_CSS
+        ? [decoder.decode(bytes)]
+        : [],
+    ),
     ...(config.react === 18 ? { react: REACT_18 } : {}),
   });
   // Only proven pages that type-check go into the React app (ADR-049)

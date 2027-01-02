@@ -36,9 +36,11 @@ import {
   renameIdentifiers,
 } from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
+import { spacingRules } from "./html/css";
 import { longNames, usesAlpine } from "./html/alpine";
 import {
   withFirstTitle,
+  withSpacing,
   withStraysMoved,
   withTableBodies,
 } from "./html/browser-tree";
@@ -81,6 +83,8 @@ export type ConvertInput = {
    * (`include('widgets/' + type)`); without it such a page is refused.
    */
   list?: ListTemplates;
+  /** The app's own stylesheets: they say where a space shows (ADR-077). */
+  styles?: readonly string[];
   /** What the app's own code gives a name, for `include(body)` (ADR-076). */
   given?: GivenTexts;
   /** Data to verify with. Default: generated from the inferred props. */
@@ -285,6 +289,21 @@ export async function convertTemplate(
     });
   }
 
+  // 1e. Where its CSS says that spaces show
+  const pageSource = Object.values(sources).join("\n");
+  const names = new Set(pageSource.match(/[\w-]+(?::[\w-]+)*/g));
+  const spacing = spacingRules(
+    [
+      ...(input.styles ?? []),
+      ...[...pageSource.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(
+        (m) => m[1] ?? "",
+      ),
+    ],
+    (name) => names.has(name),
+  );
+  for (const [path, file] of parsed)
+    parsed.set(path, { ...file, nodes: withSpacing(file.nodes, spacing) });
+
   // 2. Each template's props: its own, plus what its partials need from the
   //    shared data (minus keys the include call passes explicitly).
   const propsMemo = new Map<string, Shape>();
@@ -434,7 +453,10 @@ export async function convertTemplate(
             ),
           },
           datasets,
-          normalize: { ignoreShellAttributes: input.shell === "fragment" },
+          normalize: {
+            ignoreShellAttributes: input.shell === "fragment",
+            spacing,
+          },
           props,
           send: input.send,
           ...(input.realHelpers ? { helpers: input.realHelpers } : {}),

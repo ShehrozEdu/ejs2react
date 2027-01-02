@@ -184,6 +184,7 @@ export function verify(input: VerifyInput): VerifyReport {
         title: "last",
       }),
       ejsTree,
+      input.normalize?.spacing,
     );
     const diffs = diffTrees(ejsTree, reactTree);
     const common = {

@@ -4,10 +4,11 @@
 import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
 import { jsxEntities } from "./jsx-entities";
-import { assertNever, type Attr, type Node } from "../ir/types";
+import { assertNever, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
-import { isBlock, layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
+import { fixedText } from "../html/browser-tree";
+import { layoutOf, PRESERVE_WHITESPACE } from "../html/elements";
 import { escapeTemplate, orEmpty } from "../ir/expressions";
 import { printAttribute, sameNames } from "./attributes";
 import { asExpression, changesAfterUse } from "./order";
@@ -319,7 +320,10 @@ export class JsxPrinter {
     const inSvg = outer.inSvg || lower === "svg";
     const ctx: Ctx = {
       inSvg,
-      preserve: outer.preserve || PRESERVE_WHITESPACE.has(lower),
+      preserve:
+        outer.preserve ||
+        PRESERVE_WHITESPACE.has(lower) ||
+        n.spacing?.pre === true,
     };
 
     const typeAttr = n.attrs.find((a) => a.name.toLowerCase() === "type");
@@ -385,14 +389,7 @@ export class JsxPrinter {
     }
 
     const edges =
-      !inSvg &&
-      layoutOf(
-        lower,
-        attrText(n.attrs, "class"),
-        attrText(n.attrs, "style"),
-      ) === "inline"
-        ? around
-        : ELEMENT_EDGES;
+      !inSvg && layoutOfElement(n) === "inline" ? around : ELEMENT_EDGES;
     const cleaned = clean(children, ctx, edges, this.includeEdges);
     const visible = cleaned.filter(this.shows);
     // A lone raw output becomes this element's innerHTML.
@@ -573,14 +570,13 @@ function includeArgs(args: string, takes?: ReadonlySet<string>): string {
 
 type Side = "start" | "end";
 
-/** The fixed text in an element's attribute, output left out. */
-function attrText(attrs: readonly Attr[], name: string): string {
-  return attrs
-    .filter((a) => a.name.toLowerCase() === name)
-    .flatMap((a) => a.value ?? [])
-    .map((p) => (p.kind === "text" ? p.value : " "))
-    .join(" ");
-}
+const layoutOfElement = (n: NodeOf<"element">): ReturnType<typeof layoutOf> =>
+  layoutOf(
+    n.tag.toLowerCase(),
+    fixedText(n.attrs, "class"),
+    fixedText(n.attrs, "style"),
+    n.spacing?.display,
+  );
 
 /**
  * Is a neighbor "layout" on the side that touches the whitespace, so that
@@ -593,11 +589,7 @@ function attrText(attrs: readonly Attr[], name: string): string {
 function isLayout(n: Node, side: Side, includes?: IncludeEdges): boolean {
   switch (n.kind) {
     case "element":
-      return isBlock(
-        n.tag.toLowerCase(),
-        attrText(n.attrs, "class"),
-        attrText(n.attrs, "style"),
-      );
+      return ["block", "none"].includes(layoutOfElement(n));
     case "text":
     case "expr":
       return false;

@@ -14,6 +14,7 @@ import {
   BOOLEAN_ATTRIBUTES,
   PRESERVE_WHITESPACE,
 } from "../html/elements";
+import { spacingOf, type Spacing, type SpacingRules } from "../html/css";
 import { RAW_WRAPPER_ATTR } from "../generate/jsx";
 
 export type NormNode =
@@ -49,7 +50,11 @@ export type NormalizeOptions = {
    * React app it's the last (ADR-068).
    */
   title?: "first" | "last";
+  /** What the app's CSS says about spaces. */
+  spacing?: SpacingRules;
 };
+
+const NO_RULES: SpacingRules = new Map();
 
 export function normalizeHtml(
   html: string,
@@ -64,6 +69,7 @@ export function normalizeHtml(
   const tree = asyncToHead(
     options.dropTags ? dropTags(converted, options.dropTags) : converted,
     asDocument,
+    options.spacing ?? NO_RULES,
   );
   return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
 }
@@ -72,7 +78,11 @@ export function normalizeHtml(
  * `<script async src>` runs whenever it has loaded, so its place on the page
  * says nothing. React 19 puts it in the <head>.
  */
-function asyncToHead(nodes: NormNode[], asDocument: boolean): NormNode[] {
+function asyncToHead(
+  nodes: NormNode[],
+  asDocument: boolean,
+  rules: SpacingRules,
+): NormNode[] {
   const found: NormNode[] = [];
   const without = (list: readonly NormNode[]): NormNode[] =>
     list.flatMap((n): NormNode[] => {
@@ -84,8 +94,8 @@ function asyncToHead(nodes: NormNode[], asDocument: boolean): NormNode[] {
       return [{ ...n, children: without(n.children) }];
     });
   const rest = without(nodes);
-  if (found.length === 0) return cleaned(nodes);
-  if (!asDocument) return cleaned([...found, ...rest]);
+  if (found.length === 0) return cleaned(nodes, rules);
+  if (!asDocument) return cleaned([...found, ...rest], rules);
   return cleaned(
     rest.map((html) =>
       html.type === "element" && html.tag === "html"
@@ -99,6 +109,7 @@ function asyncToHead(nodes: NormNode[], asDocument: boolean): NormNode[] {
           }
         : html,
     ),
+    rules,
   );
 }
 
@@ -288,13 +299,10 @@ const isEmptyTbody = (n: NormNode): boolean =>
   n.attrs.length === 0 &&
   n.children.length === 0;
 
-function layoutOfNode(
-  n: Extract<NormNode, { type: "element" }>,
-): ReturnType<typeof layoutOf> {
-  const attr = (name: string): string =>
+const attributeOf =
+  (n: Extract<NormNode, { type: "element" }>) =>
+  (name: string): string =>
     n.attrs.find(([key]) => key === name)?.[1] ?? "";
-  return layoutOf(n.tag, attr("class"), attr("style"));
-}
 
 /** The line of text being read, through any inline elements it runs in. */
 type Line = {
@@ -314,9 +322,9 @@ const SPACES = /[ \t\r\n\f]+/g;
 /** Inside <svg> only these hold text in a line. */
 const SVG_TEXT = new Set(["a", "tspan", "textpath"]);
 
-function cleaned(nodes: readonly NormNode[]): NormNode[] {
+function cleaned(nodes: readonly NormNode[], rules: SpacingRules): NormNode[] {
   const line = newLine();
-  const out = cleanChildren(nodes, line);
+  const out = cleanChildren(nodes, line, rules);
   endLine(line);
   return withoutEmptyTexts(out);
 }
@@ -329,6 +337,7 @@ function cleaned(nodes: readonly NormNode[]): NormNode[] {
 function cleanChildren(
   nodes: readonly NormNode[],
   line: Line,
+  rules: SpacingRules,
   preserve = false,
   inSvg = false,
 ): NormNode[] {
@@ -350,17 +359,20 @@ function cleanChildren(
       }
       return n;
     }
+    const attr = attributeOf(n);
+    const spacing: Spacing = inSvg ? {} : spacingOf(rules, n.tag, attr);
     const layout = inSvg
       ? SVG_TEXT.has(n.tag.toLowerCase())
         ? "inline"
         : "block"
-      : layoutOfNode(n);
+      : layoutOf(n.tag, attr("class"), attr("style"), spacing.display);
     if (layout === "block") endLine(line);
     const inner = layout === "inline" ? line : newLine();
     const children = cleanChildren(
       n.children,
       inner,
-      preserve || PRESERVE_WHITESPACE.has(n.tag),
+      rules,
+      preserve || PRESERVE_WHITESPACE.has(n.tag) || spacing.pre === true,
       inSvg || n.tag === "svg",
     );
     if (layout !== "inline") endLine(inner);
@@ -396,6 +408,7 @@ function withoutEmptyTexts(nodes: readonly NormNode[]): NormNode[] {
 export function dropInjectedPreloads(
   react: readonly NormNode[],
   ejs: readonly NormNode[],
+  rules: SpacingRules = NO_RULES,
 ): NormNode[] {
   const own = new Map<string, number>();
   const visit = (nodes: readonly NormNode[]) => {
@@ -422,7 +435,7 @@ export function dropInjectedPreloads(
     });
   // Removing a node can leave two texts side by side, so clean again
   // (cleaning an already clean tree changes nothing).
-  return cleaned(strip(react));
+  return cleaned(strip(react), rules);
 }
 
 function isImagePreload(n: Extract<NormNode, { type: "element" }>): boolean {
