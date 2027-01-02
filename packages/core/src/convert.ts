@@ -28,7 +28,12 @@ import {
   expandDynamicIncludes,
   type ListTemplates,
 } from "./parsers/dynamic-include";
-import { opensDocument, parseIncludeCall } from "./parsers/include";
+import {
+  opensDocument,
+  parseIncludeCall,
+  plainLocals,
+  renameIdentifiers,
+} from "./parsers/include";
 import { isHandlebars } from "./parsers/hbs/parse";
 import { longNames, usesAlpine } from "./html/alpine";
 import { withFirstTitle, withTableBodies } from "./html/browser-tree";
@@ -628,7 +633,7 @@ function parseGraph(
   return ok({ parsed, sources, repairs });
 }
 
-/** Is this name somewhere in the partial, or in one it includes? */
+/** Does the partial's code use this name, or that of one it includes? */
 function mentions(
   path: string,
   name: string,
@@ -639,17 +644,21 @@ function mentions(
   seen.add(path);
   const source = load(path);
   if (source === undefined) return false;
-  if (
-    new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(
-      source,
-    )
-  )
-    return true;
-  // one chosen by name: it could be any, so it may
-  if (/\binclude\(\s*(?!['"][^'"]*['"]\s*[,)])/.test(source)) return true;
-  return [...source.matchAll(/\binclude\(\s*(['"])([^'"]+)\1/g)].some(
-    ([, , target = ""]) =>
-      mentions(resolveIncludePath(path, target), name, load, seen),
+  const tokens = tokenizeEjs(source);
+  if (!tokens.ok) return true; // it has its own message
+  const code = plainLocals(tokens.value.map(legacyInclude)).flatMap((t) =>
+    t.kind === "text" ? [] : [t.code],
+  );
+  // `width=device-width` in the text isn't a use, nor is `{ width: 1 }`
+  const other = new Map([[name, `${name}_`]]);
+  if (code.some((js) => renameIdentifiers(js, other) !== js)) return true;
+  return code.some((js) =>
+    [...js.matchAll(/\binclude\(\s*(?:(['"])([^'"]+)\1\s*[,)])?/g)].some(
+      ([, , target]) =>
+        // one chosen by name: it could be any, so it may
+        target === undefined ||
+        mentions(resolveIncludePath(path, target), name, load, seen),
+    ),
   );
 }
 

@@ -139,9 +139,9 @@ describe("what a page gives its layout", () => {
       "a.ejs":
         "<%- include('top', { title: 'Home', sheets: ['story'], wide: true }) %><p>x</p></body></html>",
       "top.ejs":
-        "<html><head><%- include('head') %></head><body><%- include('nav', { title: 'Nav' }) %>",
+        "<html><head><meta content='wide=1'><%- include('head') %></head><body><%- include('nav', { title: 'Nav' }) %>",
       "head.ejs":
-        '<title><%= title %></title><% (locals.sheets || []).forEach((s) => { %><link rel="stylesheet" href="/<%= s %>.css"><% }) %>',
+        '<meta content="wide=1"><title><%= title %></title><% (locals.sheets || []).forEach((s) => { %><link rel="stylesheet" href="/<%= s %>.css"><% }) %>',
       "nav.ejs": "<h1><%= title %></h1>",
     });
     expect(report?.verified, JSON.stringify(report?.results)).toBe(true);
