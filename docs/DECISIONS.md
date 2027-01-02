@@ -719,3 +719,35 @@ Short records: context, decision, alternatives, why. Newest at the bottom.
 - **Decision:** read the app's own `.css` files and `<style>`s for two things, `display: inline…` and `white-space: pre…`, and give them to the generator and the proof (`html/css.ts`). A rule counts when its classes are in a template. When an element only may have the class, the space stays: one too many never shows.
 - **Alternatives:** keep every space (`{" "}` between all elements); measure in a browser (`convert` has none).
 - **Limits:** stylesheets from a CDN aren't read, `.scss` neither; the selector's parents aren't checked (`.menu li` counts for each `<li>`).
+
+## ADR-078: Functions on the server take whole objects
+
+- **Context:** ADR-070 let a page hand single values to a function that stays on the server. `itemImageUrl(item)` or `t(key, { count })` gets an object, and most of DVinyl's pages call those.
+- **Decision:** the server renders the EJS page first and watches what it reads. Each answer a function gave goes to the browser in a table, under its arguments as JSON. An object among the arguments is written as its place in the page's data (`ejs2react:ref`), not its contents. Dates, functions and odd values in an answer travel marked and are made again in the browser.
+- **What may go:** what the old page's HTML showed this visitor. Anything else gets a placeholder; when the page needs the value itself, that request gets the EJS page.
+- **Alternatives:** the browser calls the server for each answer (a page that flickers, and an endpoint anyone can ask anything); copy the function (it needs the database or the language files).
+
+## ADR-079: Code that real templates have, and when to give the old page
+
+- **Context:** the known apps had pages that stayed EJS for one line each: a function an object brings along (`item.plugin.cover(item)`), a random id, `presets[x] || presets.default`, a partial whose path is in a constant, a `Map` the template fills itself, data called `key`.
+- **Decision:** each is converted as what it does, and the proof runs all of it. Functions of objects stay on the server, like helpers; random ids are made once per visit (`useState`); `key` and `ref` get another prop name, since React keeps those for itself.
+- **Decision:** a page may be React for most data and EJS for some. The proof uses the same server code as the app, so it knows when: the report says with how many of the tests, and why. Such a page is only React when at least three quarters of its filled test data are.
+- **Limit:** a `partial: "…"` the template computes isn't checked against the names we found.
+
+## ADR-080: The proof looks for data that gets everywhere
+
+- **Context:** "every page verified" was true for the test data only, and nobody could see what that data had skipped. In DVinyl it had missed many parts, mostly branches that need two things at once.
+- **Decision:** the template counts which of its blocks run (`verify/reach.ts`). While some haven't, mixed data is tried (each field missing, empty, false, odd or filled, from a seed, so a run can be repeated), and data that gets somewhere new joins the proof. What nothing reached is in the report, by file and line. We don't call those parts proven.
+- **What it found at once, all fixed:** a boolean or list in a variable (`const on = a > b; <%= on %>`) printed nothing in React; `maxlength` without a value became `NaN`; `JSON.stringify(list.filter(…))` sent the rows the filter had taken out.
+- **Decision (least data):** for each field we know how the page uses it. Only asked whether it's there: the server sends `true`, not the object. Printed whole (`JSON.stringify(x)`): what the old page read of it. Only in `value=`, `data-*` or `aria-*`: as it is, because React writes booleans there like EJS.
+- **Alternatives:** solve the conditions (an SMT solver, much code for the last few); ask for a coverage number per page (it says nothing about what to look at).
+- **Limit:** a part that depends on today's date, on two lists that must match, or that can't happen at all stays on the list.
+
+## ADR-081: A page that fails in the browser becomes the EJS page
+
+- **Context:** a proof by tests can miss something. React takes the whole page away when a component fails, so one unexpected `null` would be a white page, where the old app worked.
+- **Decision:** an error boundary around each page (Vite), `error.tsx` (Next.js). It sets a cookie for that path and loads the page again; the server answers once with the original EJS page, and logs which page failed. Missing answers of server functions throw, so they end there too. Once per page and visit, so it can't go round and round.
+- **A page that answered a form:** loading it again would send the form twice, so the visitor gets a message instead.
+- **Also:** a page loaded in an `<iframe>` gets the EJS page, as the old app gave it.
+- **Alternatives:** an error message (the old app didn't have one); send the EJS HTML along with every page (twice the size, and the data we leave out would be in it).
+- **Limit:** an error in a click handler isn't a failed page; it's in the browser's console, as before.

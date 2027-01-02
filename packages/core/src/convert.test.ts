@@ -618,6 +618,22 @@ describe("<%= %> of something that isn't text (ADR-056)", () => {
     expect(r.value.files[0]?.component.code).not.toContain("String(");
   });
 
+  it("one space around a <title>, or React's server and browser disagree", async () => {
+    const r = await convertTemplate({
+      entry: "a.ejs",
+      load: loader({
+        "a.ejs":
+          '<meta name="a"> <title><%= t %></title> <meta name="b"> <b>y</b>',
+      }),
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    const code = r.value.files[0]?.component.code ?? "";
+    expect(code.replace(/\s+/g, " ")).toContain(
+      '<meta name="a" /> <title>{t}</title> <meta name="b" /> <b>y</b>',
+    );
+    expect(r.value.report?.verified, explain(r.value.report)).toBe(true);
+  });
+
   it("a variable that holds false prints it", async () => {
     // a boolean kept in a variable: EJS prints "false", React nothing
     const r = await convertTemplate({

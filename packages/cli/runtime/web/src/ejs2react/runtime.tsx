@@ -37,49 +37,29 @@ import { holdClicks } from "./hold";
 import { loadOldPage } from "./old-page";
 import { runPageScripts, scriptsHaveRun } from "./scripts";
 
-/** The inferred type of a value (the same data ejs2react's core produces). */
+/**
+ * The type of a value: what core's Inferred says, without what only the
+ * server and the proof use (`forBrowser` in register.ts).
+ */
 export type Inferred =
-  | { kind: "unknown"; whole?: boolean }
   | {
-      kind: "string";
-      oneOf?: readonly string[];
-      partial?: boolean;
-      values?: readonly (string | number)[];
-      text?: boolean;
-      asIs?: boolean;
-    }
-  | { kind: "number" }
-  | { kind: "boolean"; tested?: boolean }
-  | {
-      kind: "printable";
-      opaque?: string;
-      used?: boolean;
-      text?: boolean;
-      asIs?: boolean;
+      kind: "unknown" | "string" | "number" | "boolean" | "printable";
     }
   | { kind: "date" }
-  | { kind: "function"; result?: Inferred; takesData?: boolean }
-  | { kind: "array"; of: Inferred; whole?: boolean }
-  // A copy of core's Inferred type. orString: may also be a plain string;
-  // orList: or a list;
-  // index: the values of any key (a lookup table, counts[c.slug]);
-  // whole: the page prints all of it; id: what a "self" inside refers to
+  | { kind: "function" }
+  | { kind: "array"; of: Inferred }
+  // orList: or a list; index: the values of any key (a lookup table,
+  // counts[c.slug]); id: what a "self" inside refers to
   | {
       kind: "object";
       fields: Shape;
-      orString?: boolean;
       orList?: Inferred;
       index?: Inferred;
-      whole?: boolean;
-      opaque?: string;
       id?: string;
     }
   | { kind: "self"; id: string };
 
-export type Shape = Record<
-  string,
-  { type: Inferred; optional: boolean; nullable?: boolean }
->;
+export type Shape = Record<string, { type: Inferred; optional: boolean }>;
 
 export type ViewEntry = {
   // Each page has its own props type; this table holds all of them, and the

@@ -741,7 +741,38 @@ function clean(
     );
     out.push({ ...n, value: value.replace(/\s+/g, " ") });
   });
-  return out;
+  return ctx.inSvg ? out : oneSpaceAroundTitle(out);
+}
+
+/** What's in a <head>: never on the screen. */
+const IN_HEAD = new Set(["title", "meta", "link", "base", "style", "script"]);
+
+/**
+ * `<meta>⏎<title>⏎<meta>⏎`: of those spaces one can show, so one stays, the
+ * last. With a text before a <title>, React's server forgets the marker
+ * between that text and the next: the browser reads one text, and React draws
+ * the whole page again (Next.js, react-dom 19.3).
+ */
+function oneSpaceAroundTitle(nodes: readonly Node[]): Node[] {
+  // from the first thing that shows, a space has its own place
+  const end = nodes.findIndex((n) =>
+    n.kind === "text"
+      ? n.value.trim() !== ""
+      : n.kind !== "element" || !IN_HEAD.has(n.tag.toLowerCase()),
+  );
+  const head = end < 0 ? nodes.length : end;
+  return nodes.filter((n, i) => {
+    if (n.kind !== "text" || i >= head) return true;
+    let hasTitle = false;
+    for (const next of nodes.slice(i + 1)) {
+      if (next.kind === "text") return !(hasTitle && /^\s/.test(next.value));
+      if (next.kind !== "element") return true;
+      const tag = next.tag.toLowerCase();
+      if (!IN_HEAD.has(tag)) return true;
+      hasTitle ||= tag === "title";
+    }
+    return true;
+  });
 }
 
 /** Without the line breaks before the first and after the last node. */

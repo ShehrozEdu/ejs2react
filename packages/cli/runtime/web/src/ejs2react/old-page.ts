@@ -5,21 +5,17 @@
 const COOKIE = "ejs2react-old";
 
 /**
- * Load this page again, as EJS. `false`: it was tried just now and didn't
- * help (Vite's dev server has no EJS pages), so the page has to say what's
- * wrong itself.
+ * Load this page again, as EJS. `false`: that can't work, so the page has to
+ * say what's wrong itself. The server takes the cookie away when it sends the
+ * EJS page. One that's still here was asked for and didn't help (Vite's dev
+ * server has no EJS pages): asking again would go round and round.
  */
 export function loadOldPage(): boolean {
-  const { pathname } = window.location;
-  const key = `ejs2react:old:${pathname}`;
-  try {
-    if (Date.now() - Number(sessionStorage.getItem(key)) < 10_000) return false;
-    sessionStorage.setItem(key, String(Date.now()));
-  } catch {
-    return false; // no storage: no way to notice a loop
-  }
-  // The server takes it away again with the page
-  document.cookie = `${COOKIE}=${encodeURIComponent(pathname)}; Path=/; Max-Age=10; SameSite=Strict`;
+  const asked = `${COOKIE}=${encodeURIComponent(window.location.pathname)}`;
+  const isAsked = () => document.cookie.split("; ").includes(asked);
+  if (isAsked()) return false;
+  document.cookie = `${asked}; Path=/; Max-Age=10; SameSite=Strict`;
+  if (!isAsked()) return false; // the browser keeps no cookies
   window.location.reload();
   return true;
 }

@@ -94,8 +94,23 @@ const isForTests = (key: string, value: unknown, isChoice: boolean): boolean =>
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null;
 
+/** What the browser does with a type is make dates again, and functions. */
+const IN_BROWSER = new Set(["kind", "of", "fields", "index", "orList", "id"]);
+
+/**
+ * For JSON.stringify: props as views.ts has them. An allow-list, because a new
+ * note for the server would be a type error there, and it's nobody's business.
+ */
+export function forBrowser(this: unknown, key: string, value: unknown) {
+  // (a template's field can be called "kind": what it has is an object)
+  if (!isRecord(this) || key === "") return value;
+  if (typeof this["kind"] === "string")
+    return IN_BROWSER.has(key) ? value : undefined;
+  return key === "nullable" && typeof value === "boolean" ? undefined : value;
+}
+
 export const viewEntry = (template: string, name: string, props: Shape) =>
-  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props, forApp)},\n  },`;
+  `  ${JSON.stringify(template)}: {\n    component: ${name},\n    props: ${JSON.stringify(props, forBrowser)},\n  },`;
 
 /**
  * views.ts with one more page. `undefined` when the file doesn't look like
