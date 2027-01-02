@@ -3,6 +3,7 @@
 
 import { parse, parseExpressionAt } from "acorn";
 import { decodeHTML } from "entities";
+import { jsxEntities } from "./jsx-entities";
 import { assertNever, type Attr, type Node } from "../ir/types";
 import type { NodeOf } from "../ir/walk";
 import type { Issue } from "../issue";
@@ -194,7 +195,7 @@ export class JsxPrinter {
       case "text":
         return ctx.preserve
           ? `{${JSON.stringify(decodeHTML(n.value))}}`
-          : escapeJsxText(n.value);
+          : escapeJsxText(jsxEntities(n.value));
       case "expr":
         return n.escaped ? `{${printed(n.code)}}` : this.rawWrapper(n);
       case "if":

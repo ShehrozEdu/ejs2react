@@ -15,7 +15,8 @@ import {
   type Program,
   type VariableDeclarator,
 } from "acorn";
-import { NUMERIC_ARIA, TRUE_OR_FALSE } from "../html/elements";
+import { isNumericAttribute } from "../generate/attributes";
+import { TRUE_OR_FALSE } from "../html/elements";
 import { assertNever, type Node } from "../ir/types";
 import { UNNAMED_ITEM } from "../parsers/ejs/blocks";
 import {
@@ -65,6 +66,9 @@ class Facts {
   id: string | undefined;
   /** It names a partial: the names there are. */
   oneOf: readonly string[] | undefined;
+  every: number | undefined;
+  /** A number: higher makes no sense (`"☆".repeat(5 - rating)`). */
+  most: number | undefined;
   /** Given to a function that can't be read: its name. */
   opaque: string | undefined;
   /** Text read with `JSON.parse(x)`: what it holds. */
@@ -451,7 +455,12 @@ export class PropsInference {
   ): Facts {
     if (!args.every(isConstant)) fn.takesData = true;
     const at = args.map((arg, i) => ({ i, arg, ref: refs[i] }));
+    const near = at.flatMap(({ i, arg }) => {
+      const added = addedTo(arg);
+      return added === undefined ? [] : [`${i}:${added}`];
+    });
     fn.calls = mergeCalls(fn.calls, {
+      ...(near.length > 0 ? { near } : {}),
       refs: at.flatMap((a) => a.ref ?? []),
       constant: at.flatMap((a) => (isConstant(a.arg) ? [a.i] : [])),
       data: at.flatMap((a) =>
@@ -580,7 +589,8 @@ export class PropsInference {
                 continue;
               }
               const facts = this.expression(p.code, inner, "attribute");
-              if (NUMERIC_ARIA.has(name)) facts?.hints.add("number");
+              if (isNumericAttribute(name) && a.value?.length === 1)
+                facts?.hints.add("number");
             }
         }
         this.addNodes(n.children, scope);
@@ -593,7 +603,10 @@ export class PropsInference {
       case "if": {
         if (n.choice) {
           const named = this.expression(n.choice.value, scope, "none");
-          if (named) named.oneOf = n.choice.options;
+          if (named) {
+            named.oneOf = n.choice.options;
+            named.every = n.choice.every;
+          }
         }
         const checked = this.condition(n.test, scope);
         this.addNodes(n.then, scope.guardedBy(checked));
@@ -1165,8 +1178,16 @@ export class PropsInference {
           if (obj && method === "toString") obj.hints.add("printable");
           if (obj && NUMBER_METHODS.has(method)) obj.hints.add("number");
           if (obj && DATE_METHODS.has(method)) obj.hints.add("date");
-          if (method === "repeat" && first)
+          if (method === "repeat" && first) {
             for (const f of this.values(first, scope)) f.hints.add("number");
+            // it can't be less than 0: `5 - rating` says rating is 5 at most
+            const { from, minus } = countOf(first);
+            for (const part of [first, ...minus])
+              for (const f of this.values(part, scope)) {
+                f.hints.add("number");
+                f.most = Math.min(f.most ?? from, from);
+              }
+          }
           if (obj && method === "includes" && first) {
             obj.hints.add("includes");
             obj.element ??= new Facts();
@@ -1520,6 +1541,36 @@ function applyUsage(f: Facts, usage: Usage): void {
   }
 }
 
+/** `page - 1` → -1, `list.page + 1` → 1: a number of the data's, and one more. */
+function addedTo(e: AnyNode): number | undefined {
+  return e.type === "BinaryExpression" &&
+    (e.operator === "+" || e.operator === "-") &&
+    (e.left.type === "Identifier" || e.left.type === "MemberExpression") &&
+    e.right.type === "Literal" &&
+    typeof e.right.value === "number"
+    ? e.right.value * (e.operator === "-" ? -1 : 1)
+    : undefined;
+}
+
+/** `5 - Math.round(x)` → from 5, minus x. Otherwise 5: as many as any. */
+function countOf(e: AnyNode): { from: number; minus: Expression[] } {
+  const inner = (x: Expression): Expression => {
+    const [arg] = x.type === "CallExpression" ? x.arguments : [];
+    return arg && arg.type !== "SpreadElement" ? inner(arg) : x;
+  };
+  if (
+    e.type === "BinaryExpression" &&
+    e.operator === "-" &&
+    e.left.type === "Literal" &&
+    typeof e.left.value === "number"
+  )
+    return { from: e.left.value, minus: [inner(e.right)] };
+  return {
+    from: 5,
+    minus: e.type === "CallExpression" ? [inner(e)] : [],
+  };
+}
+
 /** ("Comment", "comment") → "CommentItem"; ("Row", "node") → "RowNode". */
 function treeName(component: string, prop: string): string {
   const name = prop.charAt(0).toUpperCase() + prop.slice(1);
@@ -1537,6 +1588,8 @@ function absorb(into: Facts, from: Facts, seen = new Set<Facts>()): void {
   into.unguarded ||= from.unguarded;
   into.id ??= from.id;
   into.oneOf ??= from.oneOf;
+  into.every ??= from.every;
+  into.most ??= from.most;
   if (from.json) {
     if (into.json) absorb(into.json, from.json, seen);
     else into.json = from.json;
@@ -1622,7 +1675,11 @@ function applyInferred(
         else f.compared = true;
       }
       if (t.kind === "string" && !t.text) f.exact = true;
-      if (t.kind === "string" && t.oneOf) f.oneOf ??= t.oneOf;
+      if (t.kind === "string" && t.oneOf) {
+        f.oneOf ??= t.oneOf;
+        f.every ??= t.every;
+      }
+      if (t.kind === "number") f.most ??= t.most;
       if (t.kind === "string" && t.json)
         applyInferred((f.json ??= new Facts()), t.json, false);
       return;
@@ -1895,7 +1952,12 @@ function refersTo(t: Inferred, id: string): boolean {
 
 function resolveKind(f: Facts): Inferred {
   const h = f.hints;
-  if (f.oneOf) return { kind: "string", oneOf: f.oneOf };
+  if (f.oneOf)
+    return {
+      kind: "string",
+      oneOf: f.oneOf,
+      ...(f.every === undefined ? {} : { every: f.every }),
+    };
   if (f.json) return { kind: "string", json: resolve(f.json) };
   if (h.has("function")) {
     const out: Inferred = { kind: "function" };
@@ -1935,7 +1997,10 @@ function resolveKind(f: Facts): Inferred {
   // `range == 30 || range === ""`: it's one or the other
   const kinds = new Set([...f.values].map((v) => typeof v));
   if (kinds.size > 1) return { kind: "printable", used: true };
-  if (h.has("number")) return { kind: "number" };
+  if (h.has("number"))
+    return f.most === undefined
+      ? { kind: "number" }
+      : { kind: "number", most: f.most };
   if (h.has("string")) return { kind: "string" };
   if (h.has("boolean")) return { kind: "boolean" };
   if (h.has("includes"))

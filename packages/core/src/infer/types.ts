@@ -32,6 +32,8 @@ export type Calls = {
   refs: readonly string[];
   constant: readonly number[];
   data: readonly number[];
+  /** `pageUrl(page - 1)` → "0:-1": data, with a number added (at 0, -1). */
+  near?: readonly string[];
   /** `fmt(...xs)`: which position gets what isn't known. */
   spread?: boolean;
 };
@@ -45,11 +47,14 @@ type InferredKind =
   | {
       kind: "string";
       oneOf?: readonly string[];
+      /** With another value that names a part: how long this one stays. */
+      every?: number;
       json?: Inferred;
       values?: Values;
       text?: true;
     }
-  | { kind: "number"; values?: Values }
+  /** `most`: higher makes no sense (`"☆".repeat(5 - rating)`). */
+  | { kind: "number"; values?: Values; most?: number }
   | { kind: "boolean" }
   /**
    * Only ever printed (`<%= x %>`): string or number, we can't tell which.
@@ -174,6 +179,7 @@ export function mergeCalls(
     refs: all(a.refs, b.refs),
     constant: all(a.constant, b.constant),
     data: all(a.data, b.data),
+    ...(a.near || b.near ? { near: all(a.near ?? [], b.near ?? []) } : {}),
     ...(a.spread || b.spread ? { spread: true } : {}),
   };
 }
@@ -314,6 +320,8 @@ function mergeKinds(
     if (a.json && b.json) out.json = mergeInferred(a.json, b.json, merge);
     return bothText(a, b, out);
   }
+  if (a.kind === "number" && b.kind === "number")
+    return a.most === undefined ? { ...a, ...b } : a;
   if (a.kind === b.kind) return a;
   return UNKNOWN; // real conflict (array vs string…): don't guess
 }

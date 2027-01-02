@@ -344,10 +344,14 @@ class BlockWalker {
    * - `for (let i = 0; i < xs.length; i++)` → loop over xs, index i
    * - `for (let i = 1; i <= 5; i++)` → loop over [1, 2, 3, 4, 5], item i
    * - `for (let p = 1; p <= total; p++)` → loop over Array.from(…), item p
+   * - `for (let i = xs.length - 1; i >= 0; i--)`: the same, counting down
    */
   private countedLoop(
     s: Extract<Statement, { type: "ForStatement" }>,
   ): { list: string; item: string; index?: string } | undefined {
+    const down =
+      s.test?.type === "BinaryExpression" &&
+      (s.test.operator === ">" || s.test.operator === ">=");
     const decl =
       s.init?.type === "VariableDeclaration" ? s.init.declarations : undefined;
     const id = decl?.length === 1 ? decl[0]?.id : undefined;
@@ -357,10 +361,10 @@ class BlockWalker {
       id?.type !== "Identifier" ||
       !start ||
       test?.type !== "BinaryExpression" ||
-      (test.operator !== "<" && test.operator !== "<=") ||
+      (!down && test.operator !== "<" && test.operator !== "<=") ||
       test.left.type !== "Identifier" ||
       test.left.name !== id.name ||
-      !stepsByOne(s.update, id.name) ||
+      !stepsByOne(s.update, id.name, down) ||
       changes(s.body, id.name)
     )
       return undefined;
@@ -384,6 +388,7 @@ class BlockWalker {
 
     // over a range of numbers
     if (!isPlainValue(start) || !isPlainValue(end)) return undefined;
+    if (down) return { list: this.countDown(start, end, test), item: id.name };
     const inclusive = test.operator === "<=";
     const from = numberLiteral(start);
     const to = numberLiteral(end);
@@ -399,13 +404,42 @@ class BlockWalker {
     }
     // i = a … i <= b runs floor(b - a) + 1 times: Array.from's length floors
     // b - a + 1 itself. i < b runs ceil(b - a) times.
-    const a = this.slice(start);
-    const b = this.slice(end);
+    const a = this.term(start);
+    const b = this.term(end);
     const length = inclusive ? `${b} - ${a} + 1` : `Math.ceil(${b} - ${a})`;
     return {
       list: `Array.from({ length: ${length} }, (_, n) => ${a} + n)`,
       item: id.name,
     };
+  }
+
+  /** An expression to add or subtract: `(p - 1)`, `total`. */
+  private term(e: Expression): string {
+    return e.type === "BinaryExpression" ? `(${this.slice(e)})` : this.slice(e);
+  }
+
+  /** `i = a; i >= b; i--`: a, a - 1, … b. */
+  private countDown(
+    start: Expression,
+    end: Expression,
+    test: { operator: string },
+  ): string {
+    const a = this.term(start);
+    const b = this.term(end);
+    const inclusive = test.operator === ">=";
+    // from the last one to the first: as many as there are
+    const all =
+      inclusive &&
+      numberLiteral(end) === 0 &&
+      start.type === "BinaryExpression" &&
+      start.operator === "-" &&
+      start.left.type !== "PrivateIdentifier" &&
+      numberLiteral(start.right) === 1
+        ? this.slice(start.left)
+        : undefined;
+    const length =
+      all ?? (inclusive ? `${a} - ${b} + 1` : `Math.ceil(${a} - ${b})`);
+    return `Array.from({ length: ${length} }, (_, n) => ${this.slice(start)} - n)`;
   }
 
   /**
@@ -602,14 +636,18 @@ function entriesOf(e: Expression): Expression | undefined {
 const MAX_LISTED = 20;
 
 /** `i++`, `++i` or `i += 1` */
-function stepsByOne(u: Expression | null | undefined, name: string): boolean {
+function stepsByOne(
+  u: Expression | null | undefined,
+  name: string,
+  down: boolean,
+): boolean {
   return (
     (u?.type === "UpdateExpression" &&
-      u.operator === "++" &&
+      u.operator === (down ? "--" : "++") &&
       u.argument.type === "Identifier" &&
       u.argument.name === name) ||
     (u?.type === "AssignmentExpression" &&
-      u.operator === "+=" &&
+      u.operator === (down ? "-=" : "+=") &&
       u.left.type === "Identifier" &&
       u.left.name === name &&
       u.right.type === "Literal" &&

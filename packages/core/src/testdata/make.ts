@@ -43,6 +43,8 @@ const MODES = ["full", "empty", "single", "all false", "empty lists"] as const;
 type Mode = (typeof MODES)[number];
 /** The most sets of words: more says little new, and takes long. */
 const MAX_WORDS = 24;
+/** The most partials chosen by name: each of them is shown once. */
+const MAX_CHOICES = 200;
 
 /** The trees around a value: the type each name stands for, and how deep we are. */
 type Trees = ReadonlyMap<string, { type: Inferred; depth: number }>;
@@ -74,7 +76,10 @@ export function makeDatasets(
   { quotes = true }: { quotes?: boolean } = {},
 ): Dataset[] {
   const seen = new Set<string>();
-  const words = Math.min(MAX_WORDS, mostWords(shape));
+  const words = Math.max(
+    Math.min(MAX_WORDS, mostWords(shape)),
+    Math.min(MAX_CHOICES, mostWords(shape, true)),
+  );
   const sets: { name: string; mode: Mode; around: Around }[] = [
     ...MODES.map((mode) => ({ name: mode, mode, around: NOTHING })),
     ...Array.from({ length: words }, (_, word) => ({
@@ -96,20 +101,24 @@ export function makeDatasets(
 }
 
 /** The longest list of words one value is compared with. */
-function mostWords(shape: Shape): number {
+function mostWords(shape: Shape, partials = false): number {
   const of = (t: Inferred): number => {
     switch (t.kind) {
       case "string":
+        if (partials) return (t.oneOf?.length ?? 0) * (t.every ?? 1);
         return Math.max(t.values?.length ?? 0, t.json ? of(t.json) : 0);
       case "number":
       case "printable":
-        return t.values?.length ?? 0;
+        return partials ? 0 : (t.values?.length ?? 0);
       case "array":
         return of(t.of);
       case "function":
         return t.result ? of(t.result) : 0;
       case "object":
-        return Math.max(mostWords(t.fields), t.index ? of(t.index) : 0);
+        return Math.max(
+          mostWords(t.fields, partials),
+          t.index ? of(t.index) : 0,
+        );
       case "unknown":
       case "boolean":
       case "date":
@@ -160,7 +169,13 @@ function makeShape(
   return out;
 }
 
+/** `date.toLocaleString(t("meta.dateLocale"))` fails on any other text. */
+const NAMES_LOCALE = /locale$/i;
+const LOCALES = ["de-DE", "en-US", "fr-FR"] as const;
+
 function makeText(mode: Mode, key: string, nth: number): string {
+  if (NAMES_LOCALE.test(key))
+    return mode === "full" ? pick(LOCALES, nth) : LOCALES[1];
   return mode === "empty"
     ? ""
     : mode === "full"
@@ -207,7 +222,10 @@ function makeValue(
     }
     case "string":
       // each list item names the next partial, so all of them are rendered
-      if (t.oneOf) return t.oneOf[around.nth % t.oneOf.length];
+      if (t.oneOf) {
+        const turn = Math.floor((around.word ?? 0) / (t.every ?? 1));
+        return t.oneOf[(turn + around.nth) % t.oneOf.length];
+      }
       if (t.json)
         return JSON.stringify(
           // most JSON kept as text is a list
@@ -221,7 +239,9 @@ function makeValue(
       return mode === "empty" || mode === "all false"
         ? 0
         : mode === "full"
-          ? pick([42, 7, 99], around.nth)
+          ? t.most === undefined
+            ? pick([42, 7, 99], around.nth)
+            : pick([t.most - 1, 1, t.most], around.nth)
           : 1;
     case "boolean":
       return mode !== "empty" && mode !== "all false";
@@ -252,16 +272,20 @@ function makeValue(
       // and the page then hasn't shown it (ADR-070).
       const letter = t.takesData ? "f" : "";
       return (...args: unknown[]) =>
-        args
-          .map((a) =>
-            typeof a === "string" ||
-            typeof a === "number" ||
-            typeof a === "boolean"
-              ? String(a)
-              : JSON.stringify(a),
-          )
-          .map((text) => `${letter}${text}${letter}`)
-          .join(" ");
+        args.length === 1 &&
+        typeof args[0] === "string" &&
+        NAMES_LOCALE.test(args[0])
+          ? LOCALES[0]
+          : args
+              .map((a) =>
+                typeof a === "string" ||
+                typeof a === "number" ||
+                typeof a === "boolean"
+                  ? String(a)
+                  : JSON.stringify(a),
+              )
+              .map((text) => `${letter}${text}${letter}`)
+              .join(" ");
     }
     case "array": {
       // a tree ends somewhere: its leaves have no children

@@ -52,12 +52,15 @@ export function parseIncludeCall(code: string): IncludeCall | undefined {
 
 /** Gives the source of partials that should be spliced in, else undefined. */
 export type InlineSource = (templatePath: string) => string | undefined;
+/** Does this partial, or one in it, use this name? */
+export type Mentions = (templatePath: string, name: string) => boolean;
 
 /**
  * Replace includes of layout partials with the partial's own tokens.
  * - Include args become locals with unique names (`headTitle`), and the
  *   partial's code is renamed to match, so they can't clash with page props.
- * - Includes *inside* the partial are rewritten relative to the page.
+ * - Includes *inside* the partial are rewritten relative to the page, and get
+ *   the args too: EJS gives a partial all its parent has.
  */
 export function inlinePartials(
   tokens: readonly EjsToken[],
@@ -65,6 +68,7 @@ export function inlinePartials(
   inline: InlineSource,
   used: Set<string> = new Set(),
   depth = 0,
+  mentions: Mentions = () => true,
 ): Result<EjsToken[], Issue> {
   const out: EjsToken[] = [];
   for (const t of tokens) {
@@ -98,6 +102,7 @@ export function inlinePartials(
       inline,
       used,
       depth + 1,
+      mentions,
     );
     if (!inner.ok) return inner;
 
@@ -133,23 +138,49 @@ export function inlinePartials(
       });
     }
     for (const it of inner.value) {
-      out.push(rebase(rename(it, renames), target, file));
+      out.push(
+        rebase(rename(it, renames), target, file, (path) =>
+          [...renames].filter(([name]) => mentions(path, name)),
+        ),
+      );
     }
   }
   return ok(out);
 }
 
 /** Point a non-inlined include inside the partial at the same file, from the page. */
-function rebase(t: EjsToken, partial: string, page: string): EjsToken {
+function rebase(
+  t: EjsToken,
+  partial: string,
+  page: string,
+  /** What it gets from the partial it's in: name → the local that holds it. */
+  inherited: (path: string) => [name: string, local: string][],
+): EjsToken {
   if (t.kind !== "output") return t;
   const call = parseIncludeCall(t.code);
   if (!call) return t;
   const absolute = resolveIncludePath(partial, call.path);
   const fromPage = relativePath(dirname(page), absolute);
   const quoted = JSON.stringify(fromPage);
+  const own = new Set(
+    call.object?.properties.map((p) =>
+      p.type === "Property" && p.key.type === "Identifier" ? p.key.name : "",
+    ),
+  );
+  const given =
+    call.args === undefined || call.object
+      ? inherited(absolute)
+          .filter(([name]) => !own.has(name))
+          .map(([name, local]) => `${name}: ${local}`)
+      : [];
+  const rest = call.args?.trim().slice(1, -1).trim();
+  const args =
+    given.length > 0
+      ? `{ ${[...given, ...(rest ? [rest] : [])].join(", ")} }`
+      : call.args;
   return {
     ...t,
-    code: `include(${quoted}${call.args !== undefined ? `, ${call.args}` : ""})`,
+    code: `include(${quoted}${args !== undefined ? `, ${args}` : ""})`,
   };
 }
 

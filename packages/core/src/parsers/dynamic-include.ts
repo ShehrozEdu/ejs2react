@@ -4,6 +4,8 @@
 // becomes an if per template (ADR-050):
 //
 //   widget.type === "chart" ? <Chart … /> : widget.type === "stats" ? <Stats … /> …
+//
+// With two names (`'content/' + locale + '/' + page`): an if in an if.
 
 import { parseExpressionAt, type Expression } from "acorn";
 import { assertNever, type Node } from "../ir/types";
@@ -12,7 +14,7 @@ import type { Issue } from "../issue";
 import { dirname, joinPath, normalizePath } from "../paths";
 import { err, ok, type Result } from "../result";
 
-/** The templates directly in a folder, as full paths. */
+/** The templates in a folder and the folders in it, as full paths. */
 export type ListTemplates = (dir: string) => readonly string[];
 
 /** Replace every computed include by an if chain; an error when it can't be. */
@@ -82,47 +84,71 @@ function expand(
       loc: n.loc,
       file,
     });
-  const name = parts(call.path);
+  const name = nameParts(call.path);
   if (!name)
     return refuse(
       "ejs2react only understands a folder plus a plain value there, like include('widgets/' + widget.type)",
     );
-  const folder = joinPath(dirname(file), name.before.replace(/[^/]*$/, ""));
-  const start = name.before.replace(/^.*\//, "");
-  const end = name.after.endsWith(".ejs") ? name.after : `${name.after}.ejs`;
-  const options = (list?.(folder) ?? [])
-    .map((t) => normalizePath(t).slice(folder === "" ? 0 : folder.length + 1))
-    .filter(
-      (t) =>
-        t.startsWith(start) &&
-        t.endsWith(end) &&
-        t.length > start.length + end.length &&
-        joinPath(folder, t) !== normalizePath(file),
-    )
-    .map((t) => t.slice(start.length, t.length - end.length))
-    .sort();
-  if (options.length === 0)
+  const before = name.texts[0] ?? "";
+  const folder = joinPath(dirname(file), before.replace(/[^/]*$/, ""));
+  const last = name.texts.at(-1) ?? "";
+  const pattern = new RegExp(
+    `^${[
+      before.replace(/^.*\//, ""),
+      ...name.texts.slice(1, -1),
+      last.endsWith(".ejs") ? last : `${last}.ejs`,
+    ]
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("([^/]+)")}$`,
+  );
+  /** For each template it can be: the name each value has then. */
+  const found = (list?.(folder) ?? [])
+    .map((t) => normalizePath(t))
+    .filter((t) => t !== normalizePath(file))
+    .flatMap((t) => {
+      const m = pattern.exec(t.slice(folder === "" ? 0 : folder.length + 1));
+      return m ? [m.slice(1)] : [];
+    });
+  if (found.length === 0)
     return refuse(`no template matches it (looked in ${folder || "."}/)`);
+  const options = name.values.map((_, i) =>
+    [...new Set(found.map((names) => names[i] ?? ""))].sort(),
+  );
+  const paths = new Set(found.map((names) => names.join("/")));
+  const pathOf = (names: readonly string[]) =>
+    name.texts.map((t, i) => t + (names[i] ?? "")).join("");
 
-  // built from the end; a name no template has renders nothing (EJS throws)
-  let tail: Node | undefined;
-  for (const option of [...options].reverse()) {
-    const include: Node = {
-      kind: "include",
-      path: name.before + option + name.after,
-      loc: n.loc,
-    };
-    if (call.args !== undefined) include.args = call.args;
-    tail = {
-      kind: "if",
-      test: `${name.value} === ${JSON.stringify(option)}`,
-      then: [include],
-      ...(tail ? { else: [tail] } : {}),
-      loc: n.loc,
-    };
-  }
-  if (tail?.kind !== "if") return ok(n);
-  return ok({ ...tail, choice: { value: name.value, options } });
+  // a name no template has renders nothing (EJS throws)
+  let missing: string | undefined;
+  const choose = (chosen: readonly string[], every: number): Node[] => {
+    const value = name.values[chosen.length];
+    if (value === undefined) {
+      if (!paths.has(chosen.join("/"))) missing ??= pathOf(chosen);
+      const include: Node = {
+        kind: "include",
+        path: pathOf(chosen),
+        loc: n.loc,
+      };
+      if (call.args !== undefined) include.args = call.args;
+      return [include];
+    }
+    const names = options[chosen.length] ?? [];
+    let tail: NodeOf<"if"> | undefined;
+    for (const option of [...names].reverse())
+      tail = {
+        kind: "if",
+        test: `${value} === ${JSON.stringify(option)}`,
+        then: choose([...chosen, option], every * names.length),
+        ...(tail ? { else: [tail] } : {}),
+        loc: n.loc,
+      };
+    if (!tail) return [];
+    const choice = { value, options: names, ...(every > 1 ? { every } : {}) };
+    return [{ ...tail, choice }];
+  };
+  const [chosen] = choose([], 1);
+  if (missing !== undefined) return refuse(`there is no ${missing}`);
+  return ok(chosen ?? n);
 }
 
 /** `include(<not a string literal>, args)` → its parts. */
@@ -148,14 +174,22 @@ function includeCall(
   };
 }
 
-type NameParts = { before: string; value: string; after: string };
+/** `texts`: what's around the values, so always one more. */
+type NameParts = { texts: string[]; values: string[] };
 
 /** `'widgets/' + type`, `'a/' + x + '.ejs'` or `\`a/\${x}\`` → its parts. */
-function parts(path: { ast: Expression; code: string }): NameParts | undefined {
-  const pieces: ({ text: string } | { value: string })[] = [];
+function nameParts(path: {
+  ast: Expression;
+  code: string;
+}): NameParts | undefined {
+  const texts = [""];
+  const values: string[] = [];
+  const addText = (text: string) => {
+    texts.push((texts.pop() ?? "") + text);
+  };
   const visit = (e: Expression): boolean => {
     if (e.type === "Literal" && typeof e.value === "string") {
-      pieces.push({ text: e.value });
+      addText(e.value);
       return true;
     }
     if (e.type === "BinaryExpression" && e.operator === "+")
@@ -164,25 +198,22 @@ function parts(path: { ast: Expression; code: string }): NameParts | undefined {
       );
     if (e.type === "TemplateLiteral")
       return e.quasis.every((q, i) => {
-        pieces.push({ text: q.value.cooked ?? "" });
+        addText(q.value.cooked ?? "");
         const x = e.expressions[i];
         return !x || visit(x);
       });
     if (!isPath(e)) return false;
-    pieces.push({ value: path.code.slice(e.start, e.end) });
+    values.push(path.code.slice(e.start, e.end));
+    texts.push("");
     return true;
   };
   if (!visit(path.ast)) return undefined;
-  const values = pieces.flatMap((p) => ("value" in p ? [p.value] : []));
-  const [value] = values;
-  const at = pieces.findIndex((p) => "value" in p);
-  const text = (list: typeof pieces) =>
-    list.map((p) => ("text" in p ? p.text : "")).join("");
-  const before = text(pieces.slice(0, at));
   // include(name): it could be any template, so nothing is known
-  if (value === undefined || values.length !== 1 || before === "")
+  if (values.length === 0 || texts[0] === "") return undefined;
+  // a + b, a + '-' + b: where one ends and the other begins can't be seen
+  if (texts.slice(1, -1).some((t) => !t.includes("/") || t.includes("..")))
     return undefined;
-  return { before, value, after: text(pieces.slice(at + 1)) };
+  return { texts, values };
 }
 
 /** `type`, `widget.type`: reading it again changes nothing. */

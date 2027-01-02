@@ -19,6 +19,8 @@ export type SealedCalls = {
   sealedAt: number[];
   /** Data the browser gets as it is, so the old page must have shown it. */
   shownAt: number[];
+  /** `pageUrl(page - 1)` → { 0: [-1] }: fine when it showed `page`. */
+  near?: Record<number, number[]>;
 };
 
 export type Sealed = {
@@ -113,9 +115,15 @@ export function sealProps(props: Shape, answered: ReadonlySet<string>): Sealed {
           ...at.filter((a) => a.sealed === sealed).map((a) => a.i),
         ]),
       ].sort((a, b) => a - b);
+    const near: Record<number, number[]> = {};
+    for (const text of calls.near ?? []) {
+      const [i, added] = text.split(":").map(Number);
+      if (i !== undefined && added !== undefined) (near[i] ??= []).push(added);
+    }
     out.set(path, {
       sealedAt: positions(true, []),
       shownAt: positions(false, calls.data),
+      ...(calls.near ? { near } : {}),
     });
   }
   return {

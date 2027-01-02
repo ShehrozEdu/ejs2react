@@ -88,7 +88,7 @@ export type DatasetResult =
   | { name: string; status: "skipped"; issue: Issue };
 
 export type VerifyReport = {
-  /** True when at least one dataset was compared and none failed. */
+  /** True when one with something in its lists was compared, and none failed. */
   verified: boolean;
   results: DatasetResult[];
 };
@@ -199,9 +199,9 @@ export function verify(input: VerifyInput): VerifyReport {
   const compared = results.filter((r) => r.status !== "skipped");
   return {
     // A skipped dataset (the original template failed on it) proves nothing,
-    // and the empty one alone proves little: no list had an item.
+    // and the empty ones alone prove little: no list had an item.
     verified:
-      compared.some((r) => r.name !== "empty") &&
+      compared.some((r) => !/^empty( lists)?(,|$)/.test(r.name)) &&
       compared.every((r) => r.status === "equal"),
     results,
   };

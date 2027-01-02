@@ -591,6 +591,7 @@ function parseGraph(
     const own = parseTemplate(source, {
       file: path,
       inline,
+      mentions: (path, name) => mentions(path, name, load),
       ...(path === entry
         ? { repair: (i: Issue) => repairs.push({ ...i, file: path }) }
         : {}),
@@ -625,6 +626,31 @@ function parseGraph(
     parsed.set(path, { path, nodes: nodes.value, includes });
   }
   return ok({ parsed, sources, repairs });
+}
+
+/** Is this name somewhere in the partial, or in one it includes? */
+function mentions(
+  path: string,
+  name: string,
+  load: LoadTemplate,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(path)) return false;
+  seen.add(path);
+  const source = load(path);
+  if (source === undefined) return false;
+  if (
+    new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(
+      source,
+    )
+  )
+    return true;
+  // one chosen by name: it could be any, so it may
+  if (/\binclude\(\s*(?!['"][^'"]*['"]\s*[,)])/.test(source)) return true;
+  return [...source.matchAll(/\binclude\(\s*(['"])([^'"]+)\1/g)].some(
+    ([, , target = ""]) =>
+      mentions(resolveIncludePath(path, target), name, load, seen),
+  );
 }
 
 /**

@@ -141,6 +141,7 @@ export function answersFor(
         ...result,
         ...(calls?.sealedAt.length ? { sealedAt: calls.sealedAt } : {}),
         ...(calls?.shownAt.length ? { shownAt: calls.shownAt } : {}),
+        ...(calls?.shownAt.length && calls.near ? { near: calls.near } : {}),
       },
     ];
   });

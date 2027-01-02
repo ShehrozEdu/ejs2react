@@ -181,7 +181,6 @@ describe("buildBlocks: loops", () => {
     for (const source of [
       "<% for (let i = 0; i <= next(); i++) { %>x<% } %>", // a call in the bound
       "<% for (let i = 0; i < 9; i += 2) { %>x<% } %>", // step of 2
-      "<% for (let i = 9; i > 0; i--) { %>x<% } %>", // counting down
       "<% for (let i = 0; i < 9; i++) { %><% i++ %>x<% } %>", // the body moves i
     ]) {
       const r = blocks(source);

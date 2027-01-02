@@ -3,6 +3,7 @@
 
 import { parseExpressionAt } from "acorn";
 import { decodeHTMLAttribute } from "entities";
+import { jsxEntities } from "./jsx-entities";
 import { asTest, orEmpty, templateLiteral } from "../ir/expressions";
 import type { Attr, AttrPart } from "../ir/types";
 import type { Issue } from "../issue";
@@ -283,6 +284,10 @@ const NUMERIC_PROPS = new Set([
   ...NUMERIC_ARIA,
 ]);
 
+/** The same as HTML writes them: the value is a number (for the types). */
+export const isNumericAttribute = (name: string): boolean =>
+  NUMERIC_PROPS.has(RENAMED[name] ?? name);
+
 function numericValue(name: string, parts: readonly AttrPart[]): string {
   const [only] = parts;
   if (
@@ -329,7 +334,7 @@ function printValue(parts: readonly AttrPart[], name: string): string {
   if (parts.length === 1 && only?.kind === "text") {
     // JSX attribute strings decode entities but can't hold a raw `"`.
     const value = ONE_WORD.has(name) ? only.value.trim() : only.value;
-    return `"${value.replace(/"/g, "&quot;")}"`;
+    return `"${jsxEntities(value, true).replace(/"/g, "&quot;")}"`;
   }
   // `c[1]` may be missing or a number: as text, like EJS prints it
   if (parts.length === 1 && only?.kind === "expr" && !/\]$/.test(only.code))

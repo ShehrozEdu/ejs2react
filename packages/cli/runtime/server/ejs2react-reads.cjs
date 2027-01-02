@@ -501,7 +501,10 @@ function sealKey(key, path, type, seals, html) {
   if (!type.sealedAt && !type.shownAt) return key;
   const args = JSON.parse(key);
   for (const i of type.shownAt ?? [])
-    if (!isShown(args[i], html))
+    if (
+      !isShown(args[i], html) &&
+      !isNextToShown(args[i], type.near?.[i], html)
+    )
       throw new AnswerError(`${path}(): it's given data the page doesn't show`);
   for (const i of type.sealedAt ?? [])
     if (i < args.length) args[i] = seals.of(args[i]);
@@ -524,6 +527,15 @@ function isShown(value, html) {
   const text = String(value);
   const escaped = text.replace(/[&<>"']/g, (c) => ESCAPED[c]);
   return hasWord(html, escaped) || (escaped !== text && hasWord(html, text));
+}
+
+/** `pageUrl(page - 1)`: the page showed `page`, so this says nothing new. */
+function isNextToShown(value, near, html) {
+  return (
+    Number.isFinite(value) &&
+    near !== undefined &&
+    near.some((added) => isShown(value - added, html))
+  );
 }
 
 function hasWord(html, word) {

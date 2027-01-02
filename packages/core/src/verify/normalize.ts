@@ -60,10 +60,45 @@ export function normalizeHtml(
   const converted = options.ignoreShellAttributes
     ? parsed.map(startToHead)
     : parsed;
-  const tree = cleaned(
+  const tree = asyncToHead(
     options.dropTags ? dropTags(converted, options.dropTags) : converted,
+    asDocument,
   );
   return options.ignoreShellAttributes ? withoutShellAttributes(tree) : tree;
+}
+
+/**
+ * `<script async src>` runs whenever it has loaded, so its place on the page
+ * says nothing. React 19 puts it in the <head>.
+ */
+function asyncToHead(nodes: NormNode[], asDocument: boolean): NormNode[] {
+  const found: NormNode[] = [];
+  const without = (list: readonly NormNode[]): NormNode[] =>
+    list.flatMap((n): NormNode[] => {
+      if (n.type !== "element" || n.tag === "head") return [n];
+      if (headKind(n) === "async script") {
+        found.push(n);
+        return [];
+      }
+      return [{ ...n, children: without(n.children) }];
+    });
+  const rest = without(nodes);
+  if (found.length === 0) return cleaned(nodes);
+  if (!asDocument) return cleaned([...found, ...rest]);
+  return cleaned(
+    rest.map((html) =>
+      html.type === "element" && html.tag === "html"
+        ? {
+            ...html,
+            children: html.children.map((n) =>
+              n.type === "element" && n.tag === "head"
+                ? { ...n, children: [...n.children, ...found] }
+                : n,
+            ),
+          }
+        : html,
+    ),
+  );
 }
 
 /** Keep the <title> the page shows. (One inside an <svg> is a tooltip.) */

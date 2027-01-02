@@ -8,7 +8,12 @@ import { buildBlocks } from "./ejs/blocks";
 import { tokenizeEjs, type EjsToken } from "./ejs/tokenize";
 import { isHandlebars, parseHandlebars } from "./hbs/parse";
 import { buildTree } from "./html/build";
-import { inlinePartials, plainLocals, type InlineSource } from "./include";
+import {
+  inlinePartials,
+  plainLocals,
+  type InlineSource,
+  type Mentions,
+} from "./include";
 import { isLayoutCall } from "./layout";
 import { createLocator } from "./locate";
 
@@ -17,6 +22,8 @@ export type ParseOptions = {
   file?: string;
   /** Layout partials to splice in instead of keeping as include nodes. */
   inline?: InlineSource;
+  /** Default: any partial may use any name. */
+  mentions?: Mentions;
   /**
    * A whole page: a `</div>` too many or too few is read as browsers do it,
    * and reported here. (A partial may close what its page opened.)
@@ -48,6 +55,9 @@ export function parseTemplate(
       normalized,
       options.file ?? "",
       options.inline,
+      undefined,
+      undefined,
+      options.mentions,
     );
     if (!inlined.ok) return inlined;
     normalized = inlined.value.map(legacyInclude);

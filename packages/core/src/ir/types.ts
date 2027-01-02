@@ -56,7 +56,7 @@ export type Node =
       then: Node[];
       else?: Node[];
       /** An include by computed name: the value it depends on, and all it can be. */
-      choice?: { value: string; options: string[] };
+      choice?: { value: string; options: string[]; every?: number };
       loc: Loc;
     }
   | {

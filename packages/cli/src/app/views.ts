@@ -123,7 +123,15 @@ function includedTemplates(
       /\binclude\(\s*(?:(['"])([^'"]*\/)[^'"]*\1\s*\+|`([^`$]*\/)[^`$/]*\$\{)/g,
     )) {
       const folder = joinPath(dirname(path), m[2] ?? m[3] ?? "");
-      for (const t of templates.keys()) if (dirname(t) === folder) out.add(t);
+      // 'content/' + locale + '/' + page: in the folders in it too
+      const rest = source.slice(m.index + m[0].length).split(/[,)]/)[0] ?? "";
+      for (const t of templates.keys())
+        if (
+          rest.includes("/")
+            ? t.startsWith(`${folder}/`)
+            : dirname(t) === folder
+        )
+          out.add(t);
     }
     for (const m of source.matchAll(/\binclude\(\s*(['"`])([^'"`]+)\1/g)) {
       const name = m[2];
@@ -253,7 +261,10 @@ export async function convertViews(
       entry: template,
       root,
       load: (p) => templates.get(p),
-      list: (dir) => [...templates.keys()].filter((p) => dirname(p) === dir),
+      list: (dir) =>
+        [...templates.keys()].filter(
+          (p) => dir === "" || p.startsWith(`${dir}/`),
+        ),
       shell: "fragment",
       helpers,
       realHelpers: real,

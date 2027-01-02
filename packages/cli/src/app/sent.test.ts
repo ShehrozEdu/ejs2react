@@ -105,6 +105,14 @@ describe("server-only functions (ADR-062)", () => {
     expect(JSON.stringify(not)).toContain("data the page doesn't show");
   });
 
+  it("links to the next page: the number before or after one it shows", async () => {
+    const links = `<% if (at > 1) { %><a href="<%= icon(at - 1) %>">‹</a><% } %><a href="<%= icon(at + 1) %>">›</a>`;
+    const shown = await answered(`<b><%= at %></b>${links}`);
+    expect(shown?.verified, JSON.stringify(shown)).toBe(true);
+    const not = await answered(links);
+    expect(JSON.stringify(not)).toContain("data the page doesn't show");
+  });
+
   it("a Set in the data: only what the page asked it (ADR-070)", async () => {
     const report = await answered(
       `<% if (online.size > 0) { %><%= online.size %><% } %><% users.forEach(u => { %><p><%= u.name %><% if (online.has(u.name)) { %> on<% } %></p><% }) %>`,
